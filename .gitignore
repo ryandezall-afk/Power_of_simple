@@ -1,0 +1,24 @@
+# Node / React / Tauri
+node_modules/
+dist/
+dist-ssr/
+*.local
+app/src-tauri/target/
+
+# Python / FastAPI
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local secrets / personal configs
+custom_services.yaml
+*.key
+*.pem

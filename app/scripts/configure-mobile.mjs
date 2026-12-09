@@ -87,6 +87,27 @@ function patchIOS() {
   }
 
   fs.writeFileSync(plistPath, plist, 'utf8');
+
+  // When building unsigned in CI without `tauri ios build` server, replace the
+  // `tauri ios xcode-script` shell phase in project.pbxproj with a no-op since CI
+  // pre-builds the frontend (assets/) and Rust staticlib (Externals/arm64/Release/libapp.a).
+  if (process.env.CI === 'true') {
+    const xcodeproj = entries.find((e) => e.isDirectory() && e.name.endsWith('.xcodeproj'));
+    if (xcodeproj) {
+      const pbxPath = path.join(appleDir, xcodeproj.name, 'project.pbxproj');
+      if (fs.existsSync(pbxPath)) {
+        let pbx = fs.readFileSync(pbxPath, 'utf8');
+        const updated = pbx.replace(
+          /shellScript = "[^"]*xcode-script[^"]*";/g,
+          'shellScript = "echo \\"Using prebuilt Rust staticlib and web assets from CI\\"\\n";'
+        );
+        if (updated !== pbx) {
+          fs.writeFileSync(pbxPath, updated, 'utf8');
+          console.log('[configure-mobile] Patched Xcode Build Rust Code phase for unsigned CI build.');
+        }
+      }
+    }
+  }
 }
 
 if (target === 'android' || target === 'all') patchAndroid();

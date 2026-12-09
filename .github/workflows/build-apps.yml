@@ -192,12 +192,18 @@ jobs:
           npm run tauri -- icon src-tauri/app-icon.png
           node scripts/configure-mobile.mjs ios
 
-      - name: Build frontend & Rust iOS library
+      - name: Build frontend & Rust iOS library and stage into Xcode project
         working-directory: app
         run: |
           npm run build
           cd src-tauri
           cargo build --release --target aarch64-apple-ios
+          STATIC_LIB=$(find target/aarch64-apple-ios/release -maxdepth 1 -name "lib*.a" | head -n 1)
+          echo "Staging Rust staticlib: $STATIC_LIB"
+          mkdir -p gen/apple/Externals/arm64/Release gen/apple/Externals/arm64/release gen/apple/assets
+          cp "$STATIC_LIB" gen/apple/Externals/arm64/Release/libapp.a
+          cp "$STATIC_LIB" gen/apple/Externals/arm64/release/libapp.a
+          cp -R ../dist/* gen/apple/assets/
 
       - name: Build Universal iPhone & iPad .ipa (unsigned for AltStore / Sideloadly / Xcode)
         working-directory: app/src-tauri/gen/apple

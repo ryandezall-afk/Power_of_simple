@@ -205,10 +205,14 @@ jobs:
           cd src-tauri
           cargo build --release --target aarch64-apple-ios
           STATIC_LIB=$(find target/aarch64-apple-ios/release -maxdepth 1 -name "lib*.a" | head -n 1)
-          echo "Staging Rust staticlib: $STATIC_LIB"
-          mkdir -p gen/apple/Externals/arm64/Release gen/apple/Externals/arm64/release gen/apple/assets
-          cp "$STATIC_LIB" gen/apple/Externals/arm64/Release/libapp.a
-          cp "$STATIC_LIB" gen/apple/Externals/arm64/release/libapp.a
+          LIB_BASENAME=$(basename "$STATIC_LIB")
+          echo "Staging Rust staticlib: $STATIC_LIB ($LIB_BASENAME)"
+          for cfg in release Release debug Debug; do
+            mkdir -p "gen/apple/Externals/arm64/$cfg"
+            cp "$STATIC_LIB" "gen/apple/Externals/arm64/$cfg/libapp.a"
+            cp "$STATIC_LIB" "gen/apple/Externals/arm64/$cfg/$LIB_BASENAME"
+          done
+          mkdir -p gen/apple/assets
           cp -R ../dist/* gen/apple/assets/
 
       - name: Build Universal iPhone & iPad .ipa (unsigned for AltStore / Sideloadly / Xcode)
@@ -216,11 +220,11 @@ jobs:
         run: |
           PROJ=$(find . -maxdepth 1 -name "*.xcodeproj" | head -n 1)
           SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{getline; gsub(/^[ \t]+|[ \t]+$/, ""); print; exit}')
-          echo "Building Xcode project $PROJ with scheme $SCHEME..."
+          echo "Building Xcode project $PROJ with scheme $SCHEME (configuration: release)..."
           xcodebuild \
             -project "$PROJ" \
             -scheme "$SCHEME" \
-            -configuration Release \
+            -configuration release \
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
             -derivedDataPath build \
@@ -229,7 +233,8 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             TARGETED_DEVICE_FAMILY="1,2" \
             build
-          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          APP_PATH=$(find build/Build/Products -maxdepth 2 -name "*.app" | head -n 1)
+          echo "Found built app bundle: $APP_PATH"
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
           zip -r -y ../../../../PowerOfSimple-iOS-iPadOS-unsigned.ipa Payload

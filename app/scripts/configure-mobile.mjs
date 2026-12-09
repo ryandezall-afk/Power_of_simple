@@ -96,14 +96,23 @@ function patchIOS() {
     if (xcodeproj) {
       const pbxPath = path.join(appleDir, xcodeproj.name, 'project.pbxproj');
       if (fs.existsSync(pbxPath)) {
-        let pbx = fs.readFileSync(pbxPath, 'utf8');
-        const updated = pbx.replace(
-          /shellScript = "[^"]*xcode-script[^"]*";/g,
-          'shellScript = "echo \\"Using prebuilt Rust staticlib and web assets from CI\\"\\n";'
-        );
-        if (updated !== pbx) {
-          fs.writeFileSync(pbxPath, updated, 'utf8');
+        const pbx = fs.readFileSync(pbxPath, 'utf8');
+        let patched = false;
+        const nextLines = pbx.split('\n').map((line) => {
+          if (line.includes('shellScript =') && line.includes('xcode-script')) {
+            patched = true;
+            return line.replace(
+              /shellScript = .*;/,
+              'shellScript = "echo \\"Using prebuilt Rust staticlib and web assets from CI\\"\\n";'
+            );
+          }
+          return line;
+        });
+        if (patched) {
+          fs.writeFileSync(pbxPath, nextLines.join('\n'), 'utf8');
           console.log('[configure-mobile] Patched Xcode Build Rust Code phase for unsigned CI build.');
+        } else {
+          console.warn('[configure-mobile] Warning: did not find xcode-script shellScript line in project.pbxproj');
         }
       }
     }

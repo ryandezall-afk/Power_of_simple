@@ -39,13 +39,19 @@ jobs:
         working-directory: app
         run: npm run tauri -- build
 
+      - name: Stage Windows installers
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path app/windows-out | Out-Null
+          Copy-Item app/src-tauri/target/release/bundle/nsis/*.exe app/windows-out/ -ErrorAction SilentlyContinue
+          Copy-Item app/src-tauri/target/release/bundle/msi/*.msi app/windows-out/ -ErrorAction SilentlyContinue
+          Get-ChildItem app/windows-out/
+
       - name: Upload Windows installers
         uses: actions/upload-artifact@v4
         with:
           name: power-of-simple-windows
-          path: |
-            app/src-tauri/target/release/bundle/nsis/*.exe
-            app/src-tauri/target/release/bundle/msi/*.msi
+          path: app/windows-out/*
 
   # =========================================================================
   # 2. macOS (.dmg & .app)
@@ -274,4 +280,6 @@ jobs:
 
             ---
             *Ignore the auto-generated `Source code (zip)` and `Source code (tar.gz)` files at the bottom.*
-          files: release-artifacts/*
+          files: |
+            release-artifacts/*
+            release-artifacts/**/*

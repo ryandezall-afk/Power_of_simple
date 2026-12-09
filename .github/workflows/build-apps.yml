@@ -245,5 +245,26 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: Power of Simple ${{ github.ref_name }}
+          body: |
+            ## Download for Your Device
+
+            ### Windows PC
+            - Download **`Power of Simple_*_x64-setup.exe`** *(recommended)* or the **`.msi`** installer below.
+            - Double-click to install (if SmartScreen prompts, click **More info → Run anyway**).
+
+            ### Mac (macOS)
+            - Download **`Power of Simple_*_aarch64.dmg`** below.
+            - Open the `.dmg` and drag **Power of Simple** into **Applications**.
+
+            ### Android Phone & Tablet
+            - Download **`PowerOfSimple-android-arm64.apk`** below on your device.
+            - Tap the file to install (allow **Install unknown apps** if prompted).
+
+            ### iPhone & iPad (Universal App)
+            - Download **`PowerOfSimple-iOS-iPadOS-unsigned.ipa`** below.
+            - Install on your iPhone and/or iPad using **AltStore** or **Sideloadly** (free with your regular Apple ID), or sign with Xcode for TestFlight.
+
+            ---
+            *Ignore the auto-generated `Source code (zip)` and `Source code (tar.gz)` files at the bottom.*
           files: release-artifacts/*

@@ -84,7 +84,7 @@ class MainActivity : TauriActivity() {
           WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
         )
         view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-        insets
+        WindowInsetsCompat.CONSUMED
       }
     }
   }

@@ -35,16 +35,15 @@ jobs:
         working-directory: app
         run: npm ci
 
-      - name: Build Tauri Windows installers
+      - name: Build Tauri Windows installer (NSIS currentUser)
         working-directory: app
-        run: npm run tauri -- build
+        run: npm run tauri -- build --bundles nsis
 
       - name: Stage Windows installers
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path app/windows-out | Out-Null
           Copy-Item app/src-tauri/target/release/bundle/nsis/*.exe app/windows-out/ -ErrorAction SilentlyContinue
-          Copy-Item app/src-tauri/target/release/bundle/msi/*.msi app/windows-out/ -ErrorAction SilentlyContinue
           Get-ChildItem app/windows-out/
 
       - name: Upload Windows installers

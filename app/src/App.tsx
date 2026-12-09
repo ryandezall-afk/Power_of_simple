@@ -4,12 +4,14 @@ import {
   ArrowDownToLine,
   Box,
   ChevronDown,
+  Download,
   HardDrive,
   LayoutDashboard,
   LogOut,
   Moon,
   Pencil,
   Plus,
+  RefreshCw,
   Server,
   Shield,
   Sparkles,
@@ -18,6 +20,7 @@ import {
   User,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { AgentClient } from './lib/api';
 import { DemoAgentClient } from './lib/demoClient';
@@ -29,6 +32,12 @@ import {
   saveServers,
 } from './lib/storage';
 import { useTheme } from './lib/theme';
+import {
+  checkForAppUpdate,
+  CURRENT_APP_VERSION,
+  RELEASES_PAGE_URL,
+  type AppUpdateInfo,
+} from './lib/updates';
 import type {
   ActionResult,
   ActivityEvent,
@@ -86,6 +95,41 @@ export function App() {
   const [liveEvents, setLiveEvents] = useState<ActivityEvent[]>([]);
   const [activeTab, setActiveTab] = useState<string>('overview');
   const [toast, setToast] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  useEffect(() => {
+    checkForAppUpdate().then((info) => {
+      if (info?.hasUpdate) {
+        setUpdateInfo(info);
+      }
+    });
+  }, []);
+
+  const handleManualUpdateCheck = async () => {
+    setCheckingUpdate(true);
+    try {
+      const info = await checkForAppUpdate();
+      if (!info) {
+        window.open(RELEASES_PAGE_URL, '_blank', 'noopener,noreferrer');
+        return;
+      }
+      setUpdateInfo(info);
+      setUpdateDismissed(false);
+      if (!info.hasUpdate) {
+        showToast({
+          ok: true,
+          module: 'app',
+          action: 'update_check',
+          message: `You're on the latest version (v${info.currentVersion}).`,
+          data: {},
+        });
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   const activeServer = useMemo(
     () => servers.find((s) => s.id === activeId) ?? null,
@@ -411,6 +455,18 @@ export function App() {
               );
             })}
           </div>
+          <div className="mt-3 flex items-center justify-between border-t border-ng-subtle pt-2.5 text-[11px]">
+            <span className="font-mono text-ng-muted">App v{CURRENT_APP_VERSION}</span>
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={handleManualUpdateCheck}
+              className="btn-glass inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+            >
+              <RefreshCw className={`h-3 w-3 text-[#8B5CF6] dark:text-[#00F0FF] ${checkingUpdate ? 'animate-spin' : ''}`} />
+              {checkingUpdate ? 'Checking...' : 'Check Updates'}
+            </button>
+          </div>
         </div>
         )}
       </div>
@@ -559,9 +615,9 @@ export function App() {
           </nav>
         )}
 
-        {/* Signed-in User Footer */}
-        {authState?.authenticated && authState.user && (
-          <div className="mt-auto pt-4">
+        {/* Signed-in User Footer & App Version */}
+        <div className="mt-auto space-y-2 pt-4">
+          {authState?.authenticated && authState.user && (
             <div className="glass-well flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs">
               <div className="flex min-w-0 items-center gap-2.5">
                 <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#8B5CF6]/20 text-[#8B5CF6] dark:text-[#00F0FF]">
@@ -587,13 +643,63 @@ export function App() {
                 <LogOut className="h-3.5 w-3.5" />
               </button>
             </div>
+          )}
+
+          <div className="flex items-center justify-between px-1 text-[11px] text-ng-muted">
+            <span className="font-mono">v{CURRENT_APP_VERSION}</span>
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={handleManualUpdateCheck}
+              className="inline-flex items-center gap-1 font-medium text-ng-secondary transition hover:text-[#8B5CF6] dark:hover:text-[#00F0FF]"
+            >
+              <Download className={`h-3 w-3 ${checkingUpdate ? 'animate-pulse' : ''}`} />
+              {checkingUpdate ? 'Checking...' : 'Updates'}
+            </button>
           </div>
-        )}
+        </div>
       </aside>
 
       {/* ==================== MAIN CONTENT ==================== */}
       <main className="safe-main-pb min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
         <div className="mx-auto w-full max-w-7xl">
+          {updateInfo?.hasUpdate && !updateDismissed && (
+            <div className="glass-panel mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-[#8B5CF6]/45 px-4 py-3 shadow-[0_0_24px_rgba(139,92,246,0.22)]">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#8B5CF6]/25 to-[#00F0FF]/20 text-[#8B5CF6] dark:text-[#00F0FF]">
+                  <Download className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-ng-primary">
+                    Update Available — v{updateInfo.latestVersion}
+                  </p>
+                  <p className="truncate text-[11px] text-ng-secondary">
+                    Installed: v{updateInfo.currentVersion}
+                    {updateInfo.assetName ? ` · Ready: ${updateInfo.assetName}` : ''}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <a
+                  href={updateInfo.downloadUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download for {updateInfo.platformLabel}
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setUpdateDismissed(true)}
+                  title="Dismiss update notice"
+                  className="btn-glass rounded-lg p-1.5 text-ng-muted hover:text-ng-primary"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
           {!activeServer ? (
             <div className="glass-panel flex flex-col items-center justify-center rounded-3xl p-10 text-center sm:p-14">
               <div className="mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-[#8B5CF6]/25 to-[#00F0FF]/20 text-[#8B5CF6] shadow-[0_0_24px_rgba(139,92,246,0.3)] dark:text-[#00F0FF]">

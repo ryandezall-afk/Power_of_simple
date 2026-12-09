@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
   Activity,
-  ArrowLeft,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -26,6 +25,7 @@ import {
 import type { AgentClient } from '../lib/api';
 import type { ActionResult, AuthUser, SecurityOverviewResponse } from '../types';
 import { AppIcon } from './AppIcon';
+import { BackButton } from './BackButton';
 
 interface SecurityViewProps {
   client: AgentClient;
@@ -357,17 +357,12 @@ export function SecurityView({ client, onActionResult }: SecurityViewProps) {
   if (page === 'protonvpn' && data) {
     return (
       <div className="space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => setPage('overview')}
-              className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" /> VPN & Security
-            </button>
-            <div>
-              <h2 className="text-lg font-bold tracking-tight text-ng-primary">ProtonVPN (Gluetun Killswitch)</h2>
-              <p className="text-xs text-ng-secondary">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 items-center gap-3">
+            <BackButton onClick={() => setPage('overview')} title="Back to VPN & Security" />
+            <div className="min-w-0">
+              <h2 className="truncate text-lg font-bold tracking-tight text-ng-primary">ProtonVPN (Gluetun Killswitch)</h2>
+              <p className="truncate text-xs text-ng-secondary">
                 {data.protonvpn.detail || data.protonvpn.state}
               </p>
             </div>
@@ -489,17 +484,12 @@ export function SecurityView({ client, onActionResult }: SecurityViewProps) {
   if (page === 'tailscale' && data) {
     return (
       <div className="space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => setPage('overview')}
-              className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" /> VPN & Security
-            </button>
-            <div>
-              <h2 className="text-lg font-bold tracking-tight text-ng-primary">Tailscale Mesh VPN</h2>
-              <p className="text-xs text-ng-secondary">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 items-center gap-3">
+            <BackButton onClick={() => setPage('overview')} title="Back to VPN & Security" />
+            <div className="min-w-0">
+              <h2 className="truncate text-lg font-bold tracking-tight text-ng-primary">Tailscale Mesh VPN</h2>
+              <p className="truncate text-xs text-ng-secondary">
                 {data.tailscale.available
                   ? `${data.tailscale.hostname} · ${data.tailscale.dns_name?.replace(/\.$/, '')}`
                   : 'Tailscale socket unavailable'}
@@ -674,7 +664,7 @@ export function SecurityView({ client, onActionResult }: SecurityViewProps) {
                   value={customServeLocalPort}
                   onChange={(e) => setCustomServeLocalPort(e.target.value)}
                   placeholder="Local port (e.g. 8000)"
-                  className="glass-input w-40 rounded-xl px-3 py-1.5 font-mono text-xs"
+                  className="glass-input w-full rounded-xl px-3 py-1.5 font-mono text-xs sm:w-40"
                 />
                 <input
                   type="number"
@@ -683,7 +673,7 @@ export function SecurityView({ client, onActionResult }: SecurityViewProps) {
                   value={customServeHttpsPort}
                   onChange={(e) => setCustomServeHttpsPort(e.target.value)}
                   placeholder="HTTPS port (optional)"
-                  className="glass-input w-44 rounded-xl px-3 py-1.5 font-mono text-xs"
+                  className="glass-input w-full rounded-xl px-3 py-1.5 font-mono text-xs sm:w-44"
                 />
                 <button
                   type="submit"
@@ -731,9 +721,9 @@ export function SecurityView({ client, onActionResult }: SecurityViewProps) {
                       }
                       className="glass-well flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left text-xs transition hover:border-[#8B5CF6]/40"
                     >
-                      <div>
+                      <div className="min-w-0 flex-1">
                         <p className="font-semibold text-ng-primary">{item.label}</p>
-                        <p className="text-[11px] text-ng-muted">{item.desc}</p>
+                        <p className="break-words text-[11px] text-ng-muted">{item.desc}</p>
                       </div>
                       <span className="neon-switch" data-checked={checked}>
                         <span className="neon-switch-thumb" />
@@ -1039,14 +1029,9 @@ export function SecurityView({ client, onActionResult }: SecurityViewProps) {
     return (
       <div className="space-y-5">
         <div className="flex items-center gap-3">
-          <button
-            onClick={() => setPage('overview')}
-            className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" /> VPN & Security
-          </button>
-          <div>
-            <h2 className="text-lg font-bold tracking-tight text-ng-primary">Agent Access & Hardening</h2>
+          <BackButton onClick={() => setPage('overview')} title="Back to VPN & Security" />
+          <div className="min-w-0">
+            <h2 className="truncate text-lg font-bold tracking-tight text-ng-primary">Agent Access & Hardening</h2>
             <p className="text-xs text-ng-secondary">Control pairing policy and API authentication</p>
           </div>
         </div>
@@ -1403,28 +1388,23 @@ export function SecurityView({ client, onActionResult }: SecurityViewProps) {
 
     return (
       <div className="space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => setPage('overview')}
-              className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" /> VPN & Security
-            </button>
-            <div>
-              <h2 className="text-lg font-bold tracking-tight text-ng-primary">Exposed Host Ports Audit</h2>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 items-center gap-3">
+            <BackButton onClick={() => setPage('overview')} title="Back to VPN & Security" />
+            <div className="min-w-0">
+              <h2 className="truncate text-lg font-bold tracking-tight text-ng-primary">Exposed Host Ports Audit</h2>
               <p className="text-xs text-ng-secondary">{filteredPorts.length} port binding(s)</p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <div className="relative w-full sm:w-48">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-ng-muted" />
               <input
                 value={portSearch}
                 onChange={(e) => setPortSearch(e.target.value)}
                 placeholder="Filter container or port..."
-                className="glass-input w-48 rounded-xl py-1.5 pl-8 pr-3 text-xs"
+                className="glass-input w-full rounded-xl py-1.5 pl-8 pr-3 text-xs"
               />
             </div>
             <div className="glass-well flex rounded-xl p-1 text-xs">
@@ -1482,16 +1462,11 @@ export function SecurityView({ client, onActionResult }: SecurityViewProps) {
   if (page === 'checks' && data) {
     return (
       <div className="space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => setPage('overview')}
-              className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" /> VPN & Security
-            </button>
-            <div>
-              <h2 className="text-lg font-bold tracking-tight text-ng-primary">Service Reachability Checks</h2>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 items-center gap-3">
+            <BackButton onClick={() => setPage('overview')} title="Back to VPN & Security" />
+            <div className="min-w-0">
+              <h2 className="truncate text-lg font-bold tracking-tight text-ng-primary">Service Reachability Checks</h2>
               <p className="text-xs text-ng-secondary">
                 {data.checks.filter((c) => c.ok).length} of {data.checks.length} healthy
               </p>
@@ -1543,11 +1518,11 @@ export function SecurityView({ client, onActionResult }: SecurityViewProps) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
           <h2 className="text-xl font-bold tracking-tight text-ng-primary">VPN & Security</h2>
           <p className="text-xs text-ng-secondary">
-            Click any card to open its full configuration, logs, and security controls
+            Tap any card to open its full configuration, logs, and security controls
           </p>
         </div>
         <button

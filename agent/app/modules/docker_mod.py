@@ -20,14 +20,14 @@ HOST_SERVER_REAL_PREFIX = "/home/serverfloor/server"
 
 
 def _calc_cpu_percent(stats: dict[str, Any]) -> float | None:
+    """Return container CPU usage as a percentage of total host CPU capacity (0-100%)."""
     try:
         cpu_stats = stats["cpu_stats"]
         precpu_stats = stats["precpu_stats"]
         cpu_delta = cpu_stats["cpu_usage"]["total_usage"] - precpu_stats["cpu_usage"]["total_usage"]
         system_delta = cpu_stats["system_cpu_usage"] - precpu_stats["system_cpu_usage"]
-        online_cpus = cpu_stats.get("online_cpus") or len(cpu_stats["cpu_usage"].get("percpu_usage") or []) or 1
         if system_delta > 0 and cpu_delta >= 0:
-            return round((cpu_delta / system_delta) * online_cpus * 100.0, 2)
+            return round((cpu_delta / system_delta) * 100.0, 2)
     except (KeyError, TypeError, ZeroDivisionError):
         return None
     return None

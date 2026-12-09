@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  ArrowLeft,
   Box,
   ExternalLink,
   HardDrive,
@@ -21,6 +20,7 @@ import {
 import type { AgentClient } from '../lib/api';
 import type { ActionResult, ContainerInfo, CustomService, ToolDashboardData } from '../types';
 import { AppIcon } from './AppIcon';
+import { BackButton } from './BackButton';
 
 interface ToolDashboardViewProps {
   client: AgentClient;
@@ -203,15 +203,9 @@ export function ToolDashboardView({
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 flex-1 items-center gap-3">
-          <button
-            onClick={onBack}
-            className="btn-glass inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Apps & Containers
-          </button>
+          <BackButton onClick={onBack} title="Back to Apps & Containers" />
           <div className="glass-panel flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
             <AppIcon name={service.id || service.name} size="lg" isContainer={Boolean(container)} />
           </div>
@@ -439,9 +433,9 @@ export function ToolDashboardView({
                           onClick={() =>
                             setSettingsForm((prev) => ({ ...prev, [field.key]: !checked }))
                           }
-                          className="glass-well flex items-center justify-between gap-3 rounded-xl px-3.5 py-3 text-left text-xs"
+                          className="glass-well flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-3 text-left text-xs"
                         >
-                          <span className="font-medium text-ng-primary">{field.label}</span>
+                          <span className="min-w-0 flex-1 font-medium text-ng-primary">{field.label}</span>
                           <span className="neon-switch" data-checked={checked}>
                             <span className="neon-switch-thumb" />
                           </span>

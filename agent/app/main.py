@@ -49,7 +49,7 @@ MODULES: dict[str, AgentModule] = {
 
 
 def _system_metrics() -> dict[str, Any]:
-    cpu_pct = round(psutil.cpu_percent(interval=0.1), 1)
+    cpu_pct = round(psutil.cpu_percent(interval=0.25), 1)
     cores = psutil.cpu_count(logical=True) or 1
     try:
         l1, l5, l15 = os.getloadavg()
@@ -72,11 +72,46 @@ def _system_metrics() -> dict[str, Any]:
     }
 
 
+def _top_host_processes(total_mem_bytes: int, cores: int) -> list[dict[str, Any]]:
+    """Sample visible processes and return top consumers normalized to host CPU% & RAM%."""
+    procs: list[psutil.Process] = []
+    for p in psutil.process_iter(["pid", "name"]):
+        try:
+            p.cpu_percent(interval=None)
+            procs.append(p)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    import time as _time
+    _time.sleep(0.2)
+    rows: list[dict[str, Any]] = []
+    denom_cores = max(1, cores)
+    total_mb = max(1.0, total_mem_bytes / (1024 * 1024))
+    for p in procs:
+        try:
+            raw_cpu = p.cpu_percent(interval=None)
+            cpu_host_pct = round(raw_cpu / denom_cores, 2)
+            mem_rss_mb = round(p.memory_info().rss / (1024 * 1024), 1)
+            mem_pct = round((mem_rss_mb / total_mb) * 100.0, 2)
+            if cpu_host_pct >= 0.05 or mem_rss_mb >= 10.0:
+                rows.append(
+                    {
+                        "pid": p.pid,
+                        "name": p.name() or f"pid-{p.pid}",
+                        "cpu_percent": cpu_host_pct,
+                        "memory_mb": mem_rss_mb,
+                        "memory_percent": mem_pct,
+                    }
+                )
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    rows.sort(key=lambda r: (r["cpu_percent"], r["memory_percent"]), reverse=True)
+    return rows[:15]
+
+
 async def _take_metrics_sample() -> dict[str, Any]:
-    sys_metrics, containers = await asyncio.gather(
-        asyncio.to_thread(_system_metrics),
-        asyncio.to_thread(docker_mod.list_containers, True),
-    )
+    # Sample host CPU first so Docker stats queries don't artificially inflate host CPU
+    sys_metrics = await asyncio.to_thread(_system_metrics)
+    containers = await asyncio.to_thread(docker_mod.list_containers, True)
     total_mem_mb = sys_metrics["memory"]["total_bytes"] / (1024 * 1024)
     c_rows = []
     for c in containers:
@@ -359,20 +394,45 @@ async def metrics_breakdown(window: WindowType = Query(default="live")) -> dict[
     else:
         sys_metrics = await asyncio.to_thread(_system_metrics)
     summary = metrics_history.summarize(window)
-    drives, checks = await asyncio.gather(
+    drives, checks, processes = await asyncio.gather(
         asyncio.to_thread(storage_mod.get_drives),
         diagnostics_mod.run_checks(),
+        asyncio.to_thread(
+            _top_host_processes,
+            sys_metrics["memory"]["total_bytes"],
+            sys_metrics["cpu"]["cores"],
+        ),
     )
+    containers = summary["containers"]
+    containers_cpu = round(sum(float(c.get("cpu_percent") or 0.0) for c in containers), 2)
+    containers_mem_mb = round(sum(float(c.get("memory_mb") or 0.0) for c in containers), 1)
+    total_mem_mb = max(1.0, sys_metrics["memory"]["total_bytes"] / (1024 * 1024))
+    used_mem_mb = round(sys_metrics["memory"]["used_bytes"] / (1024 * 1024), 1)
+    containers_mem_pct = round((containers_mem_mb / total_mem_mb) * 100.0, 2)
+
+    system_cpu = float(summary["cpu_percent"])
+    system_mem_pct = float(summary["memory_percent"])
+    host_other_cpu = round(max(0.0, system_cpu - containers_cpu), 2)
+    host_other_mem_mb = round(max(0.0, used_mem_mb - containers_mem_mb), 1)
+    host_other_mem_pct = round(max(0.0, system_mem_pct - containers_mem_pct), 2)
+
     return {
         "window": window,
         "sample_count": summary["sample_count"],
         "system": {
-            "cpu_percent": summary["cpu_percent"],
-            "memory_percent": summary["memory_percent"],
+            "cpu_percent": system_cpu,
+            "memory_percent": system_mem_pct,
             "memory_total_bytes": sys_metrics["memory"]["total_bytes"],
             "memory_used_bytes": sys_metrics["memory"]["used_bytes"],
+            "containers_cpu_percent": containers_cpu,
+            "containers_memory_mb": containers_mem_mb,
+            "containers_memory_percent": containers_mem_pct,
+            "host_other_cpu_percent": host_other_cpu,
+            "host_other_memory_mb": host_other_mem_mb,
+            "host_other_memory_percent": host_other_mem_pct,
         },
-        "containers": summary["containers"],
+        "containers": containers,
+        "processes": processes,
         "drives": [d.model_dump() for d in drives],
         "checks": [c.model_dump() for c in checks],
     }

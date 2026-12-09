@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowLeft,
   ArrowUp,
   CheckCircle2,
   ChevronRight,
@@ -30,6 +29,7 @@ import type {
   FileListResponse,
   FilePreviewResponse,
 } from '../types';
+import { BackButton } from './BackButton';
 
 interface StorageViewProps {
   client: AgentClient;
@@ -278,18 +278,15 @@ export function StorageView({ client, onActionResult }: StorageViewProps) {
   if (preview) {
     return (
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex min-w-0 flex-1 items-center gap-3">
-            <button
+            <BackButton
               onClick={() => {
                 setPreview(null);
                 setConfirmDeletePath(null);
               }}
-              className="btn-glass inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Back to Folder
-            </button>
+              title="Back to Folder"
+            />
             <div className="min-w-0 flex-1">
               <h2 className="truncate text-lg font-bold tracking-tight text-ng-primary">{preview.name}</h2>
               <p className="truncate font-mono text-[11px] text-ng-muted">
@@ -417,8 +414,8 @@ export function StorageView({ client, onActionResult }: StorageViewProps) {
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
           <h2 className="text-xl font-bold tracking-tight text-ng-primary">Storage</h2>
           <p className="text-xs text-ng-secondary">Browse Local & Hard Drives, favorite folders, and inspect files</p>
         </div>
@@ -696,13 +693,13 @@ export function StorageView({ client, onActionResult }: StorageViewProps) {
                   <div
                     key={entry.path}
                     onClick={() => !isDeletingRow && openFile(entry)}
-                    className={`group flex items-center justify-between gap-3 px-4 py-2.5 text-xs transition ${
+                    className={`group flex items-center justify-between gap-2 px-3 py-2.5 text-xs transition sm:px-4 ${
                       isDeletingRow
                         ? 'cursor-wait bg-[#FF2A85]/10 opacity-70'
                         : 'cursor-pointer hover:bg-[#8B5CF6]/8'
                     }`}
                   >
-                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
                       {isDeletingRow ? (
                         <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#FF2A85]" />
                       ) : entry.is_dir ? (
@@ -713,7 +710,7 @@ export function StorageView({ client, onActionResult }: StorageViewProps) {
                       <span className="truncate font-medium text-ng-primary">{entry.name}</span>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex shrink-0 items-center gap-1 sm:gap-2">
                       {isDeletingRow ? (
                         <span className="inline-flex items-center gap-1 rounded-md bg-[#FF2A85]/15 px-2 py-0.5 text-[11px] font-medium text-[#FF2A85]">
                           <Loader2 className="h-3 w-3 animate-spin" /> Deleting...

@@ -133,6 +133,14 @@ export interface DownloadItem {
   download_speed_bps: number;
   upload_speed_bps: number;
   eta_seconds: number | null;
+  category?: string | null;
+  media_label?: string | null;
+  reason?: string | null;
+  added_at?: number | null;
+  in_library?: boolean;
+  is_phantom?: boolean;
+  seeds?: number | null;
+  ratio?: number | null;
 }
 
 export interface DiagnosticCheck {
@@ -348,6 +356,14 @@ export interface ContainerMetricRow {
   memory_percent: number;
 }
 
+export interface HostProcessRow {
+  pid: number;
+  name: string;
+  cpu_percent: number;
+  memory_mb: number;
+  memory_percent: number;
+}
+
 export interface MetricsBreakdownResponse {
   window: MetricsWindow;
   sample_count: number;
@@ -356,8 +372,15 @@ export interface MetricsBreakdownResponse {
     memory_percent: number;
     memory_total_bytes: number;
     memory_used_bytes: number;
+    containers_cpu_percent?: number;
+    containers_memory_mb?: number;
+    containers_memory_percent?: number;
+    host_other_cpu_percent?: number;
+    host_other_memory_mb?: number;
+    host_other_memory_percent?: number;
   };
   containers: ContainerMetricRow[];
+  processes?: HostProcessRow[];
   drives: DriveInfo[];
   checks: DiagnosticCheck[];
 }

@@ -1,21 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Activity,
   ArrowDownToLine,
   Box,
   ChevronDown,
   Download,
   HardDrive,
   LayoutDashboard,
+  LogIn,
   LogOut,
-  Moon,
   Pencil,
   Plus,
-  RefreshCw,
   Server,
   Shield,
   Sparkles,
-  Sun,
   Trash2,
   User,
   Wifi,
@@ -35,7 +32,6 @@ import { useTheme } from './lib/theme';
 import {
   checkForAppUpdate,
   CURRENT_APP_VERSION,
-  RELEASES_PAGE_URL,
   type AppUpdateInfo,
 } from './lib/updates';
 import type {
@@ -48,6 +44,7 @@ import type {
   ServerProfile,
 } from './types';
 import { PairingModal } from './components/PairingModal';
+import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { LoginView } from './components/LoginView';
 import { DashboardView } from './components/DashboardView';
 import { AppsView } from './components/AppsView';
@@ -71,7 +68,7 @@ const MODULE_SHORT_LABELS: Record<string, string> = {
 };
 
 export function App() {
-  const { theme, toggleTheme } = useTheme();
+  const { preference: themePreference, setPreference: setThemePreference, resolvedTheme } = useTheme();
   const [servers, setServers] = useState<ServerProfile[]>(() => loadServers());
   const [activeId, setActiveId] = useState<string | null>(() => {
     const saved = loadActiveServerId();
@@ -81,6 +78,8 @@ export function App() {
   });
 
   const [pairingOpen, setPairingOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('general');
   const [editingServer, setEditingServer] = useState<ServerProfile | null>(null);
   const [mobileServerMenuOpen, setMobileServerMenuOpen] = useState(false);
   const [authState, setAuthState] = useState<AuthStatusResponse | null>(null);
@@ -96,35 +95,31 @@ export function App() {
   const [activeTab, setActiveTab] = useState<string>('overview');
   const [toast, setToast] = useState<{ ok: boolean; msg: string } | null>(null);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
+  const openSettings = (initial: SettingsTab = 'general') => {
+    setSettingsInitialTab(initial);
+    setSettingsOpen(true);
+  };
+
   useEffect(() => {
-    checkForAppUpdate().then((info) => {
-      if (info?.hasUpdate) {
-        setUpdateInfo(info);
-      }
+    checkForAppUpdate().then(({ info, error }) => {
+      if (info) setUpdateInfo(info);
+      if (error) setUpdateError(error);
     });
   }, []);
 
   const handleManualUpdateCheck = async () => {
     setCheckingUpdate(true);
+    setUpdateError(null);
     try {
-      const info = await checkForAppUpdate();
-      if (!info) {
-        window.open(RELEASES_PAGE_URL, '_blank', 'noopener,noreferrer');
-        return;
-      }
-      setUpdateInfo(info);
-      setUpdateDismissed(false);
-      if (!info.hasUpdate) {
-        showToast({
-          ok: true,
-          module: 'app',
-          action: 'update_check',
-          message: `You're on the latest version (v${info.currentVersion}).`,
-          data: {},
-        });
+      const { info, error } = await checkForAppUpdate();
+      if (error) setUpdateError(error);
+      if (info) {
+        setUpdateInfo(info);
+        setUpdateDismissed(false);
       }
     } finally {
       setCheckingUpdate(false);
@@ -282,11 +277,27 @@ export function App() {
   };
 
   const handleSaveServer = (profile: ServerProfile) => {
+    const isReal = profile.url !== 'demo://local';
     setServers((prev) => {
-      const exists = prev.some((s) => s.id === profile.id);
-      return exists ? prev.map((s) => (s.id === profile.id ? profile : s)) : [...prev, profile];
+      const cleaned = isReal ? prev.filter((s) => s.url !== 'demo://local') : prev;
+      const exists = cleaned.some((s) => s.id === profile.id);
+      return exists
+        ? cleaned.map((s) => (s.id === profile.id ? profile : s))
+        : [...cleaned, profile];
     });
     setActiveId(profile.id);
+  };
+
+  const handleExitDemo = () => {
+    const realServers = servers.filter((s) => s.url !== 'demo://local');
+    setServers(realServers);
+    if (realServers.length > 0) {
+      setActiveId(realServers[0].id);
+    } else {
+      setActiveId(null);
+      setEditingServer(null);
+      setPairingOpen(true);
+    }
   };
 
   const handleActivateDemo = () => {
@@ -342,9 +353,21 @@ export function App() {
       {/* ==================== MOBILE TOP BAR (< md) ==================== */}
       <div className="sticky top-0 z-30 md:hidden">
         <header className="glass-nav safe-top-header flex items-center justify-between gap-2 border-b pb-3">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#8B5CF6] via-indigo-500 to-[#00F0FF] text-white shadow-[0_0_16px_rgba(139,92,246,0.5)]">
-              <Activity className="h-4 w-4" />
+          <button
+            type="button"
+            onClick={() => openSettings('general')}
+            title="Open App Settings"
+            className="flex min-w-0 items-center gap-2.5 text-left transition active:scale-[0.98]"
+          >
+            <div className="relative h-9 w-9 shrink-0">
+              <img
+                src="/logo.png"
+                alt="Power of Simple"
+                className="h-9 w-9 rounded-xl shadow-[0_0_16px_rgba(139,92,246,0.5)]"
+              />
+              {updateInfo?.hasUpdate && (
+                <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-[#FF2A85] ring-2 ring-[#0B0D19]" />
+              )}
             </div>
             <div className="min-w-0">
               <h1 className="truncate text-sm font-bold tracking-tight text-ng-primary">
@@ -363,47 +386,44 @@ export function App() {
                 </span>
               </div>
             </div>
-          </div>
+          </button>
 
-          <div className="flex items-center gap-1.5">
-            {servers.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setMobileServerMenuOpen((v) => !v)}
-                className="btn-glass inline-flex max-w-[130px] items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium"
-              >
-                <span className="truncate">{activeServer?.name ?? 'Servers'}</span>
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ng-muted" />
-              </button>
-            )}
+          {servers.length > 0 && (
             <button
               type="button"
-              onClick={toggleTheme}
-              title={theme === 'dark' ? 'Switch to Luminous Light Mode' : 'Switch to Deep Dark Mode'}
-              className="btn-glass flex h-9 w-9 items-center justify-center rounded-xl text-ng-secondary"
+              onClick={() => setMobileServerMenuOpen((v) => !v)}
+              className="btn-glass inline-flex max-w-[165px] shrink-0 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold"
             >
-              {theme === 'dark' ? <Sun className="h-4 w-4 text-amber-300" /> : <Moon className="h-4 w-4 text-[#8B5CF6]" />}
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  wsConnected ? 'bg-emerald-400 shadow-[0_0_6px_#10B981]' : 'bg-slate-400'
+                }`}
+              />
+              <span className="truncate">{activeServer?.name ?? 'Servers'}</span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ng-muted" />
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setEditingServer(null);
-                setPairingOpen(true);
-              }}
-              title="Pair new server"
-              className="btn-neon flex h-9 w-9 items-center justify-center rounded-xl"
-            >
-              <Plus className="h-4 w-4" />
-            </button>
-          </div>
+          )}
         </header>
 
         {/* Mobile Server Fleet Dropdown Drawer */}
         {mobileServerMenuOpen && servers.length > 0 && (
           <div className="glass-nav border-b px-4 py-3">
-          <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-ng-muted">
-            Server Fleet ({servers.length})
-          </p>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-ng-muted">
+                Server Fleet ({servers.length})
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileServerMenuOpen(false);
+                  setEditingServer(null);
+                  setPairingOpen(true);
+                }}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B5CF6] dark:text-[#00F0FF]"
+              >
+                <Plus className="h-3 w-3" /> Pair Server
+              </button>
+            </div>
           <div className="space-y-1.5">
             {servers.map((s) => {
               const selected = s.id === activeId;
@@ -459,12 +479,14 @@ export function App() {
             <span className="font-mono text-ng-muted">App v{CURRENT_APP_VERSION}</span>
             <button
               type="button"
-              disabled={checkingUpdate}
-              onClick={handleManualUpdateCheck}
+              onClick={() => {
+                setMobileServerMenuOpen(false);
+                openSettings('updates');
+              }}
               className="btn-glass inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
             >
-              <RefreshCw className={`h-3 w-3 text-[#8B5CF6] dark:text-[#00F0FF] ${checkingUpdate ? 'animate-spin' : ''}`} />
-              {checkingUpdate ? 'Checking...' : 'Check Updates'}
+              <Download className="h-3 w-3 text-[#8B5CF6] dark:text-[#00F0FF]" />
+              Update App
             </button>
           </div>
         </div>
@@ -474,9 +496,21 @@ export function App() {
       {/* ==================== DESKTOP GLASS SIDEBAR (md+) ==================== */}
       <aside className="glass-nav hidden md:sticky md:top-0 md:flex md:h-screen md:w-60 md:shrink-0 md:flex-col md:border-r md:p-4 lg:w-64">
         <div className="mb-5 flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#8B5CF6] via-indigo-500 to-[#00F0FF] text-white shadow-[0_0_18px_rgba(139,92,246,0.5)]">
-              <Activity className="h-5 w-5" />
+          <button
+            type="button"
+            onClick={() => openSettings('general')}
+            title="Open App Settings"
+            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl p-1 text-left transition hover:bg-[#8B5CF6]/8"
+          >
+            <div className="relative h-9 w-9 shrink-0">
+              <img
+                src="/logo.png"
+                alt="Power of Simple"
+                className="h-9 w-9 rounded-xl shadow-[0_0_18px_rgba(139,92,246,0.5)]"
+              />
+              {updateInfo?.hasUpdate && (
+                <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-[#FF2A85] ring-2 ring-[#0B0D19]" />
+              )}
             </div>
             <div className="min-w-0">
               <h1 className="truncate text-sm font-bold tracking-tight text-ng-primary">
@@ -496,33 +530,7 @@ export function App() {
                 )}
               </div>
             </div>
-          </div>
-
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={toggleTheme}
-              title={theme === 'dark' ? 'Switch to Luminous Light Mode' : 'Switch to Deep Dark Mode'}
-              className="btn-glass flex h-8 w-8 items-center justify-center rounded-xl text-ng-secondary"
-            >
-              {theme === 'dark' ? (
-                <Sun className="h-3.5 w-3.5 text-amber-300" />
-              ) : (
-                <Moon className="h-3.5 w-3.5 text-[#8B5CF6]" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setEditingServer(null);
-                setPairingOpen(true);
-              }}
-              title="Pair new server"
-              className="btn-neon flex h-8 w-8 items-center justify-center rounded-xl"
-            >
-              <Plus className="h-4 w-4" />
-            </button>
-          </div>
+          </button>
         </div>
 
         {/* Multi-Server Switcher (Server Fleet) */}
@@ -649,12 +657,11 @@ export function App() {
             <span className="font-mono">v{CURRENT_APP_VERSION}</span>
             <button
               type="button"
-              disabled={checkingUpdate}
-              onClick={handleManualUpdateCheck}
+              onClick={() => openSettings('updates')}
               className="inline-flex items-center gap-1 font-medium text-ng-secondary transition hover:text-[#8B5CF6] dark:hover:text-[#00F0FF]"
             >
-              <Download className={`h-3 w-3 ${checkingUpdate ? 'animate-pulse' : ''}`} />
-              {checkingUpdate ? 'Checking...' : 'Updates'}
+              <Download className="h-3 w-3" />
+              {updateInfo?.hasUpdate ? `Update v${updateInfo.latestVersion}` : 'Update App'}
             </button>
           </div>
         </div>
@@ -663,6 +670,30 @@ export function App() {
       {/* ==================== MAIN CONTENT ==================== */}
       <main className="safe-main-pb min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
         <div className="mx-auto w-full max-w-7xl">
+          {isDemo && (
+            <div className="glass-panel mb-5 flex flex-col gap-3 rounded-2xl border-amber-500/40 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-500 dark:text-amber-400">
+                  <Sparkles className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-ng-primary">Demo Mode Active</p>
+                  <p className="text-[11px] text-ng-secondary">
+                    Exploring sample data. Exit demo to pair and sign into your real server.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleExitDemo}
+                className="btn-neon inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                Exit Demo & Sign In
+              </button>
+            </div>
+          )}
+
           {updateInfo?.hasUpdate && !updateDismissed && (
             <div className="glass-panel mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-[#8B5CF6]/45 px-4 py-3 shadow-[0_0_24px_rgba(139,92,246,0.22)]">
               <div className="flex min-w-0 items-center gap-3">
@@ -680,15 +711,14 @@ export function App() {
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <a
-                  href={updateInfo.downloadUrl}
-                  target="_blank"
-                  rel="noreferrer"
+                <button
+                  type="button"
+                  onClick={() => openSettings('updates')}
                   className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  Download for {updateInfo.platformLabel}
-                </a>
+                  Update Now
+                </button>
                 <button
                   type="button"
                   onClick={() => setUpdateDismissed(true)}
@@ -737,9 +767,10 @@ export function App() {
               client={client}
               serverName={activeServer.name}
               initialized={authState.initialized}
-              onAuthenticated={(user) =>
-                setAuthState({ initialized: true, authenticated: true, user })
-              }
+              onAuthenticated={(user) => {
+                setServers((prev) => prev.filter((s) => s.url !== 'demo://local'));
+                setAuthState({ initialized: true, authenticated: true, user });
+              }}
             />
           ) : client && caps ? (
             <>
@@ -832,6 +863,38 @@ export function App() {
         onClose={() => setPairingOpen(false)}
         onSave={handleSaveServer}
         initialServer={editingServer}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsInitialTab}
+        onClose={() => setSettingsOpen(false)}
+        themePreference={themePreference}
+        resolvedTheme={resolvedTheme}
+        onSelectTheme={setThemePreference}
+        servers={servers}
+        activeServerId={activeId}
+        wsConnected={wsConnected}
+        onSelectServer={setActiveId}
+        onPairNewServer={() => {
+          setEditingServer(null);
+          setPairingOpen(true);
+        }}
+        onEditServer={(s) => {
+          setEditingServer(s);
+          setPairingOpen(true);
+        }}
+        onDeleteServer={handleDeleteServer}
+        authUser={authState?.authenticated ? authState.user : null}
+        onSignOut={async () => {
+          if (client) await client.authLogout().catch(() => {});
+          setAuthState((prev) => (prev ? { ...prev, authenticated: false, user: null } : null));
+        }}
+        updateInfo={updateInfo}
+        updateError={updateError}
+        checkingUpdate={checkingUpdate}
+        onCheckUpdates={handleManualUpdateCheck}
+        onActionResult={showToast}
       />
     </div>
   );

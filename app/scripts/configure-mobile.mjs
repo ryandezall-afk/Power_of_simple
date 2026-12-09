@@ -55,43 +55,109 @@ function patchAndroid() {
     const mainActPath = findMainActivity(javaRoot);
     if (mainActPath) {
       const existing = fs.readFileSync(mainActPath, 'utf8');
-      if (!existing.includes('setOnApplyWindowInsetsListener')) {
+      if (!existing.includes('--native-sat')) {
         const pkgMatch = existing.match(/^package\s+[^\r\n]+/m);
         const pkgLine = pkgMatch ? pkgMatch[0] : 'package com.powerofsimple.app';
         const patchedKt = `${pkgLine}
 
+import android.content.res.Configuration
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
+  private var lastTopDp = 0
+  private var lastBottomDp = 0
+  private var lastLeftDp = 0
+  private var lastRightDp = 0
+  private var cachedWebView: WebView? = null
+
+  private fun findWebView(view: View?): WebView? {
+    if (view is WebView) return view
+    if (view is ViewGroup) {
+      for (i in 0 until view.childCount) {
+        val found = findWebView(view.getChildAt(i))
+        if (found != null) return found
+      }
+    }
+    return null
+  }
+
+  private fun pushSafeAreaCss() {
+    val wv = cachedWebView ?: findWebView(window.decorView)?.also {
+      cachedWebView = it
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        it.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+      }
+    } ?: return
+    val js = """
+      (function(){
+        var r = document.documentElement.style;
+        r.setProperty('--native-sat', '${lastTopDp}px');
+        r.setProperty('--native-sab', '${lastBottomDp}px');
+        r.setProperty('--native-sal', '${lastLeftDp}px');
+        r.setProperty('--native-sar', '${lastRightDp}px');
+      })();
+    """.trimIndent()
+    wv.post { wv.evaluateJavascript(js, null) }
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    window.statusBarColor = Color.parseColor("#0B0D19")
-    window.navigationBarColor = Color.parseColor("#0B0D19")
-    WindowCompat.getInsetsController(window, window.decorView)?.apply {
-      isAppearanceLightStatusBars = false
-      isAppearanceLightNavigationBars = false
+
+    // True edge-to-edge transparent system bars so the app background & glass header
+    // flow seamlessly behind the phone's time/battery status bar and bottom gesture bar.
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    window.statusBarColor = Color.TRANSPARENT
+    window.navigationBarColor = Color.TRANSPARENT
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      window.isNavigationBarContrastEnforced = false
+      window.isStatusBarContrastEnforced = false
     }
+
+    val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    WindowCompat.getInsetsController(window, window.decorView)?.apply {
+      isAppearanceLightStatusBars = !isNight
+      isAppearanceLightNavigationBars = !isNight
+    }
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+    }
+
     val rootView = findViewById<View>(android.R.id.content)
-    rootView?.setBackgroundColor(Color.parseColor("#0B0D19"))
     if (rootView != null) {
-      ViewCompat.setOnApplyWindowInsetsListener(rootView) { view, insets ->
+      ViewCompat.setOnApplyWindowInsetsListener(rootView) { _, insets ->
         val bars = insets.getInsets(
           WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
         )
-        view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-        WindowInsetsCompat.CONSUMED
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        lastTopDp = Math.ceil((bars.top / density).toDouble()).toInt()
+        lastBottomDp = Math.ceil((bars.bottom / density).toDouble()).toInt()
+        lastLeftDp = Math.ceil((bars.left / density).toDouble()).toInt()
+        lastRightDp = Math.ceil((bars.right / density).toDouble()).toInt()
+        pushSafeAreaCss()
+        rootView.postDelayed({ pushSafeAreaCss() }, 400)
+        rootView.postDelayed({ pushSafeAreaCss() }, 1200)
+        insets
       }
     }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    pushSafeAreaCss()
   }
 }
 `;
         fs.writeFileSync(mainActPath, patchedKt, 'utf8');
-        console.log('[configure-mobile] Patched MainActivity.kt with WindowInsetsCompat system bar & cutout safe padding.');
+        console.log('[configure-mobile] Patched MainActivity.kt with seamless edge-to-edge transparent bars, CSS safe-area bridge, and Google Password Autofill.');
       }
     }
   }

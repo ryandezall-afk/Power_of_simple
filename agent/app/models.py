@@ -87,6 +87,14 @@ class DownloadItem(BaseModel):
     download_speed_bps: int
     upload_speed_bps: int = 0
     eta_seconds: int | None = None
+    category: str | None = None
+    media_label: str | None = None
+    reason: str | None = None
+    added_at: int | None = None
+    in_library: bool = False
+    is_phantom: bool = False
+    seeds: int | None = None
+    ratio: float | None = None
 
 
 class DiagnosticCheck(BaseModel):

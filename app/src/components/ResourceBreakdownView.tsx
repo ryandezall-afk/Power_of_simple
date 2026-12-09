@@ -1,18 +1,19 @@
 import { useEffect, useState } from 'react';
 import {
-  ArrowLeft,
   Box,
   CheckCircle2,
   Cpu,
   HardDrive,
   MemoryStick,
   RefreshCw,
+  Server,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 import type { AgentClient } from '../lib/api';
 import { formatBytes } from '../lib/format';
 import type { BreakdownCategory, MetricsBreakdownResponse, MetricsWindow } from '../types';
+import { BackButton } from './BackButton';
 
 interface ResourceBreakdownViewProps {
   client: AgentClient;
@@ -62,24 +63,46 @@ export function ResourceBreakdownView({
     return b.cpu_percent + b.memory_percent - (a.cpu_percent + a.memory_percent);
   });
 
+  const sortedProcesses = [...(data?.processes ?? [])].sort((a, b) =>
+    category === 'ram' ? b.memory_percent - a.memory_percent : b.cpu_percent - a.cpu_percent
+  );
+
   const sortedDrives = [...(data?.drives ?? [])].sort((a, b) => b.percent - a.percent);
+
+  const containersCpu =
+    data?.system.containers_cpu_percent ??
+    Number((data?.containers ?? []).reduce((acc, c) => acc + c.cpu_percent, 0).toFixed(2));
+  const containersMemMb =
+    data?.system.containers_memory_mb ??
+    Number((data?.containers ?? []).reduce((acc, c) => acc + c.memory_mb, 0).toFixed(1));
+  const totalMemMb = data ? Math.max(1, data.system.memory_total_bytes / (1024 * 1024)) : 1;
+  const containersMemPct =
+    data?.system.containers_memory_percent ?? Number(((containersMemMb / totalMemMb) * 100).toFixed(2));
+
+  const hostOtherCpu =
+    data?.system.host_other_cpu_percent ??
+    Number(Math.max(0, (data?.system.cpu_percent ?? 0) - containersCpu).toFixed(2));
+  const hostOtherMemMb =
+    data?.system.host_other_memory_mb ??
+    Number(
+      Math.max(0, ((data?.system.memory_used_bytes ?? 0) / (1024 * 1024)) - containersMemMb).toFixed(1)
+    );
+  const hostOtherMemPct =
+    data?.system.host_other_memory_percent ??
+    Number(Math.max(0, (data?.system.memory_percent ?? 0) - containersMemPct).toFixed(2));
 
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <button
-            onClick={onBack}
-            className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Dashboard
-          </button>
-          <div>
-            <h2 className="text-lg font-bold tracking-tight text-ng-primary">Resource Usage Breakdown</h2>
-            <p className="text-xs text-ng-secondary">
-              Sorted by percentage used ·{' '}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 items-center gap-3">
+          <BackButton onClick={onBack} title="Back to Dashboard" />
+          <div className="min-w-0">
+            <h2 className="truncate text-lg font-bold tracking-tight text-ng-primary">
+              Resource Usage Breakdown
+            </h2>
+            <p className="truncate text-xs text-ng-secondary">
+              Full host + container accounting ·{' '}
               {data ? `${data.sample_count} sample${data.sample_count === 1 ? '' : 's'}` : 'Loading...'}
             </p>
           </div>
@@ -88,7 +111,7 @@ export function ResourceBreakdownView({
         <button
           onClick={() => loadBreakdown(windowFilter)}
           disabled={loading}
-          className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+          className="btn-glass inline-flex self-start items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold sm:self-auto"
         >
           <RefreshCw className={`h-3.5 w-3.5 text-[#8B5CF6] dark:text-[#00F0FF] ${loading ? 'animate-spin' : ''}`} />
           Refresh
@@ -106,9 +129,7 @@ export function ResourceBreakdownView({
                 key={cat.id}
                 onClick={() => setCategory(cat.id)}
                 className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-                  active
-                    ? 'btn-neon'
-                    : 'glass-well text-ng-secondary hover:text-ng-primary'
+                  active ? 'btn-neon' : 'glass-well text-ng-secondary hover:text-ng-primary'
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
@@ -144,7 +165,7 @@ export function ResourceBreakdownView({
         </div>
       ) : data ? (
         <div className="space-y-4">
-          {/* System Total Banner */}
+          {/* System Total Banner + Containers vs Host OS Split */}
           {category !== 'health' && (
             <div className="glass-panel overflow-hidden rounded-2xl border-[#8B5CF6]/35 p-5">
               <div className="flex items-center justify-between gap-3">
@@ -155,13 +176,14 @@ export function ResourceBreakdownView({
                   <p className="mt-0.5 text-xs text-ng-secondary">
                     {category === 'ram'
                       ? `${formatBytes(data.system.memory_used_bytes)} / ${formatBytes(data.system.memory_total_bytes)}`
-                      : 'Host-wide CPU utilization'}
+                      : 'Host-wide CPU utilization (containers + OS & system services)'}
                   </p>
                 </div>
                 <span className="font-mono text-2xl font-bold text-ng-primary">
                   {category === 'cpu' ? `${data.system.cpu_percent}%` : `${data.system.memory_percent}%`}
                 </span>
               </div>
+
               <div className="neon-track mt-3.5 h-2.5 overflow-hidden rounded-full">
                 <div
                   className="h-full rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#00F0FF] shadow-[0_0_12px_rgba(0,240,255,0.45)] transition-all"
@@ -172,6 +194,29 @@ export function ResourceBreakdownView({
                     )}%`,
                   }}
                 />
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-2.5 text-xs">
+                <div className="glass-well rounded-xl p-3">
+                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-ng-muted">
+                    Docker Containers
+                  </span>
+                  <span className="mt-0.5 block font-mono text-sm font-bold text-[#8B5CF6] dark:text-[#00F0FF]">
+                    {category === 'cpu'
+                      ? `${containersCpu.toFixed(1)}%`
+                      : `${containersMemPct.toFixed(1)}% (${formatBytes(containersMemMb * 1024 * 1024)})`}
+                  </span>
+                </div>
+                <div className="glass-well rounded-xl p-3">
+                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-ng-muted">
+                    Host OS, Kernel & System
+                  </span>
+                  <span className="mt-0.5 block font-mono text-sm font-bold text-[#FF2A85]">
+                    {category === 'cpu'
+                      ? `${hostOtherCpu.toFixed(1)}%`
+                      : `${hostOtherMemPct.toFixed(1)}% (${formatBytes(hostOtherMemMb * 1024 * 1024)})`}
+                  </span>
+                </div>
               </div>
             </div>
           )}
@@ -246,7 +291,8 @@ export function ResourceBreakdownView({
           {/* Container List sorted by percentage used */}
           <div className="glass-panel overflow-hidden rounded-2xl p-5">
             <h3 className="mb-3 text-sm font-semibold text-ng-primary">
-              Containers by {category === 'ram' ? 'RAM %' : category === 'cpu' ? 'CPU %' : 'Resource Usage'}
+              Docker Containers ({sortedContainers.length}) — by{' '}
+              {category === 'ram' ? 'RAM %' : category === 'cpu' ? 'Host CPU %' : 'Resource Usage'}
             </h3>
             <div className="glass-well divide-y divide-ng overflow-hidden rounded-xl">
               {sortedContainers.map((c) => {
@@ -294,6 +340,56 @@ export function ResourceBreakdownView({
               })}
             </div>
           </div>
+
+          {/* Host OS & System Services Breakdown */}
+          {category !== 'health' && (
+            <div className="glass-panel overflow-hidden rounded-2xl p-5">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-ng-primary">
+                  <Server className="h-4 w-4 text-[#FF2A85]" />
+                  Host OS, Kernel & System Processes
+                </h3>
+                <span className="font-mono text-xs font-semibold text-[#FF2A85]">
+                  {category === 'cpu'
+                    ? `${hostOtherCpu.toFixed(1)}% non-container`
+                    : `${hostOtherMemPct.toFixed(1)}% non-container`}
+                </span>
+              </div>
+              <div className="glass-well divide-y divide-ng overflow-hidden rounded-xl">
+                {sortedProcesses.map((proc) => {
+                  const pct = category === 'ram' ? proc.memory_percent : proc.cpu_percent;
+                  return (
+                    <div key={`${proc.pid}-${proc.name}`} className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-mono font-semibold text-ng-primary">{proc.name}</p>
+                        <p className="truncate font-mono text-[11px] text-ng-muted">
+                          PID {proc.pid} · {proc.memory_mb} MB RAM · {proc.cpu_percent}% CPU
+                        </p>
+                      </div>
+                      <span className="shrink-0 font-mono text-xs font-bold text-ng-primary">
+                        {pct.toFixed(1)}%
+                      </span>
+                    </div>
+                  );
+                })}
+                <div className="flex items-center justify-between gap-3 bg-[#FF2A85]/5 px-4 py-2.5 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold text-ng-primary">
+                      Linux Kernel, Docker Daemon, Tailscale & OS Buffers
+                    </p>
+                    <p className="text-[11px] text-ng-muted">
+                      Remaining host utilization outside Docker containers
+                    </p>
+                  </div>
+                  <span className="shrink-0 font-mono text-xs font-bold text-[#FF2A85]">
+                    {category === 'cpu'
+                      ? `${hostOtherCpu.toFixed(1)}%`
+                      : `${hostOtherMemPct.toFixed(1)}%`}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       ) : null}
     </div>

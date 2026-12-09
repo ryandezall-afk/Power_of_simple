@@ -143,11 +143,18 @@ export class DemoAgentClient implements Pick<
       download_speed_bps: 18_400_000,
       upload_speed_bps: 1_200_000,
       eta_seconds: 112,
+      category: 'isos',
+      reason: 'Manual qBittorrent download',
+      added_at: Math.floor(Date.now() / 1000) - 1800,
+      in_library: false,
+      is_phantom: false,
+      seeds: 48,
     },
     {
       id: 'hash-2',
       source: 'sonarr',
       title: 'Severance.S02E04.1080p.WEB.H264',
+      media_label: 'Severance S02E04',
       status: 'downloading',
       progress: 82.0,
       size_bytes: 2_400_000_000,
@@ -155,18 +162,30 @@ export class DemoAgentClient implements Pick<
       download_speed_bps: 9_200_000,
       upload_speed_bps: 0,
       eta_seconds: 47,
+      category: 'sonarr',
+      reason: 'Auto-requested by Sonarr · Episode download in progress',
+      added_at: Math.floor(Date.now() / 1000) - 5400,
+      in_library: false,
+      is_phantom: false,
     },
     {
       id: 'hash-3',
       source: 'radarr',
       title: 'Dune.Part.Two.2024.2160p.UHD.BluRay',
-      status: 'queued',
-      progress: 12.0,
+      media_label: 'Dune: Part Two (2024)',
+      status: 'stalledDL',
+      progress: 100.0,
       size_bytes: 18_500_000_000,
-      downloaded_bytes: 2_220_000_000,
+      downloaded_bytes: 18_500_000_000,
       download_speed_bps: 0,
       upload_speed_bps: 0,
       eta_seconds: null,
+      category: 'radarr',
+      reason: 'Completed & already copied into library',
+      added_at: Math.floor(Date.now() / 1000) - 86400,
+      in_library: true,
+      is_phantom: true,
+      seeds: 0,
     },
   ];
 
@@ -584,9 +603,34 @@ export class DemoAgentClient implements Pick<
     }
     if (module === 'downloads') {
       const id = String(payload.id || '');
+      if (action === 'cleanup_stale') {
+        const before = this.downloadState.length;
+        this.downloadState = this.downloadState.filter(
+          (d) => !(d.is_phantom || (d.in_library && d.progress >= 99.9))
+        );
+        return {
+          ok: true,
+          module,
+          action,
+          message: `Cleaned up ${before - this.downloadState.length} phantom / in-library download(s).`,
+          data: {},
+        };
+      }
+      if (action === 'delete' || action === 'remove') {
+        this.downloadState = this.downloadState.filter((d) => d.id !== id);
+        return {
+          ok: true,
+          module,
+          action,
+          message: payload.delete_files
+            ? 'Demo download and files deleted.'
+            : 'Demo download removed from list.',
+          data: {},
+        };
+      }
       this.downloadState = this.downloadState.map((d) => {
         if (d.id !== id) return d;
-        const paused = action === 'pause';
+        const paused = action === 'pause' || action === 'stop';
         return {
           ...d,
           status: paused ? 'pausedDL' : 'downloading',

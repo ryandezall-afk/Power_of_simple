@@ -1,7 +1,9 @@
+import { invoke } from '@tauri-apps/api/core';
+
 export const GITHUB_REPO = 'ryandezall-afk/Power_of_simple';
 export const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
 export const CURRENT_APP_VERSION: string =
-  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.6';
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.8';
 
 export type DevicePlatform = 'windows' | 'macos' | 'android' | 'ios' | 'other';
 
@@ -9,11 +11,23 @@ export interface AppUpdateInfo {
   currentVersion: string;
   latestVersion: string;
   hasUpdate: boolean;
+  releaseTitle: string;
+  releaseNotes: string;
+  publishedAt: string | null;
   releaseUrl: string;
   downloadUrl: string;
   assetName: string | null;
   platform: DevicePlatform;
   platformLabel: string;
+}
+
+export function isNativeTauriApp(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    ('__TAURI_INTERNALS__' in window ||
+      window.location.protocol === 'tauri:' ||
+      window.location.hostname === 'tauri.localhost')
+  );
 }
 
 export function detectPlatform(): DevicePlatform {
@@ -35,7 +49,7 @@ export function detectPlatform(): DevicePlatform {
 export function platformDisplayName(platform: DevicePlatform): string {
   switch (platform) {
     case 'windows':
-      return 'Windows';
+      return 'Windows PC';
     case 'macos':
       return 'Mac';
     case 'android':
@@ -65,6 +79,9 @@ interface GitHubReleaseAsset {
 
 interface GitHubReleaseResponse {
   tag_name?: string;
+  name?: string;
+  body?: string;
+  published_at?: string;
   html_url?: string;
   assets?: GitHubReleaseAsset[];
 }
@@ -95,34 +112,94 @@ function pickAssetForPlatform(
   return null;
 }
 
-export async function checkForAppUpdate(): Promise<AppUpdateInfo | null> {
+function parseRelease(data: GitHubReleaseResponse): AppUpdateInfo | null {
+  const latestRaw = data.tag_name;
+  if (!latestRaw) return null;
   const platform = detectPlatform();
   const platformLabel = platformDisplayName(platform);
+  const latestVersion = latestRaw.replace(/^v/i, '');
+  const hasUpdate = compareSemver(latestVersion, CURRENT_APP_VERSION) > 0;
+  const matched = pickAssetForPlatform(data.assets ?? [], platform);
+  const releaseUrl = data.html_url || RELEASES_PAGE_URL;
+
+  return {
+    currentVersion: CURRENT_APP_VERSION,
+    latestVersion,
+    hasUpdate,
+    releaseTitle: data.name || `v${latestVersion}`,
+    releaseNotes: (data.body || '').trim() || 'Performance improvements, bug fixes, and UI polish.',
+    publishedAt: data.published_at || null,
+    releaseUrl,
+    downloadUrl: matched?.browser_download_url || releaseUrl,
+    assetName: matched?.name ?? null,
+    platform,
+    platformLabel,
+  };
+}
+
+export async function checkForAppUpdate(): Promise<{
+  info: AppUpdateInfo | null;
+  error?: string;
+}> {
   try {
     const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
       headers: { Accept: 'application/vnd.github+json' },
     });
-    if (!res.ok) return null;
+    if (res.status === 404) {
+      return {
+        info: null,
+        error:
+          'Release check unavailable while the GitHub repository is Private (switch repo to Public to enable automatic in-app update checks).',
+      };
+    }
+    if (!res.ok) {
+      return { info: null, error: `Update server returned HTTP ${res.status}.` };
+    }
     const data = (await res.json()) as GitHubReleaseResponse;
-    const latestRaw = data.tag_name;
-    if (!latestRaw) return null;
-
-    const latestVersion = latestRaw.replace(/^v/i, '');
-    const hasUpdate = compareSemver(latestVersion, CURRENT_APP_VERSION) > 0;
-    const matched = pickAssetForPlatform(data.assets ?? [], platform);
-    const releaseUrl = data.html_url || RELEASES_PAGE_URL;
-
+    return { info: parseRelease(data) };
+  } catch (err) {
     return {
-      currentVersion: CURRENT_APP_VERSION,
-      latestVersion,
-      hasUpdate,
-      releaseUrl,
-      downloadUrl: matched?.browser_download_url || releaseUrl,
-      assetName: matched?.name ?? null,
-      platform,
-      platformLabel,
+      info: null,
+      error: err instanceof Error ? err.message : 'Unable to reach GitHub Releases.',
     };
-  } catch {
-    return null;
   }
+}
+
+export async function installUpdateInApp(info: AppUpdateInfo): Promise<{
+  ok: boolean;
+  message: string;
+}> {
+  const filename = info.assetName || `PowerOfSimple-v${info.latestVersion}`;
+
+  // On Desktop Tauri (Windows / macOS), download directly into temp and launch the installer natively
+  if (isNativeTauriApp() && (info.platform === 'windows' || info.platform === 'macos') && info.assetName) {
+    try {
+      const msg = await invoke<string>('download_and_install_update', {
+        url: info.downloadUrl,
+        filename,
+      });
+      return { ok: true, message: msg };
+    } catch (err) {
+      const errStr = String(err);
+      if (!errStr.includes('DIRECT_DOWNLOAD_FALLBACK')) {
+        return { ok: false, message: errStr };
+      }
+    }
+  }
+
+  // On Android / iOS / Web, trigger direct installer download immediately (without opening GitHub UI)
+  const link = document.createElement('a');
+  link.href = info.downloadUrl;
+  link.download = filename;
+  link.rel = 'noopener noreferrer';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+
+  return {
+    ok: true,
+    message: info.assetName
+      ? `Downloading ${info.assetName} — tap the downloaded file to install.`
+      : `Opening latest release v${info.latestVersion}...`,
+  };
 }

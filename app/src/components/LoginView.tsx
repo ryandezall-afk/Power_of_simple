@@ -71,7 +71,13 @@ export function LoginView({ client, serverName, initialized, onAuthenticated }: 
           </div>
         </div>
 
-        <form method="post" onSubmit={handleSubmit} className="space-y-4">
+        <form
+          method="post"
+          action={initialized ? '/api/auth/login' : '/api/auth/setup'}
+          autoComplete="on"
+          onSubmit={handleSubmit}
+          className="space-y-4"
+        >
           <div>
             <label htmlFor="pos-username" className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-ng-secondary">
               <User className="h-3.5 w-3.5 text-ng-muted" /> Username
@@ -80,7 +86,11 @@ export function LoginView({ client, serverName, initialized, onAuthenticated }: 
               id="pos-username"
               name="username"
               type="text"
+              inputMode="text"
               autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               required
               autoFocus
               value={username}
@@ -99,6 +109,9 @@ export function LoginView({ client, serverName, initialized, onAuthenticated }: 
               name="password"
               type="password"
               autoComplete={initialized ? 'current-password' : 'new-password'}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}

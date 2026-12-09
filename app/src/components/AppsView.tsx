@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowDownToLine,
   Box,
   ExternalLink,
-  Music,
   Pencil,
   Play,
   Plus,
@@ -19,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AgentClient } from '../lib/api';
-import type { ActionResult, ContainerInfo, CustomService, DeezerTrack } from '../types';
+import type { ActionResult, ContainerInfo, CustomService } from '../types';
 import { AppIcon } from './AppIcon';
 import { ToolDashboardView } from './ToolDashboardView';
 
@@ -111,11 +109,6 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
   const [depEnvText, setDepEnvText] = useState('TZ=America/Edmonton\nPUID=1000\nPGID=1000');
   const [depCpuLimit, setDepCpuLimit] = useState('');
   const [depMemCap, setDepMemCap] = useState('');
-
-  // Deezer -> Deemix Search
-  const [deezerQuery, setDeezerQuery] = useState('');
-  const [deezerResults, setDeezerResults] = useState<DeezerTrack[]>([]);
-  const [searchingDeezer, setSearchingDeezer] = useState(false);
 
   const serverHost = useMemo(() => {
     if (!serverUrl || serverUrl.startsWith('demo://')) return '192.168.1.236';
@@ -720,17 +713,6 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
     }
   };
 
-  const handleDeezerSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!deezerQuery.trim()) return;
-    setSearchingDeezer(true);
-    try {
-      setDeezerResults(await client.deezerSearch(deezerQuery));
-    } finally {
-      setSearchingDeezer(false);
-    }
-  };
-
   const selectedService = selectedServiceId
     ? services.find((s) => s.id === selectedServiceId) ?? null
     : null;
@@ -759,8 +741,8 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
           <h2 className="text-xl font-bold tracking-tight text-ng-primary">Apps & Containers</h2>
           <p className="text-xs text-ng-secondary">
             <span className="font-mono font-semibold text-emerald-500 dark:text-emerald-400">
@@ -769,33 +751,33 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
             of {containers.length} running · Manage Docker resources, logs, and service API settings
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
+          <div className="relative w-full sm:w-52">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-ng-muted" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter apps..."
-              className="glass-input w-44 rounded-xl py-2 pl-8 pr-3 text-xs sm:w-56"
+              className="glass-input w-full rounded-xl py-2 pl-8 pr-3 text-xs"
             />
           </div>
           <button
             onClick={() => setDeployOpen(true)}
-            className="btn-neon-emerald inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+            className="btn-neon-emerald inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold"
           >
-            <Box className="h-3.5 w-3.5" /> Deploy Container
+            <Box className="h-3.5 w-3.5" /> Deploy
           </button>
           <button
             onClick={() => openToolEdit()}
-            className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+            className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold"
           >
             <Plus className="h-3.5 w-3.5" /> Add Service
           </button>
           <button
             onClick={loadAll}
             disabled={loading}
-            className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+            className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold"
           >
             <RefreshCw className={`h-3.5 w-3.5 text-[#8B5CF6] dark:text-[#00F0FF] ${loading ? 'animate-spin' : ''}`} /> Refresh
           </button>
@@ -1008,70 +990,6 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
           })}
         </div>
       )}
-
-      {/* Deezer Search -> Deemix Request */}
-      <div className="glass-panel overflow-hidden rounded-2xl p-5">
-        <div className="mb-3.5 flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FF2A85]/15 text-[#FF2A85] shadow-[0_0_12px_rgba(255,42,133,0.2)]">
-            <Music className="h-4 w-4" />
-          </div>
-          <div>
-            <h3 className="text-sm font-semibold text-ng-primary">Deezer Search & Deemix Request</h3>
-            <p className="text-[11px] text-ng-secondary">Search Deezer and send tracks directly to your Deemix queue</p>
-          </div>
-        </div>
-        <form onSubmit={handleDeezerSearch} className="flex gap-2">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-ng-muted" />
-            <input
-              type="text"
-              value={deezerQuery}
-              onChange={(e) => setDeezerQuery(e.target.value)}
-              placeholder="Search artist, track, or album on Deezer..."
-              className="glass-input w-full rounded-xl py-2 pl-9 pr-3 text-xs"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={searchingDeezer}
-            className="btn-neon-magenta rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50"
-          >
-            {searchingDeezer ? 'Searching...' : 'Search'}
-          </button>
-        </form>
-        {deezerResults.length > 0 && (
-          <div className="glass-well mt-3 divide-y divide-ng overflow-hidden rounded-xl">
-            {deezerResults.map((track) => (
-              <div key={track.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
-                <div className="flex min-w-0 flex-1 items-center gap-3">
-                  {track.cover ? (
-                    <img src={track.cover} alt={track.album} className="h-9 w-9 shrink-0 rounded-lg object-cover" />
-                  ) : (
-                    <div className="glass-well flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-ng-muted">
-                      <Music className="h-4 w-4" />
-                    </div>
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-semibold text-ng-primary">{track.title}</p>
-                    <p className="truncate text-[11px] text-ng-muted">
-                      {track.artist} · {track.album}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={async () => {
-                    const res = await client.dispatchAction('custom', 'deemix_queue', { link: track.link });
-                    onActionResult(res);
-                  }}
-                  className="btn-neon inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
-                >
-                  <ArrowDownToLine className="h-3.5 w-3.5" /> Deemix
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
 
       {/* Container Settings Modal */}
       {settingsContainer && (
@@ -1367,9 +1285,9 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
                     key={opt.label}
                     type="button"
                     onClick={() => opt.set(!opt.checked)}
-                    className="glass-well flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left"
+                    className="glass-well flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left"
                   >
-                    <span className="font-medium text-ng-primary">{opt.label}</span>
+                    <span className="min-w-0 flex-1 font-medium text-ng-primary">{opt.label}</span>
                     <span className="neon-switch" data-checked={opt.checked}>
                       <span className="neon-switch-thumb" />
                     </span>

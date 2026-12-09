@@ -1,0 +1,732 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  ArrowDownToLine,
+  Box,
+  ChevronDown,
+  HardDrive,
+  LayoutDashboard,
+  LogOut,
+  Moon,
+  Pencil,
+  Plus,
+  Server,
+  Shield,
+  Sparkles,
+  Sun,
+  Trash2,
+  User,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
+import { AgentClient } from './lib/api';
+import { DemoAgentClient } from './lib/demoClient';
+import {
+  generateId,
+  loadActiveServerId,
+  loadServers,
+  saveActiveServerId,
+  saveServers,
+} from './lib/storage';
+import { useTheme } from './lib/theme';
+import type {
+  ActionResult,
+  ActivityEvent,
+  AuthStatusResponse,
+  CapabilitiesResponse,
+  DownloadItem,
+  OverviewResponse,
+  ServerProfile,
+} from './types';
+import { PairingModal } from './components/PairingModal';
+import { LoginView } from './components/LoginView';
+import { DashboardView } from './components/DashboardView';
+import { AppsView } from './components/AppsView';
+import { StorageView } from './components/StorageView';
+import { DownloadsView } from './components/DownloadsView';
+import { SecurityView } from './components/SecurityView';
+
+const MODULE_ICONS: Record<string, typeof Box> = {
+  apps: Box,
+  storage: HardDrive,
+  downloads: ArrowDownToLine,
+  diagnostics: Shield,
+};
+
+const MODULE_SHORT_LABELS: Record<string, string> = {
+  overview: 'Home',
+  apps: 'Apps',
+  storage: 'Storage',
+  downloads: 'Queue',
+  diagnostics: 'Security',
+};
+
+export function App() {
+  const { theme, toggleTheme } = useTheme();
+  const [servers, setServers] = useState<ServerProfile[]>(() => loadServers());
+  const [activeId, setActiveId] = useState<string | null>(() => {
+    const saved = loadActiveServerId();
+    const list = loadServers();
+    if (saved && list.some((s) => s.id === saved)) return saved;
+    return list[0]?.id ?? null;
+  });
+
+  const [pairingOpen, setPairingOpen] = useState(false);
+  const [editingServer, setEditingServer] = useState<ServerProfile | null>(null);
+  const [mobileServerMenuOpen, setMobileServerMenuOpen] = useState(false);
+  const [authState, setAuthState] = useState<AuthStatusResponse | null>(null);
+  const [caps, setCaps] = useState<CapabilitiesResponse | null>(null);
+  const [connError, setConnError] = useState<string | null>(null);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [liveDownloads, setLiveDownloads] = useState<DownloadItem[] | null>(null);
+  const [liveSystem, setLiveSystem] = useState<{
+    cpu: OverviewResponse['cpu'];
+    memory: OverviewResponse['memory'];
+  } | null>(null);
+  const [liveEvents, setLiveEvents] = useState<ActivityEvent[]>([]);
+  const [activeTab, setActiveTab] = useState<string>('overview');
+  const [toast, setToast] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  const activeServer = useMemo(
+    () => servers.find((s) => s.id === activeId) ?? null,
+    [servers, activeId]
+  );
+
+  const isDemo = activeServer?.url === 'demo://local';
+
+  const client = useMemo(() => {
+    if (!activeServer) return null;
+    return isDemo ? (new DemoAgentClient() as unknown as AgentClient) : new AgentClient(activeServer);
+  }, [activeServer, isDemo]);
+
+  useEffect(() => {
+    saveServers(servers);
+  }, [servers]);
+
+  useEffect(() => {
+    saveActiveServerId(activeId);
+  }, [activeId]);
+
+  useEffect(() => {
+    if (servers.length > 0) return;
+    const isNativeTauri =
+      '__TAURI_INTERNALS__' in window ||
+      window.location.protocol === 'tauri:' ||
+      window.location.hostname === 'tauri.localhost';
+    if (isNativeTauri || window.location.port === '1420') return;
+    AgentClient.autoPair(window.location.origin)
+      .then((paired) => {
+        handleSaveServer({
+          id: generateId(),
+          name: paired.server_name || 'Home Server',
+          url: window.location.origin,
+          apiKey: paired.api_key,
+          createdAt: Date.now(),
+        });
+      })
+      .catch(() => {
+        // Ignore if not served by an agent
+      });
+  }, []);
+
+  useEffect(() => {
+    if (!client) {
+      setAuthState(null);
+      setCaps(null);
+      setConnError(null);
+      return;
+    }
+    let cancelled = false;
+    setConnError(null);
+    client
+      .authStatus()
+      .then((st) => {
+        if (!cancelled) setAuthState(st);
+      })
+      .catch(() => {
+        if (!cancelled) setAuthState({ initialized: false, authenticated: false, user: null });
+      });
+
+    client
+      .capabilities()
+      .then((res) => {
+        if (cancelled) return;
+        setCaps(res);
+        const enabled = res.modules.filter((m) => m.enabled && m.configured);
+        if (activeTab !== 'overview' && enabled.length > 0 && !enabled.some((m) => m.id === activeTab)) {
+          setActiveTab('overview');
+        }
+      })
+      .catch(async (err) => {
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : 'Unable to reach server';
+        if (msg.includes('401') && activeServer && !isDemo) {
+          try {
+            const paired = await AgentClient.autoPair(activeServer.url);
+            if (!cancelled) {
+              handleSaveServer({
+                ...activeServer,
+                name: activeServer.name || paired.server_name,
+                apiKey: paired.api_key,
+              });
+              return;
+            }
+          } catch {
+            // Fall through to show connection error if auto-pair is disabled or fails
+          }
+        }
+        if (!cancelled) {
+          setCaps(null);
+          setConnError(msg);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
+
+  useEffect(() => {
+    if (!client || isDemo) {
+      setWsConnected(isDemo);
+      return;
+    }
+    let closed = false;
+    let ws: WebSocket | null = null;
+    let retryTimer: number | undefined;
+
+    const connect = () => {
+      if (closed) return;
+      ws = new WebSocket(client.eventsWebSocketUrl());
+      ws.onopen = () => setWsConnected(true);
+      ws.onclose = () => {
+        setWsConnected(false);
+        if (!closed) {
+          retryTimer = window.setTimeout(connect, 4000);
+        }
+      };
+      ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg.type === 'telemetry.tick') {
+            if (Array.isArray(msg.data?.downloads)) {
+              setLiveDownloads(msg.data.downloads);
+            }
+            if (msg.data?.system?.cpu && msg.data?.system?.memory) {
+              setLiveSystem(msg.data.system);
+            }
+          } else if (msg.type === 'module.action' && msg.id) {
+            setLiveEvents((prev) => [msg as ActivityEvent, ...prev].slice(0, 20));
+          }
+        } catch {
+          // ignore malformed event
+        }
+      };
+    };
+
+    connect();
+    return () => {
+      closed = true;
+      if (retryTimer) window.clearTimeout(retryTimer);
+      ws?.close();
+    };
+  }, [client]);
+
+  const showToast = (res: ActionResult) => {
+    setToast({ ok: res.ok, msg: res.message });
+    window.setTimeout(() => setToast(null), 3500);
+  };
+
+  const handleSaveServer = (profile: ServerProfile) => {
+    setServers((prev) => {
+      const exists = prev.some((s) => s.id === profile.id);
+      return exists ? prev.map((s) => (s.id === profile.id ? profile : s)) : [...prev, profile];
+    });
+    setActiveId(profile.id);
+  };
+
+  const handleActivateDemo = () => {
+    const demoProfile: ServerProfile = {
+      id: 'demo-server',
+      name: 'Home Server (Demo)',
+      url: 'demo://local',
+      apiKey: 'demo',
+      createdAt: Date.now(),
+    };
+    handleSaveServer(demoProfile);
+  };
+
+  const handleDeleteServer = (id: string) => {
+    setServers((prev) => {
+      const next = prev.filter((s) => s.id !== id);
+      if (activeId === id) {
+        setActiveId(next[0]?.id ?? null);
+      }
+      return next;
+    });
+  };
+
+  const visibleModules = useMemo(() => {
+    const enabled = (caps?.modules ?? []).filter((m) => m.enabled && m.configured);
+    const hasApps = enabled.some((m) => m.id === 'docker' || m.id === 'custom');
+    const list: { id: string; name: string }[] = [];
+    if (hasApps) list.push({ id: 'apps', name: 'Apps & Containers' });
+    for (const m of enabled) {
+      if (m.id === 'docker' || m.id === 'custom') continue;
+      list.push({
+        id: m.id,
+        name: m.id === 'diagnostics' ? 'VPN & Security' : m.name,
+      });
+    }
+    return list;
+  }, [caps]);
+
+  const navItems = useMemo(
+    () => [
+      { id: 'overview', name: 'Dashboard', icon: LayoutDashboard },
+      ...visibleModules.map((mod) => ({
+        id: mod.id,
+        name: mod.name,
+        icon: MODULE_ICONS[mod.id] ?? Box,
+      })),
+    ],
+    [visibleModules]
+  );
+
+  return (
+    <div className="neon-bg flex min-h-screen flex-col text-ng-primary md:flex-row">
+      {/* ==================== MOBILE TOP BAR (< md) ==================== */}
+      <header className="glass-nav sticky top-0 z-30 flex items-center justify-between gap-2 border-b px-4 py-3 md:hidden">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#8B5CF6] via-indigo-500 to-[#00F0FF] text-white shadow-[0_0_16px_rgba(139,92,246,0.5)]">
+            <Activity className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="truncate text-sm font-bold tracking-tight text-ng-primary">
+              Power of Simple
+            </h1>
+            <div className="flex items-center gap-1.5 text-[11px]">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  wsConnected
+                    ? 'bg-emerald-400 shadow-[0_0_8px_#10B981]'
+                    : 'bg-slate-400 dark:bg-slate-600'
+                }`}
+              />
+              <span className={wsConnected ? 'font-medium text-emerald-500 dark:text-emerald-400' : 'text-ng-muted'}>
+                {wsConnected ? 'Live' : 'Offline'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {servers.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setMobileServerMenuOpen((v) => !v)}
+              className="btn-glass inline-flex max-w-[130px] items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium"
+            >
+              <span className="truncate">{activeServer?.name ?? 'Servers'}</span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ng-muted" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={toggleTheme}
+            title={theme === 'dark' ? 'Switch to Luminous Light Mode' : 'Switch to Deep Dark Mode'}
+            className="btn-glass flex h-9 w-9 items-center justify-center rounded-xl text-ng-secondary"
+          >
+            {theme === 'dark' ? <Sun className="h-4 w-4 text-amber-300" /> : <Moon className="h-4 w-4 text-[#8B5CF6]" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEditingServer(null);
+              setPairingOpen(true);
+            }}
+            title="Pair new server"
+            className="btn-neon flex h-9 w-9 items-center justify-center rounded-xl"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Mobile Server Fleet Dropdown Drawer */}
+      {mobileServerMenuOpen && servers.length > 0 && (
+        <div className="glass-nav sticky top-[61px] z-20 border-b px-4 py-3 md:hidden">
+          <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-ng-muted">
+            Server Fleet ({servers.length})
+          </p>
+          <div className="space-y-1.5">
+            {servers.map((s) => {
+              const selected = s.id === activeId;
+              return (
+                <div
+                  key={s.id}
+                  className={`flex items-center justify-between rounded-xl px-3 py-2 text-xs transition ${
+                    selected
+                      ? 'border border-[#8B5CF6]/50 bg-[#8B5CF6]/15 text-ng-primary shadow-[0_0_12px_rgba(139,92,246,0.2)]'
+                      : 'glass-well text-ng-secondary'
+                  }`}
+                >
+                  <button
+                    onClick={() => {
+                      setActiveId(s.id);
+                      setMobileServerMenuOpen(false);
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                  >
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        selected ? 'bg-emerald-400 shadow-[0_0_8px_#10B981]' : 'bg-slate-400/60'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <span className="block truncate font-semibold">{s.name}</span>
+                      <span className="block truncate font-mono text-[10px] text-ng-muted">{s.url}</span>
+                    </div>
+                  </button>
+                  <div className="ml-2 flex items-center gap-1">
+                    <button
+                      onClick={() => {
+                        setEditingServer(s);
+                        setPairingOpen(true);
+                        setMobileServerMenuOpen(false);
+                      }}
+                      className="rounded-lg p-1.5 text-ng-muted hover:text-ng-primary"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      onClick={() => handleDeleteServer(s.id)}
+                      className="rounded-lg p-1.5 text-ng-muted hover:text-[#FF2A85]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== DESKTOP GLASS SIDEBAR (md+) ==================== */}
+      <aside className="glass-nav hidden md:sticky md:top-0 md:flex md:h-screen md:w-60 md:shrink-0 md:flex-col md:border-r md:p-4 lg:w-64">
+        <div className="mb-5 flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#8B5CF6] via-indigo-500 to-[#00F0FF] text-white shadow-[0_0_18px_rgba(139,92,246,0.5)]">
+              <Activity className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="truncate text-sm font-bold tracking-tight text-ng-primary">
+                Power of Simple
+              </h1>
+              <div className="flex items-center gap-1.5 text-[11px] text-ng-muted">
+                {wsConnected ? (
+                  <>
+                    <Wifi className="h-3 w-3 text-emerald-500 dark:text-emerald-400" />
+                    <span className="font-medium text-emerald-600 dark:text-emerald-400">Live</span>
+                  </>
+                ) : (
+                  <>
+                    <WifiOff className="h-3 w-3 text-ng-muted" />
+                    <span>Offline</span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              title={theme === 'dark' ? 'Switch to Luminous Light Mode' : 'Switch to Deep Dark Mode'}
+              className="btn-glass flex h-8 w-8 items-center justify-center rounded-xl text-ng-secondary"
+            >
+              {theme === 'dark' ? (
+                <Sun className="h-3.5 w-3.5 text-amber-300" />
+              ) : (
+                <Moon className="h-3.5 w-3.5 text-[#8B5CF6]" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingServer(null);
+                setPairingOpen(true);
+              }}
+              title="Pair new server"
+              className="btn-neon flex h-8 w-8 items-center justify-center rounded-xl"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Multi-Server Switcher (Server Fleet) */}
+        {servers.length > 0 && (
+          <div className="mb-5 space-y-1.5">
+            <span className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-ng-muted">
+              Server Fleet
+            </span>
+            {servers.map((s) => {
+              const selected = s.id === activeId;
+              return (
+                <div
+                  key={s.id}
+                  className={`group flex items-center justify-between rounded-xl px-2.5 py-2 text-xs transition ${
+                    selected
+                      ? 'border border-[#8B5CF6]/50 bg-[#8B5CF6]/15 text-ng-primary shadow-[0_0_14px_rgba(139,92,246,0.2)]'
+                      : 'border border-transparent text-ng-secondary hover:border-ng hover:bg-[#8B5CF6]/5 hover:text-ng-primary'
+                  }`}
+                >
+                  <button
+                    onClick={() => setActiveId(s.id)}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                  >
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        selected
+                          ? 'bg-emerald-400 shadow-[0_0_8px_#10B981]'
+                          : 'bg-slate-400/50 dark:bg-slate-600'
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <span className="block truncate font-semibold">{s.name}</span>
+                      <span className="block truncate font-mono text-[10px] text-ng-muted">{s.url}</span>
+                    </div>
+                  </button>
+                  <div className="ml-1 flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                    <button
+                      onClick={() => {
+                        setEditingServer(s);
+                        setPairingOpen(true);
+                      }}
+                      className="rounded-lg p-1 text-ng-muted hover:bg-[#8B5CF6]/15 hover:text-ng-primary"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                    <button
+                      onClick={() => handleDeleteServer(s.id)}
+                      className="rounded-lg p-1 text-ng-muted hover:bg-[#FF2A85]/15 hover:text-[#FF2A85]"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Capability-Driven Navigation */}
+        {caps && (
+          <nav className="flex flex-col gap-1.5">
+            <span className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-ng-muted">
+              Modules
+            </span>
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setActiveTab(item.id)}
+                  className={`flex shrink-0 items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-medium transition ${
+                    active
+                      ? 'border border-[#8B5CF6]/45 bg-gradient-to-r from-[#8B5CF6]/20 via-[#8B5CF6]/10 to-[#00F0FF]/10 text-ng-primary shadow-[0_0_16px_rgba(139,92,246,0.22)]'
+                      : 'border border-transparent text-ng-secondary hover:bg-[#8B5CF6]/8 hover:text-ng-primary'
+                  }`}
+                >
+                  <Icon
+                    className={`h-4 w-4 ${
+                      active ? 'text-[#8B5CF6] dark:text-[#00F0FF]' : 'text-ng-muted'
+                    }`}
+                  />
+                  <span>{item.name}</span>
+                  {active && (
+                    <span className="ml-auto h-1.5 w-1.5 rounded-full bg-[#8B5CF6] shadow-[0_0_8px_#8B5CF6] dark:bg-[#00F0FF] dark:shadow-[0_0_8px_#00F0FF]" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        )}
+
+        {/* Signed-in User Footer */}
+        {authState?.authenticated && authState.user && (
+          <div className="mt-auto pt-4">
+            <div className="glass-well flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#8B5CF6]/20 text-[#8B5CF6] dark:text-[#00F0FF]">
+                  <User className="h-3.5 w-3.5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate font-semibold text-ng-primary">{authState.user.username}</p>
+                  <span className="text-[10px] font-medium uppercase tracking-wider text-ng-muted">
+                    {authState.user.role}
+                  </span>
+                </div>
+              </div>
+              <button
+                onClick={async () => {
+                  if (client) await client.authLogout().catch(() => {});
+                  setAuthState((prev) =>
+                    prev ? { ...prev, authenticated: false, user: null } : null
+                  );
+                }}
+                title="Sign out"
+                className="rounded-lg p-1.5 text-ng-muted transition hover:bg-[#FF2A85]/15 hover:text-[#FF2A85]"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+      </aside>
+
+      {/* ==================== MAIN CONTENT ==================== */}
+      <main className="min-w-0 flex-1 p-4 pb-24 sm:p-6 sm:pb-24 md:pb-8 lg:p-8">
+        <div className="mx-auto w-full max-w-7xl">
+          {!activeServer ? (
+            <div className="glass-panel flex flex-col items-center justify-center rounded-3xl p-10 text-center sm:p-14">
+              <div className="mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-[#8B5CF6]/25 to-[#00F0FF]/20 text-[#8B5CF6] shadow-[0_0_24px_rgba(139,92,246,0.3)] dark:text-[#00F0FF]">
+                <Server className="h-8 w-8" />
+              </div>
+              <h2 className="text-xl font-bold tracking-tight text-ng-primary">No Server Paired Yet</h2>
+              <p className="mt-2 max-w-md text-xs leading-relaxed text-ng-secondary">
+                Pair your Docker Server Agent via LAN, Tailscale, or domain using your API key or QR payload, or explore the interface immediately with Demo Mode.
+              </p>
+              <div className="mt-6 flex flex-wrap justify-center gap-3">
+                <button
+                  onClick={() => {
+                    setEditingServer(null);
+                    setPairingOpen(true);
+                  }}
+                  className="btn-neon inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold"
+                >
+                  <Plus className="h-4 w-4" /> Pair Server
+                </button>
+                <button
+                  onClick={handleActivateDemo}
+                  className="btn-glass inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold"
+                >
+                  <Sparkles className="h-4 w-4 text-[#8B5CF6] dark:text-[#00F0FF]" /> Try Demo Server
+                </button>
+              </div>
+            </div>
+          ) : connError ? (
+            <div className="glass-panel rounded-2xl border-[#FF2A85]/40 p-6 text-sm shadow-[0_0_24px_rgba(255,42,133,0.18)]">
+              <p className="font-semibold text-[#FF2A85]">Connection Failed ({activeServer.name})</p>
+              <p className="mt-1 text-xs text-ng-secondary">{connError}</p>
+            </div>
+          ) : client && authState && !authState.authenticated && !isDemo ? (
+            <LoginView
+              client={client}
+              serverName={activeServer.name}
+              initialized={authState.initialized}
+              onAuthenticated={(user) =>
+                setAuthState({ initialized: true, authenticated: true, user })
+              }
+            />
+          ) : client && caps ? (
+            <>
+              {activeTab === 'overview' && (
+                <DashboardView
+                  client={client}
+                  serverName={activeServer.name}
+                  liveSystem={liveSystem}
+                  liveEvents={liveEvents}
+                  onNavigate={setActiveTab}
+                  availableModules={visibleModules.map((m) => m.id)}
+                />
+              )}
+              {activeTab === 'apps' && (
+                <AppsView
+                  client={client}
+                  serverUrl={activeServer?.url}
+                  onActionResult={showToast}
+                />
+              )}
+              {activeTab === 'storage' && <StorageView client={client} onActionResult={showToast} />}
+              {activeTab === 'downloads' && (
+                <DownloadsView
+                  client={client}
+                  liveDownloads={liveDownloads}
+                  onActionResult={showToast}
+                />
+              )}
+              {activeTab === 'diagnostics' && (
+                <SecurityView client={client} onActionResult={showToast} />
+              )}
+            </>
+          ) : (
+            <div className="glass-panel rounded-2xl p-8 text-center text-sm text-ng-secondary">
+              Discovering capabilities on <span className="font-semibold text-ng-primary">{activeServer.name}</span>...
+            </div>
+          )}
+        </div>
+      </main>
+
+      {/* ==================== MOBILE BOTTOM NAVIGATION BAR (< md) ==================== */}
+      {caps && (
+        <nav
+          aria-label="Mobile navigation"
+          className="glass-nav fixed inset-x-0 bottom-0 z-30 border-t px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:hidden"
+        >
+          <div className="mx-auto flex max-w-md items-center justify-around gap-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`relative flex min-h-[48px] min-w-[54px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1 text-[10px] font-medium transition ${
+                    active
+                      ? 'bg-[#8B5CF6]/15 text-[#8B5CF6] dark:text-[#00F0FF]'
+                      : 'text-ng-muted hover:text-ng-primary'
+                  }`}
+                >
+                  {active && (
+                    <span className="absolute top-0 h-0.5 w-7 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#00F0FF] shadow-[0_0_8px_#00F0FF]" />
+                  )}
+                  <Icon className="h-5 w-5" />
+                  <span className="truncate">{MODULE_SHORT_LABELS[item.id] ?? item.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
+
+      {/* Glassmorphic Toast Notification */}
+      {toast && (
+        <div
+          className={`glass-modal fixed bottom-20 right-4 z-50 rounded-xl px-4 py-2.5 text-xs font-medium md:bottom-5 md:right-5 ${
+            toast.ok
+              ? 'border-emerald-500/40 text-emerald-700 shadow-[0_0_20px_rgba(16,185,129,0.25)] dark:text-emerald-300'
+              : 'border-[#FF2A85]/45 text-[#FF2A85] shadow-[0_0_20px_rgba(255,42,133,0.28)]'
+          }`}
+        >
+          {toast.msg}
+        </div>
+      )}
+
+      <PairingModal
+        key={editingServer?.id ?? (pairingOpen ? 'new' : 'closed')}
+        open={pairingOpen}
+        onClose={() => setPairingOpen(false)}
+        onSave={handleSaveServer}
+        initialServer={editingServer}
+      />
+    </div>
+  );
+}
+
+export default App;

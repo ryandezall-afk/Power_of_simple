@@ -1,0 +1,541 @@
+from __future__ import annotations
+
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+import re
+import shutil
+from typing import Any
+
+import docker
+from docker.errors import DockerException, NotFound
+import yaml
+
+from app.models import ActionResult, CapabilityItem, ContainerInfo
+from app.modules.base import AgentModule
+
+HOST_SERVER_DIR = Path("/host_server")
+HOST_SERVER_REAL_PREFIX = "/home/serverfloor/server"
+
+
+def _calc_cpu_percent(stats: dict[str, Any]) -> float | None:
+    try:
+        cpu_stats = stats["cpu_stats"]
+        precpu_stats = stats["precpu_stats"]
+        cpu_delta = cpu_stats["cpu_usage"]["total_usage"] - precpu_stats["cpu_usage"]["total_usage"]
+        system_delta = cpu_stats["system_cpu_usage"] - precpu_stats["system_cpu_usage"]
+        online_cpus = cpu_stats.get("online_cpus") or len(cpu_stats["cpu_usage"].get("percpu_usage") or []) or 1
+        if system_delta > 0 and cpu_delta >= 0:
+            return round((cpu_delta / system_delta) * online_cpus * 100.0, 2)
+    except (KeyError, TypeError, ZeroDivisionError):
+        return None
+    return None
+
+
+def _calc_memory_mb(stats: dict[str, Any]) -> tuple[float | None, float | None]:
+    try:
+        mem = stats["memory_stats"]
+        usage = mem.get("usage", 0)
+        cache = mem.get("stats", {}).get("inactive_file", 0) or mem.get("stats", {}).get("cache", 0)
+        used = max(0, usage - cache)
+        limit = mem.get("limit", 0)
+        return (
+            round(used / (1024 * 1024), 1),
+            round(limit / (1024 * 1024), 1) if limit else None,
+        )
+    except (KeyError, TypeError):
+        return None, None
+
+
+def _format_uptime(started_at: str | None) -> str | None:
+    if not started_at or started_at.startswith("0001-01-01"):
+        return None
+    try:
+        clean = started_at.split(".")[0].rstrip("Z")
+        dt = datetime.fromisoformat(clean).replace(tzinfo=timezone.utc)
+        delta = datetime.now(timezone.utc) - dt
+        secs = int(max(0, delta.total_seconds()))
+        days, rem = divmod(secs, 86400)
+        hours, rem = divmod(rem, 3600)
+        mins, _ = divmod(rem, 60)
+        if days > 0:
+            return f"{days}d {hours}h"
+        if hours > 0:
+            return f"{hours}h {mins}m"
+        return f"{mins}m"
+    except Exception:
+        return None
+
+
+class DockerModule(AgentModule):
+    id = "docker"
+    name = "Containers"
+    description = "Monitor container stats, logs, and control Start/Stop/Restart."
+
+    def _client(self) -> docker.DockerClient | None:
+        sock = Path(self.settings.docker_socket)
+        if not sock.exists() and not self.settings.docker_socket.startswith("tcp://"):
+            return None
+        try:
+            base_url = (
+                self.settings.docker_socket
+                if self.settings.docker_socket.startswith(("unix://", "tcp://"))
+                else f"unix://{self.settings.docker_socket}"
+            )
+            client = docker.DockerClient(base_url=base_url, timeout=5)
+            client.ping()
+            return client
+        except Exception:
+            return None
+
+    async def capability(self) -> CapabilityItem:
+        client = self._client()
+        if not client:
+            return CapabilityItem(
+                id=self.id,
+                name=self.name,
+                description=self.description,
+                enabled=False,
+                configured=False,
+                details={"reason": "Docker socket not available"},
+            )
+        try:
+            containers = client.containers.list(all=True)
+            gluetun_ids = {c.id for c in containers if c.name == "gluetun"}
+            gluetun_short_ids = {c.short_id for c in containers if c.name == "gluetun"}
+            running = sum(1 for c in containers if c.status == "running")
+            return CapabilityItem(
+                id=self.id,
+                name=self.name,
+                description=self.description,
+                enabled=True,
+                configured=True,
+                details={"total": len(containers), "running": running},
+            )
+        finally:
+            client.close()
+
+    def list_containers(self, include_stats: bool = True) -> list[ContainerInfo]:
+        client = self._client()
+        if not client:
+            return []
+        result: list[ContainerInfo] = []
+        try:
+            containers = client.containers.list(all=True)
+            gluetun_ids = {c.id for c in containers if c.name == "gluetun"}
+            gluetun_short_ids = {c.short_id for c in containers if c.name == "gluetun"}
+
+            def _fetch_stats(container: Any) -> tuple[float | None, float | None, float | None]:
+                if not include_stats or container.status != "running":
+                    return None, None, None
+                try:
+                    stats = container.stats(stream=False)
+                    cpu_pct = _calc_cpu_percent(stats)
+                    mem_mb, mem_lim = _calc_memory_mb(stats)
+                    return cpu_pct, mem_mb, mem_lim
+                except Exception:
+                    return None, None, None
+
+            stats_results: list[tuple[float | None, float | None, float | None]]
+            if include_stats and containers:
+                with ThreadPoolExecutor(max_workers=min(16, len(containers))) as pool:
+                    stats_results = list(pool.map(_fetch_stats, containers))
+            else:
+                stats_results = [(None, None, None)] * len(containers)
+
+            for c, (cpu_pct, mem_mb, mem_lim) in zip(containers, stats_results):
+                attrs = c.attrs or {}
+                state_obj = attrs.get("State", {})
+                started_at = state_obj.get("StartedAt")
+                ports_map = attrs.get("NetworkSettings", {}).get("Ports") or {}
+                ports = []
+                for container_port, bindings in ports_map.items():
+                    if bindings:
+                        for b in bindings:
+                            host_port = b.get("HostPort", "")
+                            ports.append(f"{host_port}->{container_port}")
+                    else:
+                        ports.append(container_port)
+
+                mounts = [
+                    {
+                        "source": m.get("Source", ""),
+                        "destination": m.get("Destination", ""),
+                        "mode": m.get("Mode", ""),
+                    }
+                    for m in (attrs.get("Mounts") or [])
+                ]
+
+                image_tags = c.image.tags if c.image and c.image.tags else [attrs.get("Config", {}).get("Image", "unknown")]
+                host_cfg = attrs.get("HostConfig") or {}
+                nano_cpus = host_cfg.get("NanoCpus") or 0
+                cpu_quota = host_cfg.get("CpuQuota") or 0
+                cpu_period = host_cfg.get("CpuPeriod") or 100000
+                effective_cpus = (
+                    round(nano_cpus / 1_000_000_000, 2)
+                    if nano_cpus > 0
+                    else (round(cpu_quota / cpu_period, 2) if cpu_quota > 0 else None)
+                )
+                mem_cap = host_cfg.get("Memory") or 0
+                restart_pol = (host_cfg.get("RestartPolicy") or {}).get("Name") or None
+                net_mode = host_cfg.get("NetworkMode") or None
+                is_vpn_routed = bool(
+                    c.name == "gluetun"
+                    or net_mode == "service:gluetun"
+                    or (net_mode and any(net_mode == f"container:{gid}" for gid in gluetun_ids | gluetun_short_ids))
+                )
+                env_list = (attrs.get("Config") or {}).get("Env") or []
+                result.append(
+                    ContainerInfo(
+                        id=c.short_id,
+                        name=c.name,
+                        image=image_tags[0],
+                        state=c.status,
+                        status=state_obj.get("Status", c.status),
+                        uptime=_format_uptime(started_at) if c.status == "running" else None,
+                        cpu_percent=cpu_pct,
+                        memory_mb=mem_mb,
+                        memory_limit_mb=mem_lim,
+                        cpu_limit=effective_cpus,
+                        memory_cap_mb=round(mem_cap / (1024 * 1024)) if mem_cap > 0 else None,
+                        restart_policy=restart_pol,
+                        network_mode=net_mode,
+                        vpn_routed=is_vpn_routed,
+                        env=env_list,
+                        ports=ports,
+                        mounts=mounts,
+                    )
+                )
+            result.sort(key=lambda item: (item.state != "running", item.name.lower()))
+            return result
+        finally:
+            client.close()
+
+    def get_logs(self, container_id: str, tail: int = 150) -> str:
+        client = self._client()
+        if not client:
+            raise RuntimeError("Docker socket not available")
+        try:
+            container = client.containers.get(container_id)
+            raw = container.logs(tail=tail, timestamps=True)
+            return raw.decode("utf-8", errors="replace")
+        finally:
+            client.close()
+
+    def _ensure_host_volume_dirs(self, volumes: list[str]) -> None:
+        if not HOST_SERVER_DIR.exists():
+            return
+        for v in volumes:
+            parts = v.split(":")
+            if len(parts) < 2:
+                continue
+            host_path = parts[0].strip()
+            if host_path.startswith(HOST_SERVER_REAL_PREFIX + "/"):
+                rel = host_path[len(HOST_SERVER_REAL_PREFIX) + 1 :]
+                mapped = (HOST_SERVER_DIR / rel).resolve()
+                if str(mapped).startswith(str(HOST_SERVER_DIR.resolve())):
+                    mapped.mkdir(parents=True, exist_ok=True)
+
+    def _append_to_compose(
+        self,
+        name: str,
+        image: str,
+        ports_list: list[str],
+        volumes: list[str],
+        env: list[str],
+        restart_policy: str,
+        route_via_vpn: bool,
+    ) -> bool:
+        compose_path = HOST_SERVER_DIR / "docker-compose.yml"
+        if not compose_path.exists():
+            return False
+        raw = compose_path.read_text(encoding="utf-8")
+        parsed = yaml.safe_load(raw) or {}
+        services = parsed.get("services") or {}
+        if name in services:
+            return False
+        shutil.copy2(compose_path, HOST_SERVER_DIR / "docker-compose.yml.bak")
+        svc_def: dict[str, Any] = {
+            "image": image,
+            "container_name": name,
+            "restart": restart_policy or "unless-stopped",
+        }
+        if route_via_vpn:
+            svc_def["network_mode"] = "service:gluetun"
+        elif ports_list:
+            svc_def["ports"] = ports_list
+        if env:
+            svc_def["environment"] = env
+        if volumes:
+            svc_def["volumes"] = volumes
+        block = yaml.safe_dump({name: svc_def}, sort_keys=False)
+        indented = "\n".join(f"  {line}" if line else "" for line in block.splitlines())
+        sep = "" if raw.endswith("\n") else "\n"
+        compose_path.write_text(f"{raw}{sep}\n  # Deployed from Power of Simple Dashboard\n{indented}\n", encoding="utf-8")
+        return True
+
+    def _create_container_sync(self, payload: dict[str, Any]) -> ActionResult:
+        name = str(payload.get("name") or "").strip().lower()
+        image = str(payload.get("image") or "").strip()
+        if not name or not re.match(r"^[a-z0-9][a-z0-9_.-]{0,63}$", name):
+            return ActionResult(
+                ok=False,
+                module=self.id,
+                action="create_container",
+                message="Invalid container name (use lowercase letters, numbers, dashes, or underscores).",
+            )
+        if not image:
+            return ActionResult(
+                ok=False,
+                module=self.id,
+                action="create_container",
+                message="Docker image is required (e.g. vaultwarden/server:latest).",
+            )
+
+        bind_localhost = bool(payload.get("bind_localhost", True))
+        bind_ip = "127.0.0.1" if bind_localhost else "0.0.0.0"
+        route_via_vpn = bool(payload.get("route_via_vpn", False))
+        restart_policy = str(payload.get("restart_policy") or "unless-stopped")
+        save_to_compose = bool(payload.get("save_to_compose", True))
+        env = [str(x).strip() for x in (payload.get("env") or []) if "=" in str(x)]
+        volumes = [str(x).strip() for x in (payload.get("volumes") or []) if ":" in str(x)]
+        raw_ports = payload.get("ports") or []
+
+        port_bindings: dict[str, Any] = {}
+        exposed_ports: list[str] = []
+        compose_ports: list[str] = []
+        if not route_via_vpn:
+            for item in raw_ports:
+                if not isinstance(item, dict):
+                    continue
+                hp = str(item.get("host_port") or "").strip()
+                cp = str(item.get("container_port") or hp).strip()
+                proto = str(item.get("protocol") or "tcp").strip().lower()
+                if hp.isdigit() and cp.isdigit():
+                    key = f"{cp}/{proto}"
+                    exposed_ports.append(key)
+                    port_bindings[key] = (bind_ip, int(hp))
+                    compose_ports.append(f"{bind_ip}:{hp}:{cp}" if bind_localhost else f"{hp}:{cp}")
+
+        self._ensure_host_volume_dirs(volumes)
+
+        client = self._client()
+        if not client:
+            return ActionResult(ok=False, module=self.id, action="create_container", message="Docker socket unavailable.")
+        try:
+            # Pull image first
+            client.images.pull(image)
+
+            network_mode: str | None = None
+            attach_net: str | None = None
+            if route_via_vpn:
+                gluetun = client.containers.get("gluetun")
+                network_mode = f"container:{gluetun.id}"
+            else:
+                # Attach to the same compose bridge network as pos-agent if present
+                try:
+                    agent_c = client.containers.get("power-of-simple-agent")
+                    nets = list(((agent_c.attrs or {}).get("NetworkSettings") or {}).get("Networks", {}).keys())
+                    if nets and nets[0] not in ("bridge", "host", "none"):
+                        attach_net = nets[0]
+                except Exception:
+                    attach_net = None
+
+            host_cfg_kwargs: dict[str, Any] = {
+                "binds": volumes or None,
+                "restart_policy": {"Name": restart_policy} if restart_policy != "no" else None,
+            }
+            if network_mode:
+                host_cfg_kwargs["network_mode"] = network_mode
+            elif port_bindings:
+                host_cfg_kwargs["port_bindings"] = port_bindings
+
+            cpu_val = payload.get("cpu_limit")
+            if cpu_val and float(cpu_val) > 0:
+                host_cfg_kwargs["cpu_period"] = 100000
+                host_cfg_kwargs["cpu_quota"] = int(float(cpu_val) * 100000)
+            mem_val = payload.get("memory_cap_mb")
+            if mem_val and int(mem_val) > 0:
+                host_cfg_kwargs["mem_limit"] = f"{int(mem_val)}m"
+
+            host_config = client.api.create_host_config(**host_cfg_kwargs)
+            created = client.api.create_container(
+                image=image,
+                name=name,
+                environment=env or None,
+                ports=exposed_ports or None,
+                host_config=host_config,
+            )
+            new_c = client.containers.get(created["Id"])
+            if attach_net:
+                try:
+                    client.networks.get(attach_net).connect(new_c)
+                except Exception:
+                    pass
+            new_c.start()
+            new_c.reload()
+
+            compose_saved = False
+            if save_to_compose:
+                try:
+                    compose_saved = self._append_to_compose(
+                        name, image, compose_ports, volumes, env, restart_policy, route_via_vpn
+                    )
+                except Exception:
+                    compose_saved = False
+
+            msg = f"Deployed '{name}' ({new_c.status})."
+            if compose_saved:
+                msg += " Saved to docker-compose.yml."
+            return ActionResult(
+                ok=True,
+                module=self.id,
+                action="create_container",
+                message=msg,
+                data={"id": new_c.short_id, "name": name, "state": new_c.status, "compose_saved": compose_saved},
+            )
+        except DockerException as exc:
+            return ActionResult(ok=False, module=self.id, action="create_container", message=f"Deploy failed: {exc}")
+        finally:
+            client.close()
+
+    async def perform_action(self, action: str, payload: dict[str, Any]) -> ActionResult:
+        if action == "create_container":
+            return await asyncio.to_thread(self._create_container_sync, payload)
+
+        client = self._client()
+        if not client:
+            return ActionResult(
+                ok=False,
+                module=self.id,
+                action=action,
+                message="Docker socket is not available.",
+            )
+        container_id = payload.get("container_id") or payload.get("id") or payload.get("name")
+        if not container_id:
+            client.close()
+            return ActionResult(
+                ok=False,
+                module=self.id,
+                action=action,
+                message="Missing container_id in payload.",
+            )
+        try:
+            container = client.containers.get(container_id)
+            if action == "start":
+                container.start()
+            elif action == "stop":
+                container.stop(timeout=10)
+            elif action == "restart":
+                container.restart(timeout=10)
+            elif action == "update_limits":
+                update_kwargs: dict[str, Any] = {}
+                if "cpu_limit" in payload:
+                    cpu_val = payload.get("cpu_limit")
+                    if cpu_val and float(cpu_val) > 0:
+                        update_kwargs["cpu_period"] = 100000
+                        update_kwargs["cpu_quota"] = int(float(cpu_val) * 100000)
+                    else:
+                        update_kwargs["cpu_quota"] = 0
+                if "memory_cap_mb" in payload:
+                    mem_val = payload.get("memory_cap_mb")
+                    if mem_val and int(mem_val) > 0:
+                        update_kwargs["mem_limit"] = f"{int(mem_val)}m"
+                        update_kwargs["memswap_limit"] = -1
+                    else:
+                        update_kwargs["mem_limit"] = 0
+                        update_kwargs["memswap_limit"] = 0
+                if payload.get("restart_policy"):
+                    pol = str(payload["restart_policy"])
+                    update_kwargs["restart_policy"] = (
+                        {"Name": pol, "MaximumRetryCount": 5} if pol == "on-failure" else {"Name": pol}
+                    )
+                if update_kwargs:
+                    container.update(**update_kwargs)
+            elif action == "update_env":
+                new_env = payload.get("env")
+                if not isinstance(new_env, list):
+                    return ActionResult(ok=False, module=self.id, action=action, message="Invalid env list.")
+                attrs = container.attrs or {}
+                cfg = attrs.get("Config") or {}
+                hc = attrs.get("HostConfig") or {}
+                net_settings = attrs.get("NetworkSettings") or {}
+                cname = container.name
+                image = cfg.get("Image")
+                was_running = container.status == "running"
+                networks = list((net_settings.get("Networks") or {}).keys())
+                primary_net = networks[0] if networks else None
+
+                host_config = client.api.create_host_config(
+                    binds=hc.get("Binds"),
+                    port_bindings=hc.get("PortBindings"),
+                    restart_policy=hc.get("RestartPolicy"),
+                    network_mode=hc.get("NetworkMode"),
+                    privileged=hc.get("Privileged", False),
+                    cap_add=hc.get("CapAdd"),
+                    devices=hc.get("Devices"),
+                    mem_limit=hc.get("Memory") or 0,
+                    cpu_period=hc.get("CpuPeriod") or 0,
+                    cpu_quota=hc.get("CpuQuota") or 0,
+                )
+                container.stop(timeout=10)
+                container.remove()
+                created = client.api.create_container(
+                    image=image,
+                    name=cname,
+                    environment=new_env,
+                    ports=list((cfg.get("ExposedPorts") or {}).keys()) or None,
+                    volumes=list((cfg.get("Volumes") or {}).keys()) or None,
+                    command=cfg.get("Cmd"),
+                    entrypoint=cfg.get("Entrypoint"),
+                    labels=cfg.get("Labels"),
+                    host_config=host_config,
+                )
+                new_c = client.containers.get(created["Id"])
+                if primary_net and primary_net not in ("bridge", "host", "none") and not str(hc.get("NetworkMode", "")).startswith("service:"):
+                    try:
+                        net_obj = client.networks.get(primary_net)
+                        net_obj.connect(new_c)
+                    except Exception:
+                        pass
+                if was_running:
+                    new_c.start()
+                return ActionResult(
+                    ok=True,
+                    module=self.id,
+                    action=action,
+                    message=f"Recreated '{cname}' with updated environment.",
+                    data={"id": new_c.short_id, "name": cname},
+                )
+            else:
+                return ActionResult(
+                    ok=False,
+                    module=self.id,
+                    action=action,
+                    message=f"Unsupported docker action: {action}",
+                )
+            container.reload()
+            return ActionResult(
+                ok=True,
+                module=self.id,
+                action=action,
+                message=f"Container '{container.name}' {action}ed ({container.status}).",
+                data={"id": container.short_id, "name": container.name, "state": container.status},
+            )
+        except NotFound:
+            return ActionResult(
+                ok=False,
+                module=self.id,
+                action=action,
+                message=f"Container '{container_id}' not found.",
+            )
+        except DockerException as exc:
+            return ActionResult(
+                ok=False,
+                module=self.id,
+                action=action,
+                message=f"Docker error: {exc}",
+            )
+        finally:
+            client.close()

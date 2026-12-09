@@ -1,0 +1,25 @@
+services:
+  pos-agent:
+    build: .
+    container_name: power-of-simple-agent
+    restart: unless-stopped
+    ports:
+      - "8420:8420"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /mnt/media:/mnt/media:ro
+      - ./data:/data
+      - ./custom_services.yaml:/config/custom_services.yaml:ro
+    environment:
+      - POS_SERVER_NAME=Home Server
+      - POS_API_KEY=${POS_API_KEY:-change-me-to-a-strong-key}
+      - POS_STORAGE_ROOTS=["/mnt/media","/"]
+      # Optional integrations:
+      # - POS_QBITTORRENT_URL=http://gluetun:8080
+      # - POS_QBITTORRENT_USERNAME=admin
+      # - POS_QBITTORRENT_PASSWORD=adminadmin
+      # - POS_SONARR_URL=http://sonarr:8989
+      # - POS_SONARR_API_KEY=your-sonarr-key
+      # - POS_RADARR_URL=http://radarr:7878
+      # - POS_RADARR_API_KEY=your-radarr-key
+      # - POS_GLUETUN_URL=http://gluetun:8050

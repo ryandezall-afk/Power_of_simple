@@ -4,6 +4,8 @@ dist/
 dist-ssr/
 *.local
 app/src-tauri/target/
+app/src-tauri/gen/android/
+app/src-tauri/gen/apple/
 
 # Python / FastAPI
 __pycache__/

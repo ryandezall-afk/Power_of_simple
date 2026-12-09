@@ -1,0 +1,363 @@
+export interface ServerProfile {
+  id: string;
+  name: string;
+  url: string;
+  apiKey: string;
+  createdAt: number;
+}
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  role: 'admin' | 'user';
+  created_at?: number;
+}
+
+export interface AuthStatusResponse {
+  initialized: boolean;
+  authenticated: boolean;
+  user: AuthUser | null;
+}
+
+export interface CapabilityItem {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  configured: boolean;
+  details: Record<string, unknown>;
+}
+
+export interface CapabilitiesResponse {
+  server_name: string;
+  version: string;
+  modules: CapabilityItem[];
+}
+
+export interface ActionResult {
+  ok: boolean;
+  module: string;
+  action: string;
+  message: string;
+  data: Record<string, unknown>;
+}
+
+export interface ContainerInfo {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  uptime: string | null;
+  cpu_percent: number | null;
+  memory_mb: number | null;
+  memory_limit_mb: number | null;
+  cpu_limit?: number | null;
+  memory_cap_mb?: number | null;
+  restart_policy?: string | null;
+  network_mode?: string | null;
+  vpn_routed?: boolean;
+  env?: string[];
+  ports: string[];
+  mounts: { source: string; destination: string; mode: string }[];
+}
+
+export interface DriveInfo {
+  path: string;
+  device: string;
+  fstype: string;
+  total_bytes: number;
+  used_bytes: number;
+  free_bytes: number;
+  percent: number;
+}
+
+export interface FolderBreakdown {
+  name: string;
+  path: string;
+  size_bytes: number;
+  containers: string[];
+}
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size_bytes: number;
+  modified_at: number;
+}
+
+export interface FileListResponse {
+  path: string;
+  parent: string | null;
+  roots: string[];
+  entries: FileEntry[];
+}
+
+export interface FilePreviewResponse {
+  name: string;
+  path: string;
+  size_bytes: number;
+  mime_type: string;
+  kind: 'text' | 'image' | 'video' | 'audio' | 'binary';
+  content: string | null;
+  truncated: boolean;
+  duplicates?: string[];
+}
+
+export interface DownloadsCleanupItem {
+  name: string;
+  path: string;
+  matched_path: string;
+  size_bytes: number;
+  is_hardlink: boolean;
+}
+
+export interface DownloadsCleanupPreview {
+  downloads_path: string | null;
+  safe_items: DownloadsCleanupItem[];
+  total_reclaimable_bytes: number;
+  total_matched_bytes: number;
+  skipped_count: number;
+  message?: string;
+}
+
+export interface DownloadItem {
+  id: string;
+  source: 'qbittorrent' | 'sonarr' | 'radarr';
+  title: string;
+  status: string;
+  progress: number;
+  size_bytes: number;
+  downloaded_bytes: number;
+  download_speed_bps: number;
+  upload_speed_bps: number;
+  eta_seconds: number | null;
+}
+
+export interface DiagnosticCheck {
+  id: string;
+  name: string;
+  kind: 'vpn' | 'port' | 'http';
+  ok: boolean;
+  latency_ms: number | null;
+  detail: string;
+  meta: Record<string, unknown>;
+}
+
+export interface CustomServiceAction {
+  id: string;
+  label: string;
+  method?: string;
+  url?: string;
+}
+
+export interface CustomService {
+  id: string;
+  name: string;
+  category?: string;
+  description?: string;
+  adapter?: string;
+  url?: string;
+  internal_url?: string;
+  api_key?: string;
+  icon?: string;
+  actions?: CustomServiceAction[];
+}
+
+export interface DeezerTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  cover: string;
+  duration: number;
+  link: string;
+  preview: string;
+}
+
+export interface ToolSettingField {
+  key: string;
+  label: string;
+  type: 'text' | 'number' | 'boolean' | 'select';
+  value: string | number | boolean;
+  options?: string[];
+}
+
+export interface ToolDashboardData {
+  id: string;
+  name: string;
+  adapter: string;
+  needs_api_key: boolean;
+  message?: string;
+  stats: { label: string; value: string }[];
+  actions: { id: string; label: string }[];
+  items: {
+    id: string;
+    title: string;
+    subtitle: string;
+    status: string;
+    actions: { id: string; label: string }[];
+  }[];
+  settings?: ToolSettingField[];
+}
+
+export interface SecurityOverviewResponse {
+  protonvpn: {
+    found: boolean;
+    state: string;
+    connected?: boolean;
+    detail?: string;
+    public_ip?: string;
+    city?: string;
+    country?: string;
+    routed_containers: { name: string; state: string }[];
+    settings: Record<string, string>;
+  };
+  tailscale: {
+    available: boolean;
+    reason?: string;
+    backend_state?: string;
+    hostname?: string;
+    dns_name?: string;
+    tailscale_ips?: string[];
+    online?: boolean;
+    peer_count?: number;
+    peers?: {
+      hostname: string;
+      dns_name: string;
+      ip: string;
+      os: string;
+      owner?: string;
+      owner_login?: string;
+      is_self?: boolean;
+      online: boolean;
+      exit_node: boolean;
+    }[];
+    node_id?: string;
+    acl_info?: {
+      api_key_configured: boolean;
+      admin_login: string;
+      server_ip: string;
+      owners: { login_name: string; display_name: string; devices: string[] }[];
+      acl_console_url: string;
+      keys_console_url: string;
+    };
+    discoverable_services?: {
+      id: string;
+      name: string;
+      local_port: number;
+      suggested_https_port: number;
+      active: boolean;
+      active_https_port: number;
+      https_url: string | null;
+    }[];
+    serve?: {
+      enabled: boolean;
+      dashboard_https: boolean;
+      https_url: string;
+      enable_url: string;
+      routes: {
+        host_port: string;
+        https_port?: string;
+        local_port?: string;
+        service_name?: string;
+        path: string;
+        target: string;
+        url?: string;
+      }[];
+    };
+    prefs?: {
+      WantRunning?: boolean;
+      RunSSH: boolean;
+      RunWebClient?: boolean;
+      ShieldsUp: boolean;
+      CorpDNS: boolean;
+      RouteAll: boolean;
+      ExitNodeAllowLANAccess: boolean;
+      NoSNAT?: boolean;
+      AutoUpdateApply?: boolean;
+      Hostname?: string;
+      AdvertiseExitNode?: boolean;
+      SubnetRoutes?: string[];
+    };
+  };
+  agent_security: {
+    auto_pair: boolean;
+    api_key_configured: boolean;
+  };
+  exposed_ports: {
+    container: string;
+    state: string;
+    host_ip: string;
+    host_port: string;
+    container_port: string;
+    via_vpn: boolean;
+  }[];
+  checks: DiagnosticCheck[];
+}
+
+export interface ActivityEvent {
+  id: string;
+  type: string;
+  timestamp: string;
+  data: {
+    message?: string;
+    ok?: boolean;
+    module?: string;
+    action?: string;
+    [key: string]: unknown;
+  };
+}
+
+export interface OverviewResponse {
+  server_name: string;
+  cpu: {
+    percent: number;
+    cores: number;
+    load_avg: number[];
+  };
+  memory: {
+    total_bytes: number;
+    used_bytes: number;
+    available_bytes: number;
+    percent: number;
+  };
+  health: {
+    status: 'healthy' | 'attention';
+    containers_running: number;
+    containers_total: number;
+    max_disk_percent: number;
+    checks_ok: number;
+    checks_total: number;
+  };
+  recent_activity: ActivityEvent[];
+}
+
+export type MetricsWindow = 'live' | '1h' | '24h';
+export type BreakdownCategory = 'cpu' | 'ram' | 'health';
+
+export interface ContainerMetricRow {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  cpu_percent: number;
+  memory_mb: number;
+  memory_limit_mb: number;
+  memory_percent: number;
+}
+
+export interface MetricsBreakdownResponse {
+  window: MetricsWindow;
+  sample_count: number;
+  system: {
+    cpu_percent: number;
+    memory_percent: number;
+    memory_total_bytes: number;
+    memory_used_bytes: number;
+  };
+  containers: ContainerMetricRow[];
+  drives: DriveInfo[];
+  checks: DiagnosticCheck[];
+}

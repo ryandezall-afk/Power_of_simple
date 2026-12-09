@@ -1,0 +1,295 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ==========================================================================
+   DESIGN 02: NEON GLASSMORPHIC — DESIGN TOKENS
+   Dark Mode:  Deep Neon Glassmorphic  (#0B0D19 / #0B0E17)
+   Light Mode: Luminous Neon Glassmorphic (#F3F5FC / #F4F5FC)
+   Accents:    Neon Violet #8B5CF6 | Cyan #00F0FF | Magenta #FF2A85
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  --ng-bg: #F3F5FC;
+  --ng-bg-elevated: #FFFFFF;
+  --ng-glass: rgba(255, 255, 255, 0.72);
+  --ng-glass-strong: rgba(255, 255, 255, 0.88);
+  --ng-well: rgba(241, 244, 253, 0.76);
+  --ng-well-hover: rgba(235, 239, 252, 0.92);
+  --ng-border: rgba(139, 92, 246, 0.16);
+  --ng-border-subtle: rgba(15, 23, 42, 0.08);
+  --ng-border-hover: rgba(139, 92, 246, 0.42);
+
+  --ng-text: #0F172A;
+  --ng-text-secondary: #475569;
+  --ng-text-muted: #64748B;
+
+  --ng-violet: #8B5CF6;
+  --ng-cyan: #00F0FF;
+  --ng-cyan-text: #0284C7;
+  --ng-magenta: #FF2A85;
+  --ng-emerald: #10B981;
+  --ng-amber: #F59E0B;
+
+  --ng-shadow: 0 8px 28px -8px rgba(139, 92, 246, 0.14), 0 0 12px rgba(0, 240, 255, 0.08);
+  --ng-shadow-hover: 0 12px 32px -6px rgba(139, 92, 246, 0.22), 0 0 16px rgba(0, 240, 255, 0.14);
+  --ng-terminal-bg: rgba(248, 250, 255, 0.92);
+  --ng-terminal-text: #1E293B;
+}
+
+.dark {
+  color-scheme: dark;
+
+  --ng-bg: #0B0D19;
+  --ng-bg-elevated: #12162A;
+  --ng-glass: rgba(19, 23, 42, 0.58);
+  --ng-glass-strong: rgba(16, 20, 38, 0.84);
+  --ng-well: rgba(11, 13, 25, 0.56);
+  --ng-well-hover: rgba(26, 31, 56, 0.72);
+  --ng-border: rgba(255, 255, 255, 0.13);
+  --ng-border-subtle: rgba(255, 255, 255, 0.08);
+  --ng-border-hover: rgba(139, 92, 246, 0.5);
+
+  --ng-text: #F8FAFC;
+  --ng-text-secondary: #94A3B8;
+  --ng-text-muted: #64748B;
+
+  --ng-violet: #8B5CF6;
+  --ng-cyan: #00F0FF;
+  --ng-cyan-text: #00F0FF;
+  --ng-magenta: #FF2A85;
+  --ng-emerald: #10B981;
+  --ng-amber: #F59E0B;
+
+  --ng-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.55), 0 0 14px rgba(139, 92, 246, 0.12);
+  --ng-shadow-hover: 0 14px 36px -8px rgba(0, 0, 0, 0.65), 0 0 18px rgba(139, 92, 246, 0.24), 0 0 12px rgba(0, 240, 255, 0.12);
+  --ng-terminal-bg: rgba(8, 10, 20, 0.88);
+  --ng-terminal-text: #CBD5E1;
+}
+
+body {
+  font-family: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background-color: var(--ng-bg);
+  color: var(--ng-text);
+  overflow-x: hidden;
+}
+
+code, pre, .font-mono {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Atmospheric Ambient Neon Canvas */
+.neon-bg {
+  background-color: var(--ng-bg);
+  background-image:
+    radial-gradient(ellipse 65% 55% at 12% 8%, rgba(139, 92, 246, 0.16), transparent 60%),
+    radial-gradient(ellipse 55% 48% at 88% 14%, rgba(0, 240, 255, 0.12), transparent 58%),
+    radial-gradient(ellipse 50% 45% at 78% 88%, rgba(255, 42, 133, 0.10), transparent 60%);
+  background-attachment: fixed;
+}
+
+.dark .neon-bg {
+  background-color: var(--ng-bg);
+  background-image:
+    radial-gradient(ellipse 60% 50% at 10% 6%, rgba(139, 92, 246, 0.24), transparent 58%),
+    radial-gradient(ellipse 52% 45% at 90% 12%, rgba(0, 240, 255, 0.15), transparent 56%),
+    radial-gradient(ellipse 48% 44% at 76% 92%, rgba(255, 42, 133, 0.14), transparent 58%);
+  background-attachment: fixed;
+}
+
+/* Core Glassmorphic Surfaces (16px blur mobile, 24px blur desktop) */
+.glass-panel {
+  background: var(--ng-glass);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--ng-border);
+  box-shadow: var(--ng-shadow);
+}
+
+@media (min-width: 768px) {
+  .glass-panel {
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+  }
+}
+
+.glass-panel-hover {
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease, background-color 180ms ease;
+}
+
+.glass-panel-hover:hover {
+  border-color: var(--ng-border-hover);
+  box-shadow: var(--ng-shadow-hover);
+}
+
+.glass-well {
+  background: var(--ng-well);
+  border: 1px solid var(--ng-border-subtle);
+}
+
+.glass-modal {
+  background: var(--ng-glass-strong);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid var(--ng-border);
+  box-shadow: 0 24px 64px -16px rgba(0, 0, 0, 0.35), 0 0 24px rgba(139, 92, 246, 0.18);
+}
+
+.glass-nav {
+  background: var(--ng-glass-strong);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-color: var(--ng-border);
+}
+
+/* Inputs & Selects */
+.glass-input {
+  background: var(--ng-well);
+  border: 1px solid var(--ng-border);
+  color: var(--ng-text);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.glass-input::placeholder {
+  color: var(--ng-text-muted);
+}
+
+.glass-input:focus {
+  outline: none;
+  border-color: #8B5CF6;
+  box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.2);
+}
+
+/* Primary Neon Gradient CTA */
+.btn-neon {
+  background: linear-gradient(135deg, #8B5CF6 0%, #6366F1 55%, #0EA5E9 100%);
+  color: #FFFFFF;
+  box-shadow: 0 4px 16px -2px rgba(139, 92, 246, 0.45), 0 0 12px rgba(0, 240, 255, 0.18);
+  transition: filter 150ms ease, box-shadow 150ms ease, transform 120ms ease;
+}
+
+.btn-neon:hover:not(:disabled) {
+  filter: brightness(1.08);
+  box-shadow: 0 6px 20px -2px rgba(139, 92, 246, 0.58), 0 0 16px rgba(0, 240, 255, 0.28);
+}
+
+.btn-neon:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.btn-neon-magenta {
+  background: linear-gradient(135deg, #8B5CF6 0%, #FF2A85 100%);
+  color: #FFFFFF;
+  box-shadow: 0 4px 16px -2px rgba(255, 42, 133, 0.42);
+  transition: filter 150ms ease, box-shadow 150ms ease, transform 120ms ease;
+}
+
+.btn-neon-magenta:hover:not(:disabled) {
+  filter: brightness(1.08);
+  box-shadow: 0 6px 20px -2px rgba(255, 42, 133, 0.55);
+}
+
+.btn-neon-emerald {
+  background: linear-gradient(135deg, #10B981 0%, #06B6D4 100%);
+  color: #FFFFFF;
+  box-shadow: 0 4px 16px -2px rgba(16, 185, 129, 0.4);
+  transition: filter 150ms ease, box-shadow 150ms ease, transform 120ms ease;
+}
+
+.btn-neon-emerald:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.btn-glass {
+  background: var(--ng-well);
+  border: 1px solid var(--ng-border);
+  color: var(--ng-text);
+  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.btn-glass:hover:not(:disabled) {
+  background: var(--ng-well-hover);
+  border-color: var(--ng-border-hover);
+}
+
+/* Terminal / Log Glass Surface */
+.terminal-glass {
+  background: var(--ng-terminal-bg);
+  color: var(--ng-terminal-text);
+  border: 1px solid var(--ng-border);
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Semantic Text Helpers */
+.text-ng-primary { color: var(--ng-text); }
+.text-ng-secondary { color: var(--ng-text-secondary); }
+.text-ng-muted { color: var(--ng-text-muted); }
+.text-ng-cyan { color: var(--ng-cyan-text); }
+.border-ng { border-color: var(--ng-border); }
+.border-ng-subtle { border-color: var(--ng-border-subtle); }
+.divide-ng > :not([hidden]) ~ :not([hidden]) { border-color: var(--ng-border-subtle); }
+
+/* Neon Progress Bar Track & Glow */
+.neon-track {
+  background: rgba(139, 92, 246, 0.14);
+}
+.dark .neon-track {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* Neon Pill Switch */
+.neon-switch {
+  position: relative;
+  display: inline-flex;
+  height: 1.375rem;
+  width: 2.5rem;
+  shrink: 0;
+  cursor: pointer;
+  align-items: center;
+  border-radius: 9999px;
+  transition: background-color 180ms ease, box-shadow 180ms ease;
+  background: rgba(148, 163, 184, 0.35);
+  border: 1px solid var(--ng-border);
+}
+
+.neon-switch[data-checked="true"] {
+  background: linear-gradient(90deg, #8B5CF6, #06B6D4);
+  border-color: rgba(139, 92, 246, 0.6);
+  box-shadow: 0 0 12px rgba(139, 92, 246, 0.45);
+}
+
+.neon-switch-thumb {
+  display: block;
+  height: 1rem;
+  width: 1rem;
+  border-radius: 9999px;
+  background: #FFFFFF;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  transform: translateX(0.15rem);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.neon-switch[data-checked="true"] .neon-switch-thumb {
+  transform: translateX(1.22rem);
+}
+
+/* Subtle Custom Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(139, 92, 246, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(139, 92, 246, 0.5);
+}

@@ -296,66 +296,67 @@ export function App() {
   return (
     <div className="neon-bg flex min-h-screen flex-col text-ng-primary md:flex-row">
       {/* ==================== MOBILE TOP BAR (< md) ==================== */}
-      <header className="glass-nav sticky top-0 z-30 flex items-center justify-between gap-2 border-b px-4 py-3 md:hidden">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#8B5CF6] via-indigo-500 to-[#00F0FF] text-white shadow-[0_0_16px_rgba(139,92,246,0.5)]">
-            <Activity className="h-4 w-4" />
-          </div>
-          <div className="min-w-0">
-            <h1 className="truncate text-sm font-bold tracking-tight text-ng-primary">
-              Power of Simple
-            </h1>
-            <div className="flex items-center gap-1.5 text-[11px]">
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  wsConnected
-                    ? 'bg-emerald-400 shadow-[0_0_8px_#10B981]'
-                    : 'bg-slate-400 dark:bg-slate-600'
-                }`}
-              />
-              <span className={wsConnected ? 'font-medium text-emerald-500 dark:text-emerald-400' : 'text-ng-muted'}>
-                {wsConnected ? 'Live' : 'Offline'}
-              </span>
+      <div className="sticky top-0 z-30 md:hidden">
+        <header className="glass-nav safe-top-header flex items-center justify-between gap-2 border-b pb-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#8B5CF6] via-indigo-500 to-[#00F0FF] text-white shadow-[0_0_16px_rgba(139,92,246,0.5)]">
+              <Activity className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="truncate text-sm font-bold tracking-tight text-ng-primary">
+                Power of Simple
+              </h1>
+              <div className="flex items-center gap-1.5 text-[11px]">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    wsConnected
+                      ? 'bg-emerald-400 shadow-[0_0_8px_#10B981]'
+                      : 'bg-slate-400 dark:bg-slate-600'
+                  }`}
+                />
+                <span className={wsConnected ? 'font-medium text-emerald-500 dark:text-emerald-400' : 'text-ng-muted'}>
+                  {wsConnected ? 'Live' : 'Offline'}
+                </span>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div className="flex items-center gap-1.5">
-          {servers.length > 0 && (
+          <div className="flex items-center gap-1.5">
+            {servers.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setMobileServerMenuOpen((v) => !v)}
+                className="btn-glass inline-flex max-w-[130px] items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium"
+              >
+                <span className="truncate">{activeServer?.name ?? 'Servers'}</span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ng-muted" />
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setMobileServerMenuOpen((v) => !v)}
-              className="btn-glass inline-flex max-w-[130px] items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium"
+              onClick={toggleTheme}
+              title={theme === 'dark' ? 'Switch to Luminous Light Mode' : 'Switch to Deep Dark Mode'}
+              className="btn-glass flex h-9 w-9 items-center justify-center rounded-xl text-ng-secondary"
             >
-              <span className="truncate">{activeServer?.name ?? 'Servers'}</span>
-              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ng-muted" />
+              {theme === 'dark' ? <Sun className="h-4 w-4 text-amber-300" /> : <Moon className="h-4 w-4 text-[#8B5CF6]" />}
             </button>
-          )}
-          <button
-            type="button"
-            onClick={toggleTheme}
-            title={theme === 'dark' ? 'Switch to Luminous Light Mode' : 'Switch to Deep Dark Mode'}
-            className="btn-glass flex h-9 w-9 items-center justify-center rounded-xl text-ng-secondary"
-          >
-            {theme === 'dark' ? <Sun className="h-4 w-4 text-amber-300" /> : <Moon className="h-4 w-4 text-[#8B5CF6]" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setEditingServer(null);
-              setPairingOpen(true);
-            }}
-            title="Pair new server"
-            className="btn-neon flex h-9 w-9 items-center justify-center rounded-xl"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
-        </div>
-      </header>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingServer(null);
+                setPairingOpen(true);
+              }}
+              title="Pair new server"
+              className="btn-neon flex h-9 w-9 items-center justify-center rounded-xl"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
 
-      {/* Mobile Server Fleet Dropdown Drawer */}
-      {mobileServerMenuOpen && servers.length > 0 && (
-        <div className="glass-nav sticky top-[61px] z-20 border-b px-4 py-3 md:hidden">
+        {/* Mobile Server Fleet Dropdown Drawer */}
+        {mobileServerMenuOpen && servers.length > 0 && (
+          <div className="glass-nav border-b px-4 py-3">
           <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-ng-muted">
             Server Fleet ({servers.length})
           </p>
@@ -411,7 +412,8 @@ export function App() {
             })}
           </div>
         </div>
-      )}
+        )}
+      </div>
 
       {/* ==================== DESKTOP GLASS SIDEBAR (md+) ==================== */}
       <aside className="glass-nav hidden md:sticky md:top-0 md:flex md:h-screen md:w-60 md:shrink-0 md:flex-col md:border-r md:p-4 lg:w-64">
@@ -590,7 +592,7 @@ export function App() {
       </aside>
 
       {/* ==================== MAIN CONTENT ==================== */}
-      <main className="min-w-0 flex-1 p-4 pb-24 sm:p-6 sm:pb-24 md:pb-8 lg:p-8">
+      <main className="safe-main-pb min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
         <div className="mx-auto w-full max-w-7xl">
           {!activeServer ? (
             <div className="glass-panel flex flex-col items-center justify-center rounded-3xl p-10 text-center sm:p-14">
@@ -676,7 +678,7 @@ export function App() {
       {caps && (
         <nav
           aria-label="Mobile navigation"
-          className="glass-nav fixed inset-x-0 bottom-0 z-30 border-t px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:hidden"
+          className="glass-nav safe-bottom-nav fixed inset-x-0 bottom-0 z-30 border-t pt-1.5 md:hidden"
         >
           <div className="mx-auto flex max-w-md items-center justify-around gap-1">
             {navItems.map((item) => {
@@ -708,7 +710,7 @@ export function App() {
       {/* Glassmorphic Toast Notification */}
       {toast && (
         <div
-          className={`glass-modal fixed bottom-20 right-4 z-50 rounded-xl px-4 py-2.5 text-xs font-medium md:bottom-5 md:right-5 ${
+          className={`glass-modal safe-toast-bottom fixed right-4 z-50 rounded-xl px-4 py-2.5 text-xs font-medium md:right-5 ${
             toast.ok
               ? 'border-emerald-500/40 text-emerald-700 shadow-[0_0_20px_rgba(16,185,129,0.25)] dark:text-emerald-300'
               : 'border-[#FF2A85]/45 text-[#FF2A85] shadow-[0_0_20px_rgba(255,42,133,0.28)]'

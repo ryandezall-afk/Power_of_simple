@@ -33,6 +33,68 @@ function patchAndroid() {
   } else {
     console.log('[configure-mobile] AndroidManifest.xml already configured.');
   }
+
+  // Ensure Android 15+ edge-to-edge doesn't let the status bar / camera cutout /
+  // gesture navigation bar overlap the WebView by applying WindowInsetsCompat padding
+  // on the root content view in MainActivity.kt.
+  const javaRoot = path.join(tauriDir, 'gen', 'android', 'app', 'src', 'main', 'java');
+  if (fs.existsSync(javaRoot)) {
+    const findMainActivity = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          const found = findMainActivity(full);
+          if (found) return found;
+        } else if (entry.name === 'MainActivity.kt') {
+          return full;
+        }
+      }
+      return null;
+    };
+
+    const mainActPath = findMainActivity(javaRoot);
+    if (mainActPath) {
+      const existing = fs.readFileSync(mainActPath, 'utf8');
+      if (!existing.includes('setOnApplyWindowInsetsListener')) {
+        const pkgMatch = existing.match(/^package\s+[^\r\n]+/m);
+        const pkgLine = pkgMatch ? pkgMatch[0] : 'package com.powerofsimple.app';
+        const patchedKt = `${pkgLine}
+
+import android.graphics.Color
+import android.os.Bundle
+import android.view.View
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+
+class MainActivity : TauriActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    window.statusBarColor = Color.parseColor("#0B0D19")
+    window.navigationBarColor = Color.parseColor("#0B0D19")
+    WindowCompat.getInsetsController(window, window.decorView)?.apply {
+      isAppearanceLightStatusBars = false
+      isAppearanceLightNavigationBars = false
+    }
+    val rootView = findViewById<View>(android.R.id.content)
+    rootView?.setBackgroundColor(Color.parseColor("#0B0D19"))
+    if (rootView != null) {
+      ViewCompat.setOnApplyWindowInsetsListener(rootView) { view, insets ->
+        val bars = insets.getInsets(
+          WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+        )
+        view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+        insets
+      }
+    }
+  }
+}
+`;
+        fs.writeFileSync(mainActPath, patchedKt, 'utf8');
+        console.log('[configure-mobile] Patched MainActivity.kt with WindowInsetsCompat system bar & cutout safe padding.');
+      }
+    }
+  }
 }
 
 function patchIOS() {

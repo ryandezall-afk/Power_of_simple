@@ -142,18 +142,35 @@ jobs:
         working-directory: app
         run: npm run tauri -- android build --apk --target aarch64
 
-      - name: Sign APK with debug keystore if unsigned (for direct sideloading)
+      - name: Sign APK (persistent keystore from secrets, or fallback keystore)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
           APK_PATH=$(find app/src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
           echo "Found APK: $APK_PATH"
           if [[ "$APK_PATH" == *"unsigned"* ]]; then
-            keytool -genkey -v -keystore /tmp/pos-release.keystore -alias pos \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass powerofsimple -keypass powerofsimple \
-              -dname "CN=PowerOfSimple, O=SelfHosted, C=US"
+            if [[ -n "$ANDROID_KEYSTORE_BASE64" ]]; then
+              echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/pos-release.keystore
+              KS_PASS="${ANDROID_KEYSTORE_PASS:-powerofsimple}"
+              KEY_ALIAS="${ANDROID_KEY_ALIAS:-pos}"
+              KEY_PASS="${ANDROID_KEY_PASS:-$KS_PASS}"
+            else
+              echo "WARNING: ANDROID_KEYSTORE_BASE64 secret not set; generating ephemeral keystore (in-place Android upgrades require a persistent secret)."
+              KS_PASS="powerofsimple"
+              KEY_ALIAS="pos"
+              KEY_PASS="powerofsimple"
+              keytool -genkey -v -keystore /tmp/pos-release.keystore -alias "$KEY_ALIAS" \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+                -dname "CN=PowerOfSimple, O=SelfHosted, C=US"
+            fi
             "$ANDROID_HOME/build-tools/35.0.0/zipalign" -v 4 "$APK_PATH" /tmp/PowerOfSimple-aligned.apk
             "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
-              --ks /tmp/pos-release.keystore --ks-pass pass:powerofsimple --key-pass pass:powerofsimple \
+              --ks /tmp/pos-release.keystore --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
               --out app/PowerOfSimple-android-arm64.apk /tmp/PowerOfSimple-aligned.apk
           else
             cp "$APK_PATH" app/PowerOfSimple-android-arm64.apk

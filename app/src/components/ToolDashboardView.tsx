@@ -62,6 +62,7 @@ export function ToolDashboardView({
 }: ToolDashboardViewProps) {
   const [tab, setTab] = useState<DetailTab>('api');
   const [data, setData] = useState<ToolDashboardData | null>(null);
+  const [apiError, setApiError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -100,6 +101,7 @@ export function ToolDashboardView({
 
   const loadApiDashboard = async () => {
     setLoading(true);
+    setApiError(null);
     try {
       const res = await client.toolDashboard(service.id);
       setData(res);
@@ -108,6 +110,8 @@ export function ToolDashboardView({
         nextForm[field.key] = field.value;
       }
       setSettingsForm(nextForm);
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : `Failed to load ${service.name} dashboard.`);
     } finally {
       setLoading(false);
     }
@@ -739,8 +743,20 @@ export function ToolDashboardView({
           <div className="glass-panel rounded-2xl p-8 text-center text-sm text-ng-secondary">
             Loading {service.name}...
           </div>
+        ) : apiError && !data ? (
+          <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl border-[#FF2A85]/40 p-5 text-xs text-[#FF2A85]">
+            <span>{apiError}</span>
+            <button onClick={loadApiDashboard} className="btn-glass rounded-xl px-3 py-1.5 text-xs font-semibold">
+              Retry
+            </button>
+          </div>
         ) : data ? (
           <div className="space-y-5">
+            {!data.needs_api_key && data.message && (
+              <div className="glass-panel rounded-2xl border-amber-500/35 p-4 text-xs text-amber-700 dark:text-amber-200">
+                {data.message}
+              </div>
+            )}
             {data.needs_api_key && (
               <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl border-amber-500/35 p-4 text-xs text-amber-700 dark:text-amber-200">
                 <div className="flex items-center gap-2.5">

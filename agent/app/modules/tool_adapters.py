@@ -1,19 +1,52 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
 from app.models import ActionResult
+from app.modules.connections_mod import KNOWN_ENDPOINTS, read_service_api_key
+
+
+def _is_lan_or_local(url: str) -> bool:
+    if not url:
+        return True
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except Exception:
+        return False
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return True
+    return bool(re.match(r"^192\.168\.\d+\.\d+$", host) or re.match(r"^10\.\d+\.\d+\.\d+$", host))
 
 
 def _base_url(svc: dict[str, Any], default: str = "") -> str:
-    return str(svc.get("internal_url") or svc.get("url") or default).rstrip("/")
+    sid = str(svc.get("id", "")).lower()
+    internal = str(svc.get("internal_url") or "").strip()
+    if internal and not _is_lan_or_local(internal):
+        return internal.rstrip("/")
+    ep = KNOWN_ENDPOINTS.get(sid)
+    if ep:
+        return f"{ep['scheme']}://{ep['host']}:{ep['port']}"
+    ext = str(svc.get("url") or "").strip()
+    if ext and not _is_lan_or_local(ext):
+        return ext.rstrip("/")
+    return (internal or ext or default).rstrip("/")
 
 
 def _api_key(svc: dict[str, Any]) -> str:
-    return str(svc.get("api_key") or "").strip()
+    explicit = str(svc.get("api_key") or "").strip()
+    if explicit:
+        return explicit
+    sid = str(svc.get("id", "")).lower()
+    if sid:
+        detected = read_service_api_key(sid).get("api_key")
+        if detected:
+            return str(detected).strip()
+    return ""
 
 
 def _resolve_adapter(svc: dict[str, Any]) -> str:
@@ -37,21 +70,34 @@ async def get_tool_dashboard(svc: dict[str, Any]) -> dict[str, Any]:
     base = _base_url(svc)
     key = _api_key(svc)
 
-    if adapter == "jellyfin":
-        return await _jellyfin_dashboard(svc, base, key)
-    if adapter in ("sonarr", "radarr", "prowlarr", "arr"):
-        arr_kind = sid if sid in ("sonarr", "radarr", "prowlarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr") else "sonarr")
-        return await _arr_dashboard(svc, arr_kind, base, key)
-    if adapter == "qbittorrent":
-        return await _qbit_dashboard(svc, base)
-    if adapter == "deemix":
-        return await _deemix_dashboard(svc, base)
-    if adapter == "seerr":
-        return await _seerr_dashboard(svc, base, key)
-    if adapter == "homeassistant":
-        return await _ha_dashboard(svc, base, key)
+    try:
+        if adapter == "jellyfin":
+            return await _jellyfin_dashboard(svc, base, key)
+        if adapter in ("sonarr", "radarr", "prowlarr", "arr"):
+            arr_kind = sid if sid in ("sonarr", "radarr", "prowlarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr") else "sonarr")
+            return await _arr_dashboard(svc, arr_kind, base, key)
+        if adapter == "qbittorrent":
+            return await _qbit_dashboard(svc, base)
+        if adapter == "deemix":
+            return await _deemix_dashboard(svc, base)
+        if adapter == "seerr":
+            return await _seerr_dashboard(svc, base, key)
+        if adapter == "homeassistant":
+            return await _ha_dashboard(svc, base, key)
 
-    return await _generic_dashboard(svc, base)
+        return await _generic_dashboard(svc, base)
+    except Exception as exc:
+        return {
+            "id": svc.get("id", sid),
+            "name": svc.get("name", sid),
+            "adapter": adapter,
+            "needs_api_key": False,
+            "message": f"Unable to reach {svc.get('name', sid)} at {base or '(no URL)'}: {exc}",
+            "stats": [],
+            "actions": [],
+            "items": [],
+            "settings": [],
+        }
 
 
 async def run_tool_adapter_action(

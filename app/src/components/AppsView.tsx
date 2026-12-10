@@ -235,15 +235,32 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
   };
 
   const openToolEdit = (svc?: CustomService, preset?: ToolPreset) => {
+    const id = (svc?.id ?? preset?.id ?? '').toLowerCase();
+    const matchedPreset = preset ?? TOOL_PRESETS.find((p) => p.id === id);
+    const resolvedExternal = resolveExternalUrl(svc?.url, matchedPreset?.port);
     setToolId(svc?.id ?? preset?.id ?? '');
     setToolName(svc?.name ?? preset?.name ?? '');
     setToolCategory(svc?.category ?? preset?.category ?? 'Media');
     setToolDesc(svc?.description ?? preset?.description ?? '');
-    setToolUrl(svc?.url ?? (preset ? `http://${serverHost}:${preset.port}` : ''));
-    setToolInternalUrl(svc?.internal_url ?? preset?.internal_url ?? '');
+    setToolUrl(resolvedExternal || svc?.url || '');
+    setToolInternalUrl(matchedPreset?.internal_url || svc?.internal_url || '');
     setToolAdapter(svc?.adapter ?? 'auto');
     setToolApiKey(svc?.api_key ?? '');
     setToolModalOpen(true);
+
+    // Auto-detect API key from container config if not yet saved in custom_services.yaml
+    if (id && !svc?.api_key) {
+      client
+        .serviceConnections(id)
+        .then((res) => {
+          if (res.api_key) {
+            setToolApiKey((prev) => prev || res.api_key || '');
+          }
+        })
+        .catch(() => {
+          // ignore if unavailable
+        });
+    }
   };
 
   const handleSaveTool = async (e: React.FormEvent) => {
@@ -1434,8 +1451,28 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-ng-secondary">API Key (for native API control & settings)</label>
-                <input type="password" value={toolApiKey} onChange={(e) => setToolApiKey(e.target.value)} placeholder="Paste service API key or token" className="glass-input w-full rounded-xl px-3 py-2 text-xs" />
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="block text-xs font-medium text-ng-secondary">API Key (auto-detected when available)</label>
+                  {toolId && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const matchedPreset = TOOL_PRESETS.find((p) => p.id === toolId.toLowerCase());
+                        const resolvedExt = resolveExternalUrl(toolUrl, matchedPreset?.port);
+                        if (resolvedExt) setToolUrl(resolvedExt);
+                        if (matchedPreset?.internal_url) setToolInternalUrl(matchedPreset.internal_url);
+                        const res = await client.serviceConnections(toolId).catch(() => null);
+                        if (res?.api_key) {
+                          setToolApiKey(res.api_key);
+                        }
+                      }}
+                      className="text-[11px] font-semibold text-[#8B5CF6] hover:underline dark:text-[#00F0FF]"
+                    >
+                      Auto-Detect URL &amp; Key
+                    </button>
+                  )}
+                </div>
+                <input type="password" value={toolApiKey} onChange={(e) => setToolApiKey(e.target.value)} placeholder="Auto-detected or paste service API key" className="glass-input w-full rounded-xl px-3 py-2 text-xs" />
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-ng-secondary">Description</label>

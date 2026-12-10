@@ -464,8 +464,14 @@ class StorageModule(AgentModule):
         }
 
     def scan_duplicate_files(self, scan_path: str | None = None, max_files: int = 35_000) -> dict[str, Any]:
-        roots = [self.resolve_file_path(scan_path)] if scan_path else self._allowed_roots()
+        if scan_path:
+            roots = [self.resolve_file_path(scan_path)]
+        else:
+            all_roots = self._allowed_roots()
+            non_root = [r for r in all_roots if str(r) != "/"]
+            roots = non_root or all_roots
         root_label = str(roots[0]) if roots else ""
+        _skip_sys_dirs = {"proc", "sys", "dev", "run", "usr", "lib", "lib64", "bin", "sbin", "etc", "boot", "var", "snap", "tmp"}
 
         by_size: dict[int, list[tuple[Path, int, tuple[int, int]]]] = {}
         junk_files: list[dict[str, Any]] = []
@@ -487,7 +493,7 @@ class StorageModule(AgentModule):
                                     continue
                                 p = Path(entry.path).resolve()
                                 if entry.is_dir(follow_symlinks=False):
-                                    if entry.name.startswith("."):
+                                    if entry.name.startswith(".") or (str(cur) == "/" and entry.name in _skip_sys_dirs):
                                         continue
                                     stack.append(p)
                                 elif entry.is_file(follow_symlinks=False):

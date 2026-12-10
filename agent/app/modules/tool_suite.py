@@ -166,8 +166,8 @@ async def get_tool_settings(svc: dict[str, Any]) -> dict[str, Any]:
     key = _api_key(svc)
 
     res: dict[str, Any]
-    if adapter in ("sonarr", "radarr", "prowlarr", "arr"):
-        kind = sid if sid in ("sonarr", "radarr", "prowlarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr") else "radarr")
+    if adapter in ("sonarr", "radarr", "prowlarr", "lidarr", "readarr", "arr"):
+        kind = sid if sid in ("sonarr", "radarr", "prowlarr", "lidarr", "readarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr", "lidarr", "readarr") else "radarr")
         res = await _arr_settings(kind, base, key)
     elif adapter == "qbittorrent":
         res = await _qbit_settings(base)
@@ -185,6 +185,20 @@ async def get_tool_settings(svc: dict[str, Any]) -> dict[str, Any]:
         res = await _portainer_settings(base, key)
     elif adapter == "flaresolverr":
         res = await _flaresolverr_settings(base)
+    elif adapter == "kavita":
+        res = await _kavita_settings(base, key)
+    elif adapter == "suwayomi":
+        res = await _suwayomi_settings(base)
+    elif adapter == "bazarr":
+        res = await _bazarr_settings(base, key)
+    elif adapter == "sabnzbd":
+        res = await _sabnzbd_settings(base, key)
+    elif adapter == "audiobookshelf":
+        res = await _audiobookshelf_settings(base, key)
+    elif adapter == "tautulli":
+        res = await _tautulli_settings(base, key)
+    elif adapter == "syncthing":
+        res = await _syncthing_settings(base, key)
     else:
         res = {"adapter": adapter, "service_id": sid, "sections": []}
 
@@ -209,8 +223,8 @@ async def save_tool_setting_section(
 
     if section_id in ("docker_runtime", "docker_env"):
         return await _docker_save_section(sid, section_id, values)
-    if adapter in ("sonarr", "radarr", "prowlarr", "arr"):
-        kind = sid if sid in ("sonarr", "radarr", "prowlarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr") else "radarr")
+    if adapter in ("sonarr", "radarr", "prowlarr", "lidarr", "readarr", "arr"):
+        kind = sid if sid in ("sonarr", "radarr", "prowlarr", "lidarr", "readarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr", "lidarr", "readarr") else "radarr")
         return await _arr_save_section(kind, base, key, section_id, values)
     if adapter == "qbittorrent":
         return await _qbit_save_section(base, section_id, values)
@@ -222,6 +236,8 @@ async def save_tool_setting_section(
         return await _deemix_save_section(base, values)
     if adapter == "gluetun":
         return await _gluetun_save_section(svc, base, section_id, values)
+    if adapter == "kavita":
+        return await _kavita_save_section(base, key, section_id, values)
 
     return {"ok": False, "message": f"Saving section '{section_id}' is not supported for {adapter}"}
 
@@ -241,8 +257,8 @@ async def mutate_tool_setting_item(
 
     if section_id == "docker_env":
         return await _docker_mutate_env_item(sid, op, item_id, data)
-    if adapter in ("sonarr", "radarr", "prowlarr", "arr"):
-        kind = sid if sid in ("sonarr", "radarr", "prowlarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr") else "radarr")
+    if adapter in ("sonarr", "radarr", "prowlarr", "lidarr", "readarr", "arr"):
+        kind = sid if sid in ("sonarr", "radarr", "prowlarr", "lidarr", "readarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr", "lidarr", "readarr") else "radarr")
         return await _arr_mutate_item(kind, base, key, section_id, op, item_id, data)
     if adapter == "qbittorrent":
         return await _qbit_mutate_item(base, section_id, op, item_id, data)
@@ -260,8 +276,8 @@ async def get_tool_system(svc: dict[str, Any]) -> dict[str, Any]:
     base = _base_url(svc)
     key = _api_key(svc)
 
-    if adapter in ("sonarr", "radarr", "prowlarr", "arr"):
-        kind = sid if sid in ("sonarr", "radarr", "prowlarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr") else "radarr")
+    if adapter in ("sonarr", "radarr", "prowlarr", "lidarr", "readarr", "arr"):
+        kind = sid if sid in ("sonarr", "radarr", "prowlarr", "lidarr", "readarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr", "lidarr", "readarr") else "radarr")
         return await _arr_system(kind, base, key)
     if adapter == "qbittorrent":
         return await _qbit_system(base)
@@ -285,6 +301,14 @@ async def get_tool_system(svc: dict[str, Any]) -> dict[str, Any]:
         return await _portainer_system(sid, base)
     if adapter == "flaresolverr":
         return await _flaresolverr_system(sid, base)
+    if adapter == "kavita":
+        return await _kavita_system(sid, base, key)
+    if adapter == "suwayomi":
+        return await _suwayomi_system(sid, base)
+    if adapter == "bazarr":
+        return await _bazarr_system(sid, base, key)
+    if adapter == "sabnzbd":
+        return await _sabnzbd_system(sid, base, key)
 
     return _docker_container_system(sid, adapter)
 
@@ -299,9 +323,11 @@ async def run_tool_system_action(
 
     if action in ("docker_restart", "docker_start", "docker_stop"):
         return await _docker_system_action(sid, action)
-    if adapter in ("sonarr", "radarr", "prowlarr", "arr"):
-        kind = sid if sid in ("sonarr", "radarr", "prowlarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr") else "radarr")
+    if adapter in ("sonarr", "radarr", "prowlarr", "lidarr", "readarr", "arr"):
+        kind = sid if sid in ("sonarr", "radarr", "prowlarr", "lidarr", "readarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr", "lidarr", "readarr") else "radarr")
         return await _arr_system_action(kind, base, key, action, payload)
+    if adapter == "kavita":
+        return await _kavita_system_action(base, key, action)
     if adapter == "qbittorrent":
         return await _qbit_system_action(base, action)
     if adapter == "jellyfin":
@@ -347,7 +373,7 @@ _ARR_COLLECTION_PATHS: dict[str, str] = {
 
 
 def _arr_ver(kind: str) -> str:
-    return "v1" if kind == "prowlarr" else "v3"
+    return "v1" if kind in ("prowlarr", "lidarr", "readarr") else "v3"
 
 
 async def _arr_get(client: httpx.AsyncClient, base: str, ver: str, headers: dict[str, str], path: str) -> Any:
@@ -467,6 +493,46 @@ _API_PROMPT_META: dict[str, tuple[str, str, str]] = {
         "Seerr API Key",
         "Connect your Seerr API key (Settings → General → API Key) to unlock General, Radarr/Sonarr Servers, and Users.",
         "Paste Seerr API key...",
+    ),
+    "lidarr": (
+        "Lidarr API Key",
+        "Connect your Lidarr API key (Settings → General → API Key) to unlock all Lidarr settings.",
+        "Paste Lidarr API key...",
+    ),
+    "readarr": (
+        "Readarr API Key",
+        "Connect your Readarr API key (Settings → General → API Key) to unlock all Readarr settings.",
+        "Paste Readarr API key...",
+    ),
+    "bazarr": (
+        "Bazarr API Key",
+        "Connect your Bazarr API key (Settings → General → Security) to unlock Bazarr settings & tasks.",
+        "Paste Bazarr API key...",
+    ),
+    "sabnzbd": (
+        "SABnzbd API Key",
+        "Connect your SABnzbd API key (Config → General → API Key) to unlock SABnzbd config & queue.",
+        "Paste SABnzbd API key...",
+    ),
+    "kavita": (
+        "Kavita API Key / JWT",
+        "Connect your Kavita API key (User Settings → 3rd Party Clients / OPDS) to unlock Libraries, Server Settings, and Users.",
+        "Paste Kavita API key...",
+    ),
+    "audiobookshelf": (
+        "Audiobookshelf API Token",
+        "Connect your Audiobookshelf token (Settings → Users → API Token) to unlock Libraries & Server info.",
+        "Paste Audiobookshelf token...",
+    ),
+    "tautulli": (
+        "Tautulli API Key",
+        "Connect your Tautulli API key (Settings → Web Interface → API) to unlock Server Info & Settings.",
+        "Paste Tautulli API key...",
+    ),
+    "syncthing": (
+        "Syncthing API Key",
+        "Connect your Syncthing API key (Actions → Settings → API Key) to unlock Folders, Devices, and System status.",
+        "Paste Syncthing API key...",
     ),
 }
 
@@ -1932,3 +1998,306 @@ async def _docker_system_action(sid: str, action: str) -> dict[str, Any]:
     act = action.replace("docker_", "")
     res = await dm.perform_action(act, {"container_id": c.id})
     return {"ok": res.ok, "message": res.message}
+
+
+
+# ---------------- KAVITA & SUWAYOMI SUITES ----------------
+
+
+async def _kavita_auth_headers(client: httpx.AsyncClient, base: str, key: str) -> dict[str, str]:
+    if not key:
+        return {}
+    # Kavita accepts an API key exchanged at /api/Plugin/authenticate?apiKey=...&pluginName=PowerOfSimple
+    # OR a direct JWT token. Try plugin exchange first; if key is already a JWT, use Bearer directly.
+    if key.count(".") == 2:
+        return {"Authorization": f"Bearer {key}"}
+    try:
+        r = await client.post(f"{base}/api/Plugin/authenticate", params={"apiKey": key, "pluginName": "PowerOfSimple"})
+        if r.status_code == 200 and r.json().get("token"):
+            return {"Authorization": f"Bearer {r.json()['token']}"}
+    except Exception:
+        pass
+    return {"Authorization": f"Bearer {key}"}
+
+
+async def _kavita_settings(base: str, key: str) -> dict[str, Any]:
+    if not key or not base:
+        return {"adapter": "kavita", "service_id": "kavita", "sections": [], "api_prompt": _build_api_prompt("kavita")}
+    sections: list[dict[str, Any]] = []
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        headers = await _kavita_auth_headers(client, base, key)
+        st_r, lib_r, usr_r = await asyncio.gather(
+            client.get(f"{base}/api/Settings", headers=headers),
+            client.get(f"{base}/api/Library/libraries", headers=headers),
+            client.get(f"{base}/api/Users", headers=headers),
+            return_exceptions=True,
+        )
+    if isinstance(st_r, httpx.Response) and st_r.status_code in (401, 403):
+        return {"adapter": "kavita", "service_id": "kavita", "sections": [], "api_prompt": _build_api_prompt("kavita", "Key was rejected (HTTP 401).")}
+    if isinstance(st_r, httpx.Response) and st_r.status_code == 200:
+        st = st_r.json()
+        if isinstance(st, dict):
+            sections.append({"id": "kavita_settings", "label": "Server Settings", "kind": "form", "fields": _dict_to_fields(st), "raw": st})
+    if isinstance(lib_r, httpx.Response) and lib_r.status_code == 200 and isinstance(lib_r.json(), list):
+        sections.append(
+            {
+                "id": "kavita_libraries",
+                "label": "Libraries",
+                "kind": "collection",
+                "canCreate": False,
+                "canDelete": False,
+                "canTest": False,
+                "canToggle": False,
+                "items": [
+                    {
+                        "id": str(l.get("id")),
+                        "title": str(l.get("name", "Library")),
+                        "subtitle": ", ".join(l.get("folders") or []),
+                        "fields": _dict_to_fields(l),
+                        "raw": l,
+                    }
+                    for l in lib_r.json()
+                ],
+            }
+        )
+    if isinstance(usr_r, httpx.Response) and usr_r.status_code == 200 and isinstance(usr_r.json(), list):
+        sections.append(
+            {
+                "id": "kavita_users",
+                "label": "Users",
+                "kind": "collection",
+                "canCreate": False,
+                "canDelete": False,
+                "canTest": False,
+                "canToggle": False,
+                "items": [
+                    {
+                        "id": str(u.get("id")),
+                        "title": str(u.get("username", "User")),
+                        "subtitle": ", ".join(u.get("roles") or []),
+                        "fields": _dict_to_fields(u),
+                        "raw": u,
+                    }
+                    for u in usr_r.json()
+                ],
+            }
+        )
+    return {"adapter": "kavita", "service_id": "kavita", "sections": sections}
+
+
+async def _kavita_save_section(base: str, key: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    if section_id != "kavita_settings":
+        return {"ok": False, "message": f"Unknown Kavita section {section_id}"}
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        headers = await _kavita_auth_headers(client, base, key)
+        cur = await client.get(f"{base}/api/Settings", headers=headers)
+        merged = {**(cur.json() if cur.status_code == 200 else {}), **values}
+        r = await client.post(f"{base}/api/Settings", headers=headers, json=merged)
+        return {"ok": r.status_code == 200, "message": "Saved Kavita settings" if r.status_code == 200 else f"HTTP {r.status_code}"}
+
+
+async def _kavita_system(sid: str, base: str, key: str) -> dict[str, Any]:
+    sys_data = _docker_container_system(sid, "kavita")
+    if key and base:
+        try:
+            async with httpx.AsyncClient(timeout=6.0) as client:
+                headers = await _kavita_auth_headers(client, base, key)
+                r = await client.get(f"{base}/api/Server/server-info", headers=headers)
+                if r.status_code == 200 and isinstance(r.json(), dict):
+                    info = r.json()
+                    sys_data["status"].update({"kavitaVersion": info.get("kavitaVersion"), "installId": info.get("installId")})
+                    sys_data["actions"] = [{"id": "kavita_scan_all", "label": "Scan All Libraries"}, *sys_data.get("actions", [])]
+        except Exception:
+            pass
+    return sys_data
+
+
+async def _kavita_system_action(base: str, key: str, action: str) -> dict[str, Any]:
+    if action == "kavita_scan_all":
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            headers = await _kavita_auth_headers(client, base, key)
+            r = await client.post(f"{base}/api/Library/scan-all", headers=headers)
+            return {"ok": r.status_code == 200, "message": "Kavita library scan started" if r.status_code == 200 else f"HTTP {r.status_code}"}
+    return {"ok": False, "message": f"Unknown action {action}"}
+
+
+async def _suwayomi_settings(base: str) -> dict[str, Any]:
+    sections: list[dict[str, Any]] = []
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            ab_r, cat_r, src_r = await asyncio.gather(
+                client.get(f"{base}/api/v1/settings/about"),
+                client.get(f"{base}/api/v1/category"),
+                client.get(f"{base}/api/v1/source/list"),
+                return_exceptions=True,
+            )
+        if isinstance(ab_r, httpx.Response) and ab_r.status_code == 200 and isinstance(ab_r.json(), dict):
+            sections.append({"id": "suwayomi_about", "label": "Server Info", "kind": "form", "fields": _dict_to_fields(ab_r.json()), "raw": ab_r.json()})
+        if isinstance(cat_r, httpx.Response) and cat_r.status_code == 200 and isinstance(cat_r.json(), list):
+            sections.append(
+                {
+                    "id": "suwayomi_categories",
+                    "label": "Categories",
+                    "kind": "collection",
+                    "canCreate": False,
+                    "canDelete": False,
+                    "canTest": False,
+                    "canToggle": False,
+                    "items": [{"id": str(c.get("id")), "title": str(c.get("name", "Category")), "subtitle": f"Order {c.get('order', 0)}", "fields": _dict_to_fields(c), "raw": c} for c in cat_r.json()],
+                }
+            )
+        if isinstance(src_r, httpx.Response) and src_r.status_code == 200 and isinstance(src_r.json(), list):
+            sections.append(
+                {
+                    "id": "suwayomi_sources",
+                    "label": "Sources",
+                    "kind": "collection",
+                    "canCreate": False,
+                    "canDelete": False,
+                    "canTest": False,
+                    "canToggle": False,
+                    "items": [{"id": str(s.get("id")), "title": str(s.get("displayName") or s.get("name")), "subtitle": str(s.get("lang", "")), "fields": _dict_to_fields(s), "raw": s} for s in src_r.json()[:80]],
+                }
+            )
+    except Exception:
+        pass
+    return {"adapter": "suwayomi", "service_id": "suwayomi", "sections": sections}
+
+
+async def _suwayomi_system(sid: str, base: str) -> dict[str, Any]:
+    sys_data = _docker_container_system(sid, "suwayomi")
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            r = await client.get(f"{base}/api/v1/settings/about")
+            if r.status_code == 200 and isinstance(r.json(), dict):
+                ab = r.json()
+                sys_data["status"].update({"suwayomiVersion": ab.get("version"), "buildType": ab.get("buildType")})
+    except Exception:
+        pass
+    return sys_data
+
+
+# ---------------- BAZARR / SABNZBD / AUDIOBOOKSHELF / TAUTULLI / SYNCTHING ----------------
+
+
+async def _bazarr_settings(base: str, key: str) -> dict[str, Any]:
+    if not key or not base:
+        return {"adapter": "bazarr", "service_id": "bazarr", "sections": [], "api_prompt": _build_api_prompt("bazarr")}
+    headers = {"X-API-KEY": key}
+    sections: list[dict[str, Any]] = []
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(f"{base}/api/system/settings", headers=headers)
+        if r.status_code in (401, 403):
+            return {"adapter": "bazarr", "service_id": "bazarr", "sections": [], "api_prompt": _build_api_prompt("bazarr", "Key rejected (HTTP 401).")}
+        if r.status_code == 200 and isinstance(r.json(), dict):
+            for group_name, group_val in r.json().items():
+                if isinstance(group_val, dict):
+                    sections.append({"id": f"bazarr_{group_name}", "label": _human_label(group_name), "kind": "form", "fields": _dict_to_fields(group_val), "raw": group_val})
+    except Exception:
+        pass
+    return {"adapter": "bazarr", "service_id": "bazarr", "sections": sections}
+
+
+async def _bazarr_system(sid: str, base: str, key: str) -> dict[str, Any]:
+    sys_data = _docker_container_system(sid, "bazarr")
+    if key and base:
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                r = await client.get(f"{base}/api/system/status", headers={"X-API-KEY": key})
+                if r.status_code == 200 and isinstance(r.json(), dict):
+                    st = r.json().get("data") or r.json()
+                    if isinstance(st, dict):
+                        sys_data["status"].update({"bazarrVersion": st.get("bazarr_version"), "sonarrVersion": st.get("sonarr_version"), "radarrVersion": st.get("radarr_version")})
+        except Exception:
+            pass
+    return sys_data
+
+
+async def _sabnzbd_settings(base: str, key: str) -> dict[str, Any]:
+    if not key or not base:
+        return {"adapter": "sabnzbd", "service_id": "sabnzbd", "sections": [], "api_prompt": _build_api_prompt("sabnzbd")}
+    sections: list[dict[str, Any]] = []
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(f"{base}/api", params={"mode": "get_config", "apikey": key, "output": "json"})
+        if r.status_code == 200 and isinstance(r.json(), dict):
+            cfg = (r.json().get("config") or {})
+            for sec_name in ("misc", "servers", "categories"):
+                val = cfg.get(sec_name)
+                if isinstance(val, dict):
+                    sections.append({"id": f"sab_{sec_name}", "label": _human_label(sec_name), "kind": "form", "fields": _dict_to_fields(val), "raw": val})
+                elif isinstance(val, list):
+                    sections.append({"id": f"sab_{sec_name}", "label": _human_label(sec_name), "kind": "collection", "canCreate": False, "canDelete": False, "canTest": False, "canToggle": False, "items": [{"id": str(i), "title": str(x.get("name") or x.get("host") or i), "subtitle": "", "fields": _dict_to_fields(x), "raw": x} for i, x in enumerate(val) if isinstance(x, dict)]})
+    except Exception:
+        pass
+    return {"adapter": "sabnzbd", "service_id": "sabnzbd", "sections": sections}
+
+
+async def _sabnzbd_system(sid: str, base: str, key: str) -> dict[str, Any]:
+    sys_data = _docker_container_system(sid, "sabnzbd")
+    if key and base:
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                r = await client.get(f"{base}/api", params={"mode": "queue", "apikey": key, "output": "json"})
+                if r.status_code == 200:
+                    q = r.json().get("queue") or {}
+                    sys_data["status"].update({"sabnzbdVersion": q.get("version"), "diskspace1": q.get("diskspace1"), "speed": q.get("speed")})
+        except Exception:
+            pass
+    return sys_data
+
+
+async def _audiobookshelf_settings(base: str, key: str) -> dict[str, Any]:
+    if not key or not base:
+        return {"adapter": "audiobookshelf", "service_id": "audiobookshelf", "sections": [], "api_prompt": _build_api_prompt("audiobookshelf")}
+    sections: list[dict[str, Any]] = []
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(f"{base}/api/libraries", headers={"Authorization": f"Bearer {key}"})
+        if r.status_code in (401, 403):
+            return {"adapter": "audiobookshelf", "service_id": "audiobookshelf", "sections": [], "api_prompt": _build_api_prompt("audiobookshelf", "Token rejected (HTTP 401).")}
+        if r.status_code == 200:
+            libs = (r.json() or {}).get("libraries") or []
+            sections.append({"id": "abs_libraries", "label": "Libraries", "kind": "collection", "canCreate": False, "canDelete": False, "canTest": False, "canToggle": False, "items": [{"id": str(l.get("id")), "title": str(l.get("name")), "subtitle": str(l.get("mediaType", "")), "fields": _dict_to_fields(l), "raw": l} for l in libs]})
+    except Exception:
+        pass
+    return {"adapter": "audiobookshelf", "service_id": "audiobookshelf", "sections": sections}
+
+
+async def _tautulli_settings(base: str, key: str) -> dict[str, Any]:
+    if not key or not base:
+        return {"adapter": "tautulli", "service_id": "tautulli", "sections": [], "api_prompt": _build_api_prompt("tautulli")}
+    sections: list[dict[str, Any]] = []
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(f"{base}/api/v2", params={"apikey": key, "cmd": "get_settings"})
+        if r.status_code == 200:
+            data = ((r.json() or {}).get("response") or {}).get("data") or {}
+            if isinstance(data, dict):
+                for g, gv in data.items():
+                    if isinstance(gv, dict):
+                        sections.append({"id": f"tautulli_{g}", "label": _human_label(g), "kind": "form", "fields": _dict_to_fields(gv), "raw": gv})
+    except Exception:
+        pass
+    return {"adapter": "tautulli", "service_id": "tautulli", "sections": sections}
+
+
+async def _syncthing_settings(base: str, key: str) -> dict[str, Any]:
+    if not key or not base:
+        return {"adapter": "syncthing", "service_id": "syncthing", "sections": [], "api_prompt": _build_api_prompt("syncthing")}
+    sections: list[dict[str, Any]] = []
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(f"{base}/rest/config", headers={"X-API-Key": key})
+        if r.status_code in (401, 403):
+            return {"adapter": "syncthing", "service_id": "syncthing", "sections": [], "api_prompt": _build_api_prompt("syncthing", "Key rejected (HTTP 403).")}
+        if r.status_code == 200 and isinstance(r.json(), dict):
+            cfg = r.json()
+            if isinstance(cfg.get("options"), dict):
+                sections.append({"id": "syncthing_options", "label": "Options", "kind": "form", "fields": _dict_to_fields(cfg["options"]), "raw": cfg["options"]})
+            if isinstance(cfg.get("folders"), list):
+                sections.append({"id": "syncthing_folders", "label": "Folders", "kind": "collection", "canCreate": False, "canDelete": False, "canTest": False, "canToggle": False, "items": [{"id": str(f.get("id")), "title": str(f.get("label") or f.get("id")), "subtitle": str(f.get("path", "")), "fields": _dict_to_fields(f), "raw": f} for f in cfg["folders"]]})
+    except Exception:
+        pass
+    return {"adapter": "syncthing", "service_id": "syncthing", "sections": sections}

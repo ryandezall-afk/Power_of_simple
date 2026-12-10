@@ -89,7 +89,12 @@ def _resolve_adapter(svc: dict[str, Any]) -> str:
         return "qbittorrent"
     if "overseerr" in haystack or "jellyseerr" in haystack:
         return "seerr"
-    for candidate in ("jellyfin", "sonarr", "radarr", "prowlarr", "qbittorrent", "deemix", "seerr", "homeassistant", "gluetun", "portainer", "flaresolverr"):
+    for candidate in (
+        "jellyfin", "sonarr", "radarr", "prowlarr", "lidarr", "readarr",
+        "bazarr", "sabnzbd", "qbittorrent", "deemix", "seerr", "homeassistant",
+        "kavita", "suwayomi", "audiobookshelf", "tautulli", "syncthing",
+        "gluetun", "portainer", "flaresolverr",
+    ):
         if candidate in haystack:
             return candidate
     return "generic"

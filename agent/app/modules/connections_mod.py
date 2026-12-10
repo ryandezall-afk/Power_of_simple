@@ -28,6 +28,20 @@ KNOWN_ENDPOINTS: dict[str, dict[str, Any]] = {
     "flaresolverr": {"name": "FlareSolverr", "host": "flaresolverr", "port": 8191, "scheme": "http", "health_path": "/health"},
     "deemix": {"name": "Deemix", "host": "deemix", "port": 6595, "scheme": "http", "health_path": "/"},
     "dispatcharr": {"name": "Dispatcharr", "host": "dispatcharr", "port": 9191, "scheme": "http", "health_path": "/"},
+    "kavita": {"name": "Kavita", "host": "kavita", "port": 5000, "scheme": "http", "health_path": "/api/health"},
+    "suwayomi": {"name": "Suwayomi", "host": "suwayomi", "port": 4567, "scheme": "http", "health_path": "/api/v1/settings/about"},
+    "lidarr": {"name": "Lidarr", "host": "lidarr", "port": 8686, "scheme": "http", "health_path": "/api/v1/system/status"},
+    "readarr": {"name": "Readarr", "host": "readarr", "port": 8787, "scheme": "http", "health_path": "/api/v1/system/status"},
+    "bazarr": {"name": "Bazarr", "host": "bazarr", "port": 6767, "scheme": "http", "health_path": "/api/system/status"},
+    "sabnzbd": {"name": "SABnzbd", "host": "sabnzbd", "port": 8080, "scheme": "http", "health_path": "/api?mode=version&output=json"},
+    "audiobookshelf": {"name": "Audiobookshelf", "host": "audiobookshelf", "port": 80, "scheme": "http", "health_path": "/healthcheck"},
+    "tautulli": {"name": "Tautulli", "host": "tautulli", "port": 8181, "scheme": "http", "health_path": "/api/v2?cmd=status"},
+    "syncthing": {"name": "Syncthing", "host": "syncthing", "port": 8384, "scheme": "http", "health_path": "/rest/noauth/health"},
+    "adguardhome": {"name": "AdGuard Home", "host": "adguardhome", "port": 80, "scheme": "http", "health_path": "/control/status"},
+    "pihole": {"name": "Pi-hole", "host": "pihole", "port": 80, "scheme": "http", "health_path": "/admin/api.php"},
+    "grafana": {"name": "Grafana", "host": "grafana", "port": 3000, "scheme": "http", "health_path": "/api/health"},
+    "uptime-kuma": {"name": "Uptime Kuma", "host": "uptime-kuma", "port": 3001, "scheme": "http", "health_path": "/"},
+    "vaultwarden": {"name": "Vaultwarden", "host": "vaultwarden", "port": 80, "scheme": "http", "health_path": "/alive"},
 }
 
 # Which target containers are compatible for auto-wiring from a given source service

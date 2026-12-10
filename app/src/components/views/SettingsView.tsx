@@ -95,6 +95,7 @@ export function SettingsView({
 }: SettingsViewProps) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [installing, setInstalling] = useState(false);
+  const [updatingServer, setUpdatingServer] = useState(false);
   const [qrPayload, setQrPayload] = useState<string | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
   const [qrCopied, setQrCopied] = useState(false);
@@ -182,6 +183,25 @@ export function SettingsView({
     }
   };
 
+  const handleUpdateServerContainer = async () => {
+    if (!client || isDemo) return;
+    setUpdatingServer(true);
+    try {
+      const res = await client.dispatchAction('docker', 'update_self_container', {});
+      onActionResult(res);
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action: 'update_self_container',
+        message: err instanceof Error ? err.message : 'Failed to update server container.',
+        data: {},
+      });
+    } finally {
+      setUpdatingServer(false);
+    }
+  };
+
   const generateQuickSignInQr = async () => {
     if (!client || !activeServer) return;
     setQrLoading(true);
@@ -216,13 +236,14 @@ export function SettingsView({
   };
 
   const canSelfUpdate = platformFeatures.supportsSelfUpdateUI();
+  const canUpdateServer = Boolean(client) && !isDemo;
 
   const navItems: { id: SettingsSection; label: string; icon: typeof Sun; badge?: boolean }[] = [
     { id: 'general', label: 'General & Account', icon: Settings },
     { id: 'servers', label: `Servers (${servers.length})`, icon: Server },
     { id: 'security', label: 'Agent Access & Hardening', icon: Lock },
-    ...(canSelfUpdate
-      ? [{ id: 'updates' as const, label: 'App Updates', icon: Download, badge: Boolean(updateInfo?.hasUpdate) }]
+    ...(canSelfUpdate || canUpdateServer
+      ? [{ id: 'updates' as const, label: 'Updates', icon: Download, badge: Boolean(updateInfo?.hasUpdate) }]
       : []),
     { id: 'about', label: 'About', icon: Info },
   ];
@@ -904,79 +925,110 @@ export function SettingsView({
             </div>
           )}
 
-          {canSelfUpdate && section === 'updates' && (
+          {(canSelfUpdate || canUpdateServer) && section === 'updates' && (
             <div className="space-y-4">
-              <div className="glass-well flex flex-wrap items-center justify-between gap-3 rounded-xl p-4">
-                <div>
-                  <span className="text-[11px] font-medium uppercase tracking-wider text-ng-muted">
-                    Installed Version ({platformLabel})
-                  </span>
-                  <p className="mt-0.5 font-mono text-base font-bold text-ng-primary">
-                    v{CURRENT_APP_VERSION}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={checkingUpdate}
-                  onClick={() => void onCheckUpdates()}
-                  className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
-                  {checkingUpdate ? 'Checking...' : 'Check for Updates'}
-                </button>
-              </div>
-
-              {updateError && (
-                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-300">
-                  {updateError}
-                </div>
-              )}
-
-              {updateInfo && (
-                <div className="glass-well rounded-xl p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      {updateInfo.hasUpdate ? (
-                        <Sparkles className="h-4 w-4 text-[#00F0FF]" />
-                      ) : (
-                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                      )}
-                      <h4 className="text-sm font-bold text-ng-primary">
-                        {updateInfo.hasUpdate
-                          ? `New Version Available: v${updateInfo.latestVersion}`
-                          : `You're Up to Date (v${updateInfo.latestVersion})`}
-                      </h4>
-                    </div>
-                    {updateInfo.publishedAt && (
-                      <span className="font-mono text-[10px] text-ng-muted">
-                        {new Date(updateInfo.publishedAt).toLocaleDateString()}
+              {canSelfUpdate && (
+                <>
+                  <div className="glass-well flex flex-wrap items-center justify-between gap-3 rounded-xl p-4">
+                    <div>
+                      <span className="text-[11px] font-medium uppercase tracking-wider text-ng-muted">
+                        Installed App ({platformLabel})
                       </span>
-                    )}
-                  </div>
-
-                  <div className="mt-3 max-h-56 overflow-y-auto whitespace-pre-wrap rounded-xl border border-ng-subtle bg-black/20 p-3 text-xs leading-relaxed text-ng-secondary">
-                    {updateInfo.releaseNotes}
-                  </div>
-
-                  {updateInfo.assetName && (
-                    <p className="mt-2.5 truncate font-mono text-[11px] text-ng-muted">
-                      Package: {updateInfo.assetName}
-                    </p>
-                  )}
-
-                  {updateInfo.hasUpdate && (
+                      <p className="mt-0.5 font-mono text-base font-bold text-ng-primary">
+                        v{CURRENT_APP_VERSION}
+                      </p>
+                    </div>
                     <button
                       type="button"
-                      disabled={installing}
-                      onClick={handleInstallNow}
-                      className="btn-neon mt-3.5 inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold disabled:opacity-50"
+                      disabled={checkingUpdate}
+                      onClick={() => void onCheckUpdates()}
+                      className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
                     >
-                      <Download className={`h-4 w-4 ${installing ? 'animate-bounce' : ''}`} />
-                      {installing
-                        ? `Downloading & Installing v${updateInfo.latestVersion}...`
-                        : `Update Now to v${updateInfo.latestVersion}`}
+                      <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                      {checkingUpdate ? 'Checking...' : 'Check for App Updates'}
                     </button>
+                  </div>
+
+                  {updateError && (
+                    <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-300">
+                      {updateError}
+                    </div>
                   )}
+
+                  {updateInfo && (
+                    <div className="glass-well rounded-xl p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          {updateInfo.hasUpdate ? (
+                            <Sparkles className="h-4 w-4 text-[#00F0FF]" />
+                          ) : (
+                            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                          )}
+                          <h4 className="text-sm font-bold text-ng-primary">
+                            {updateInfo.hasUpdate
+                              ? `New App Version Available: v${updateInfo.latestVersion}`
+                              : `App Is Up to Date (v${updateInfo.latestVersion})`}
+                          </h4>
+                        </div>
+                        {updateInfo.publishedAt && (
+                          <span className="font-mono text-[10px] text-ng-muted">
+                            {new Date(updateInfo.publishedAt).toLocaleDateString()}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="mt-3 max-h-56 overflow-y-auto whitespace-pre-wrap rounded-xl border border-ng-subtle bg-black/20 p-3 text-xs leading-relaxed text-ng-secondary">
+                        {updateInfo.releaseNotes}
+                      </div>
+
+                      {updateInfo.assetName && (
+                        <p className="mt-2.5 truncate font-mono text-[11px] text-ng-muted">
+                          Package: {updateInfo.assetName}
+                        </p>
+                      )}
+
+                      {updateInfo.hasUpdate && (
+                        <button
+                          type="button"
+                          disabled={installing}
+                          onClick={handleInstallNow}
+                          className="btn-neon mt-3.5 inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold disabled:opacity-50"
+                        >
+                          <Download className={`h-4 w-4 ${installing ? 'animate-bounce' : ''}`} />
+                          {installing
+                            ? `Downloading & Installing v${updateInfo.latestVersion}...`
+                            : `Update App to v${updateInfo.latestVersion}`}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {canUpdateServer && (
+                <div className="glass-well rounded-xl p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <span className="text-[11px] font-medium uppercase tracking-wider text-ng-muted">
+                        Server Agent Container
+                      </span>
+                      <p className="mt-0.5 font-mono text-base font-bold text-ng-primary">
+                        {agentVersion ? `v${agentVersion}` : 'Connected'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={updatingServer}
+                      onClick={() => void handleUpdateServerContainer()}
+                      className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${updatingServer ? 'animate-spin' : ''}`} />
+                      {updatingServer ? 'Updating Server...' : 'Update Server Container'}
+                    </button>
+                  </div>
+                  <p className="mt-2 text-xs text-ng-muted">
+                    Pulls the latest Power of Simple agent image and recreates your server container with the same volumes, ports, and environment. Brief disconnect (~5–15s) while restarting.
+                  </p>
                 </div>
               )}
             </div>

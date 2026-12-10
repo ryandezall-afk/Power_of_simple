@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import re
@@ -404,9 +405,119 @@ class DockerModule(AgentModule):
         finally:
             client.close()
 
+    def _update_self_container_sync(self, payload: dict[str, Any]) -> ActionResult:
+        client = self._client()
+        if not client:
+            return ActionResult(
+                ok=False,
+                module=self.id,
+                action="update_self_container",
+                message="Docker socket is not available.",
+            )
+        try:
+            container = None
+            for candidate in [os.environ.get("HOSTNAME", "").strip(), "power-of-simple-agent", "pos-agent"]:
+                if not candidate:
+                    continue
+                try:
+                    container = client.containers.get(candidate)
+                    break
+                except NotFound:
+                    continue
+            if not container:
+                return ActionResult(
+                    ok=False,
+                    module=self.id,
+                    action="update_self_container",
+                    message="Could not locate the active Power of Simple agent container.",
+                )
+
+            attrs = container.attrs or {}
+            cfg = attrs.get("Config") or {}
+            cur_image = str(cfg.get("Image") or "").split("@")[0].strip()
+            requested_image = str(payload.get("image") or "").strip()
+            if requested_image:
+                target_image = requested_image
+            elif "/" in cur_image:
+                target_image = cur_image
+            else:
+                target_image = "ghcr.io/ryandezall-afk/pos-agent:latest"
+
+            client.images.pull(target_image)
+
+            host_cfg = attrs.get("HostConfig") or {}
+            recreate_host_cfg = {
+                k: host_cfg[k]
+                for k in ("Binds", "PortBindings", "RestartPolicy", "NetworkMode", "Devices", "Privileged", "ExtraHosts")
+                if host_cfg.get(k) is not None
+            }
+            networks = list(((attrs.get("NetworkSettings") or {}).get("Networks") or {}).keys())
+            spec = {
+                "name": container.name,
+                "image": target_image,
+                "env": cfg.get("Env") or [],
+                "labels": cfg.get("Labels") or {},
+                "host_config": recreate_host_cfg,
+                "networks": networks,
+            }
+            helper_script = (
+                "import json, os, time, docker\n"
+                "time.sleep(1.5)\n"
+                "spec = json.loads(os.environ['POS_RECREATE_SPEC'])\n"
+                "c = docker.from_env()\n"
+                "try:\n"
+                "    old = c.containers.get(spec['name'])\n"
+                "    old.stop(timeout=10)\n"
+                "    old.remove(force=True)\n"
+                "except Exception:\n"
+                "    pass\n"
+                "created = c.api.create_container(\n"
+                "    image=spec['image'],\n"
+                "    name=spec['name'],\n"
+                "    environment=spec['env'],\n"
+                "    labels=spec['labels'],\n"
+                "    host_config=spec['host_config'],\n"
+                ")\n"
+                "cid = created['Id']\n"
+                "c.api.start(cid)\n"
+                "primary = (spec.get('host_config') or {}).get('NetworkMode')\n"
+                "for net in spec.get('networks') or []:\n"
+                "    if net and net != primary and net not in ('bridge', 'host', 'none'):\n"
+                "        try:\n"
+                "            c.networks.get(net).connect(cid)\n"
+                "        except Exception:\n"
+                "            pass\n"
+            )
+            client.containers.run(
+                target_image,
+                command=["python", "-c", helper_script],
+                environment={"POS_RECREATE_SPEC": json.dumps(spec)},
+                volumes={"/var/run/docker.sock": {"bind": "/var/run/docker.sock", "mode": "rw"}},
+                detach=True,
+                auto_remove=True,
+            )
+            return ActionResult(
+                ok=True,
+                module=self.id,
+                action="update_self_container",
+                message=f"Updating '{container.name}' to {target_image}. Reconnecting in a few seconds...",
+                data={"container": container.name, "image": target_image},
+            )
+        except DockerException as exc:
+            return ActionResult(
+                ok=False,
+                module=self.id,
+                action="update_self_container",
+                message=f"Server update failed: {exc}",
+            )
+        finally:
+            client.close()
+
     async def perform_action(self, action: str, payload: dict[str, Any]) -> ActionResult:
         if action == "create_container":
             return await asyncio.to_thread(self._create_container_sync, payload)
+        if action == "update_self_container":
+            return await asyncio.to_thread(self._update_self_container_sync, payload)
 
         client = self._client()
         if not client:

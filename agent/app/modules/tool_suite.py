@@ -2007,17 +2007,20 @@ async def _docker_system_action(sid: str, action: str) -> dict[str, Any]:
 async def _kavita_auth_headers(client: httpx.AsyncClient, base: str, key: str) -> dict[str, str]:
     if not key:
         return {}
+    clean_key = key.strip()
+    if "/opds/" in clean_key:
+        clean_key = clean_key.rsplit("/opds/", 1)[-1].strip("/")
     # Kavita accepts an API key exchanged at /api/Plugin/authenticate?apiKey=...&pluginName=PowerOfSimple
     # OR a direct JWT token. Try plugin exchange first; if key is already a JWT, use Bearer directly.
-    if key.count(".") == 2:
-        return {"Authorization": f"Bearer {key}"}
+    if clean_key.count(".") == 2:
+        return {"Authorization": f"Bearer {clean_key}"}
     try:
-        r = await client.post(f"{base}/api/Plugin/authenticate", params={"apiKey": key, "pluginName": "PowerOfSimple"})
+        r = await client.post(f"{base}/api/Plugin/authenticate", params={"apiKey": clean_key, "pluginName": "PowerOfSimple"})
         if r.status_code == 200 and r.json().get("token"):
             return {"Authorization": f"Bearer {r.json()['token']}"}
     except Exception:
         pass
-    return {"Authorization": f"Bearer {key}"}
+    return {"Authorization": f"Bearer {clean_key}"}
 
 
 async def _kavita_settings(base: str, key: str) -> dict[str, Any]:

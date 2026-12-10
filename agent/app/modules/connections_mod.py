@@ -165,10 +165,13 @@ async def _test_endpoint(
     tid = (target_id or "").lower()
     probe_path = (KNOWN_ENDPOINTS.get(tid) or {}).get("health_path", "")
     probe_url = f"{clean}{probe_path}" if probe_path and not clean.endswith(probe_path) else clean
-    headers: dict[str, str] = {}
-    if api_key:
-        headers["X-Api-Key"] = api_key
-        headers["X-Emby-Token"] = api_key
+    effective_key = api_key
+    if (not effective_key or set(effective_key.strip()) <= {"*", "•"}) and tid:
+        effective_key = read_service_api_key(tid).get("api_key")
+    headers: dict[str, str] = {"Host": "localhost"} if tid in ("radarr", "sonarr", "prowlarr") else {}
+    if effective_key:
+        headers["X-Api-Key"] = effective_key
+        headers["X-Emby-Token"] = effective_key
     try:
         async with httpx.AsyncClient(timeout=3.5, follow_redirects=True) as client:
             resp = await client.get(probe_url, headers=headers)

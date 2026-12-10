@@ -18,6 +18,7 @@ import type {
   OverviewResponse,
   SecurityOverviewResponse,
   ServerProfile,
+  ServiceConnectionsResponse,
   ToolDashboardData,
 } from '../types';
 
@@ -218,6 +219,45 @@ export class AgentClient {
 
   toolDashboard(serviceId: string): Promise<ToolDashboardData> {
     return this.request(`/api/tools/${encodeURIComponent(serviceId)}/dashboard`);
+  }
+
+  serviceConnections(serviceId: string): Promise<ServiceConnectionsResponse> {
+    return this.request(`/api/services/${encodeURIComponent(serviceId)}/connections`);
+  }
+
+  regenerateServiceApiKey(
+    serviceId: string
+  ): Promise<{ ok: boolean; api_key?: string; message: string }> {
+    return this.request(`/api/services/${encodeURIComponent(serviceId)}/api-key/regenerate`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  }
+
+  updateServiceConnection(
+    serviceId: string,
+    payload: {
+      conn_id: string;
+      host: string;
+      port: number;
+      use_ssl: boolean;
+      api_key?: string;
+    }
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request(`/api/services/${encodeURIComponent(serviceId)}/connections/update`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  autowireServiceConnections(
+    serviceId: string,
+    targetIds: string[]
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request(`/api/services/${encodeURIComponent(serviceId)}/connections/autowire`, {
+      method: 'POST',
+      body: JSON.stringify({ target_ids: targetIds }),
+    });
   }
 
   dispatchAction(

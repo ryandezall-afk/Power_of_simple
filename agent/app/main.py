@@ -20,6 +20,12 @@ from app.events import EventBus
 from app.metrics_history import MetricsHistory, WindowType
 from app.models import ActionRequest, ActionResult, CapabilitiesResponse
 from app.modules.base import AgentModule
+from app.modules.connections_mod import (
+    autowire_targets,
+    get_service_connections,
+    regenerate_service_api_key,
+    update_service_connection,
+)
 from app.modules.custom_mod import CustomServicesModule
 from app.modules.diagnostics_mod import DiagnosticsModule
 from app.modules.docker_mod import DockerModule
@@ -461,6 +467,53 @@ async def container_logs(container_id: str, tail: int = Query(default=150, ge=1,
         return {"id": container_id, "logs": logs}
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@app.get("/api/services/{service_id}/connections", dependencies=[Depends(require_admin)])
+async def service_connections(service_id: str) -> dict[str, Any]:
+    return await get_service_connections(service_id, docker_mod)
+
+
+@app.post("/api/services/{service_id}/api-key/regenerate", dependencies=[Depends(require_admin)])
+async def service_regenerate_api_key(service_id: str) -> dict[str, Any]:
+    res = await asyncio.to_thread(regenerate_service_api_key, service_id, docker_mod)
+    if res.get("ok"):
+        event_bus.record(
+            "module.action",
+            {"module": "connections", "action": "regenerate_api_key", "message": res.get("message", ""), "ok": True},
+        )
+    return res
+
+
+@app.post("/api/services/{service_id}/connections/update", dependencies=[Depends(require_admin)])
+async def service_update_connection(service_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    res = await update_service_connection(
+        service_id=service_id,
+        conn_id=str(body.get("conn_id", "")),
+        host=str(body.get("host", "")),
+        port=int(body.get("port", 80)),
+        use_ssl=bool(body.get("use_ssl", False)),
+        api_key=body.get("api_key"),
+        docker_mod=docker_mod,
+    )
+    if res.get("ok"):
+        event_bus.record(
+            "module.action",
+            {"module": "connections", "action": "update_connection", "message": res.get("message", ""), "ok": True},
+        )
+    return res
+
+
+@app.post("/api/services/{service_id}/connections/autowire", dependencies=[Depends(require_admin)])
+async def service_autowire_connections(service_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    targets = body.get("target_ids") or []
+    res = await autowire_targets(service_id, [str(t) for t in targets], docker_mod)
+    if res.get("ok"):
+        event_bus.record(
+            "module.action",
+            {"module": "connections", "action": "autowire", "message": res.get("message", ""), "ok": True},
+        )
+    return res
 
 
 @app.get("/api/storage/drives", dependencies=[Depends(require_auth)])

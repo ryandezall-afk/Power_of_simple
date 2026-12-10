@@ -17,6 +17,7 @@ import type {
   MetricsWindow,
   OverviewResponse,
   SecurityOverviewResponse,
+  ServiceConnectionsResponse,
   ToolDashboardData,
 } from '../types';
 import type { AgentClient } from './api';
@@ -48,6 +49,10 @@ export class DemoAgentClient implements Pick<
   | 'customServices'
   | 'deezerSearch'
   | 'toolDashboard'
+  | 'serviceConnections'
+  | 'regenerateServiceApiKey'
+  | 'updateServiceConnection'
+  | 'autowireServiceConnections'
   | 'dispatchAction'
 > {
   private containerState: ContainerInfo[] = [
@@ -572,6 +577,69 @@ export class DemoAgentClient implements Pick<
         { key: 'EnableMetrics', label: 'Enable Metrics', type: 'boolean', value: true },
       ],
     };
+  }
+
+  async serviceConnections(serviceId: string): Promise<ServiceConnectionsResponse> {
+    return {
+      service_id: serviceId,
+      api_key: 'demo-api-key-7b726f4708d34971',
+      api_key_source: `/host_server/configs/${serviceId}/config.xml`,
+      can_regenerate: true,
+      connections: [
+        {
+          conn_id: `${serviceId}:radarr:0`,
+          target_id: 'radarr',
+          name: 'Radarr',
+          kind: 'Media Server',
+          host: 'radarr',
+          port: 7878,
+          use_ssl: false,
+          url: 'http://radarr:7878',
+          api_key: 'demo-radarr-key',
+          recommended_url: 'http://radarr:7878',
+          uses_lan_ip: false,
+          ok: true,
+          status_code: 200,
+          detail: 'Connected (HTTP 200)',
+        },
+      ],
+      available_targets: [
+        {
+          id: 'radarr',
+          name: 'Radarr',
+          installed: true,
+          running: true,
+          host: 'radarr',
+          port: 7878,
+          internal_url: 'http://radarr:7878',
+          has_api_key: true,
+          connected: true,
+        },
+        {
+          id: 'sonarr',
+          name: 'Sonarr',
+          installed: true,
+          running: true,
+          host: 'sonarr',
+          port: 8989,
+          internal_url: 'http://sonarr:8989',
+          has_api_key: true,
+          connected: false,
+        },
+      ],
+    };
+  }
+
+  async regenerateServiceApiKey(serviceId: string) {
+    return { ok: true, api_key: 'demo-regenerated-key', message: `Regenerated demo API key for ${serviceId}.` };
+  }
+
+  async updateServiceConnection(_serviceId: string, payload: { conn_id: string; host: string; port: number }) {
+    return { ok: true, message: `Updated ${payload.conn_id} to ${payload.host}:${payload.port} (Demo).` };
+  }
+
+  async autowireServiceConnections(_serviceId: string, targetIds: string[]) {
+    return { ok: true, message: `Auto-wired ${targetIds.join(', ')} (Demo).` };
   }
 
   async dispatchAction(

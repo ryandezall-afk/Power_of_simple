@@ -364,6 +364,45 @@ export interface HostProcessRow {
   memory_percent: number;
 }
 
+export interface ServiceConnectionItem {
+  conn_id: string;
+  target_id: string;
+  name: string;
+  kind: string;
+  host: string;
+  port: number;
+  use_ssl: boolean;
+  url: string;
+  secondary_url?: string;
+  api_key: string;
+  recommended_url: string;
+  uses_lan_ip: boolean;
+  ok: boolean;
+  status_code: number | null;
+  detail: string;
+}
+
+export interface ServiceTargetOption {
+  id: string;
+  name: string;
+  installed: boolean;
+  running: boolean;
+  host: string;
+  port: number;
+  internal_url: string;
+  has_api_key: boolean;
+  connected: boolean;
+}
+
+export interface ServiceConnectionsResponse {
+  service_id: string;
+  api_key: string | null;
+  api_key_source: string | null;
+  can_regenerate: boolean;
+  connections: ServiceConnectionItem[];
+  available_targets: ServiceTargetOption[];
+}
+
 export interface MetricsBreakdownResponse {
   window: MetricsWindow;
   sample_count: number;

@@ -1,9 +1,17 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Box,
+  Check,
+  CheckCircle2,
+  Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   HardDrive,
   KeyRound,
+  Link2,
+  Pencil,
   Play,
   RefreshCw,
   RotateCw,
@@ -18,7 +26,14 @@ import {
   Zap,
 } from 'lucide-react';
 import type { AgentClient } from '../lib/api';
-import type { ActionResult, ContainerInfo, CustomService, ToolDashboardData } from '../types';
+import type {
+  ActionResult,
+  ContainerInfo,
+  CustomService,
+  ServiceConnectionItem,
+  ServiceConnectionsResponse,
+  ToolDashboardData,
+} from '../types';
 import { AppIcon } from './AppIcon';
 import { BackButton } from './BackButton';
 
@@ -33,7 +48,7 @@ interface ToolDashboardViewProps {
   onActionResult: (res: ActionResult) => void;
 }
 
-type DetailTab = 'api' | 'resources' | 'env' | 'logs';
+type DetailTab = 'api' | 'connections' | 'resources' | 'env' | 'logs';
 
 export function ToolDashboardView({
   client,
@@ -63,6 +78,18 @@ export function ToolDashboardView({
   const [logs, setLogs] = useState('');
   const [logsTail, setLogsTail] = useState(200);
   const [logsLoading, setLogsLoading] = useState(false);
+
+  // Connections & API Key state
+  const [connData, setConnData] = useState<ServiceConnectionsResponse | null>(null);
+  const [connLoading, setConnLoading] = useState(false);
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [copiedKey, setCopiedKey] = useState(false);
+  const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
+  const [editingConn, setEditingConn] = useState<ServiceConnectionItem | null>(null);
+  const [editHost, setEditHost] = useState('');
+  const [editPort, setEditPort] = useState('');
+  const [editSsl, setEditSsl] = useState(false);
+  const [editConnKey, setEditConnKey] = useState('');
 
   useEffect(() => {
     setCpuLimitInput(container?.cpu_limit ? String(container.cpu_limit) : '');
@@ -96,6 +123,21 @@ export function ToolDashboardView({
     }
   };
 
+  const loadConnections = async () => {
+    setConnLoading(true);
+    try {
+      const res = await client.serviceConnections(service.id);
+      setConnData(res);
+      setSelectedTargets(
+        res.available_targets.filter((t) => t.connected || t.installed).map((t) => t.id)
+      );
+    } catch {
+      setConnData(null);
+    } finally {
+      setConnLoading(false);
+    }
+  };
+
   useEffect(() => {
     loadApiDashboard();
   }, [client, service.id, service.api_key]);
@@ -103,6 +145,9 @@ export function ToolDashboardView({
   useEffect(() => {
     if (tab === 'logs' && container) {
       loadLogs(logsTail);
+    }
+    if (tab === 'connections') {
+      loadConnections();
     }
   }, [tab, container?.id, logsTail]);
 
@@ -202,98 +247,107 @@ export function ToolDashboardView({
 
   return (
     <div className="space-y-5">
-      {/* Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 flex-1 items-center gap-3">
-          <BackButton onClick={onBack} title="Back to Apps & Containers" />
-          <div className="glass-panel flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
-            <AppIcon name={service.id || service.name} size="lg" isContainer={Boolean(container)} />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="truncate text-lg font-bold tracking-tight text-ng-primary">{service.name}</h2>
-              {container && (
-                <>
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                      running
-                        ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-                        : 'border-ng-subtle glass-well text-ng-muted'
-                    }`}
-                  >
-                    <span className={`h-1.5 w-1.5 rounded-full ${running ? 'bg-emerald-400 shadow-[0_0_6px_#10B981]' : 'bg-slate-400'}`} />
-                    {container.state}
-                    {container.uptime ? ` · ${container.uptime}` : ''}
+      {/* Organized 2-Row Container Header */}
+      <div className="glass-panel rounded-2xl p-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <BackButton onClick={onBack} title="Back to Apps & Containers" />
+            <div className="glass-well flex h-11 w-11 shrink-0 items-center justify-center rounded-xl">
+              <AppIcon name={service.id || service.name} size="lg" isContainer={Boolean(container)} />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="truncate text-lg font-bold tracking-tight text-ng-primary">{service.name}</h2>
+                {data && (
+                  <span className="rounded-md bg-[#8B5CF6]/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-[#8B5CF6] dark:text-violet-300">
+                    {data.adapter}
                   </span>
-                  {container.vpn_routed ? (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/12 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
-                      <ShieldCheck className="h-3 w-3" /> ProtonVPN
-                    </span>
-                  ) : (
-                    <span className="glass-well rounded-full px-2.5 py-0.5 text-[11px] font-medium text-ng-muted">
-                      LAN Direct
-                    </span>
-                  )}
-                </>
-              )}
-              {data && (
-                <span className="rounded-md bg-[#8B5CF6]/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-[#8B5CF6] dark:text-violet-300">
-                  {data.adapter}
+                )}
+              </div>
+              <p className="truncate font-mono text-[11px] text-ng-muted">
+                {container?.image || service.description || service.url}
+              </p>
+            </div>
+          </div>
+
+          {container && (
+            <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                  running
+                    ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                    : 'border-ng-subtle glass-well text-ng-muted'
+                }`}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${running ? 'bg-emerald-400 shadow-[0_0_6px_#10B981]' : 'bg-slate-400'}`} />
+                {container.state}
+                {container.uptime ? ` · ${container.uptime}` : ''}
+              </span>
+              {container.vpn_routed ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
+                  <ShieldCheck className="h-3 w-3" /> ProtonVPN
+                </span>
+              ) : (
+                <span className="glass-well rounded-full px-2.5 py-1 text-[11px] font-medium text-ng-muted">
+                  LAN Direct
                 </span>
               )}
             </div>
-            <p className="truncate text-xs text-ng-secondary">
-              {container?.image || service.description || service.url}
-            </p>
-          </div>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {container && (
-            !running ? (
-              <button
-                disabled={busyAction !== null}
-                onClick={() => handleContainerAction('start')}
-                className="btn-neon-emerald inline-flex items-center gap-1 rounded-xl px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
-              >
-                <Play className="h-3.5 w-3.5" /> Start
-              </button>
-            ) : (
-              <>
+        {/* Action Bar Row */}
+        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-ng-subtle pt-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {container && (
+              !running ? (
                 <button
                   disabled={busyAction !== null}
-                  onClick={() => handleContainerAction('restart')}
-                  className="btn-glass inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50"
+                  onClick={() => handleContainerAction('start')}
+                  className="btn-neon-emerald inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
                 >
-                  <RotateCw className="h-3.5 w-3.5" /> Restart
+                  <Play className="h-3.5 w-3.5" /> Start
                 </button>
-                <button
-                  disabled={busyAction !== null}
-                  onClick={() => handleContainerAction('stop')}
-                  className="inline-flex items-center gap-1 rounded-xl border border-[#FF2A85]/35 bg-[#FF2A85]/12 px-3 py-2 text-xs font-semibold text-[#FF2A85] transition hover:bg-[#FF2A85]/20 disabled:opacity-50"
-                >
-                  <Square className="h-3.5 w-3.5" /> Stop
-                </button>
-              </>
-            )
-          )}
-          <button
-            onClick={onEdit}
-            className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold"
-          >
-            <KeyRound className="h-3.5 w-3.5 text-[#8B5CF6] dark:text-[#00F0FF]" />
-            API Key & URL
-          </button>
-          {(externalUrl || service.url) && (
-            <a
-              href={externalUrl || service.url}
-              target="_blank"
-              rel="noreferrer"
-              className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+              ) : (
+                <>
+                  <button
+                    disabled={busyAction !== null}
+                    onClick={() => handleContainerAction('restart')}
+                    className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                  >
+                    <RotateCw className="h-3.5 w-3.5" /> Restart
+                  </button>
+                  <button
+                    disabled={busyAction !== null}
+                    onClick={() => handleContainerAction('stop')}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#FF2A85]/35 bg-[#FF2A85]/12 px-3 py-1.5 text-xs font-semibold text-[#FF2A85] transition hover:bg-[#FF2A85]/20 disabled:opacity-50"
+                  >
+                    <Square className="h-3.5 w-3.5" /> Stop
+                  </button>
+                </>
+              )
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={onEdit}
+              className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
             >
-              Open External <ExternalLink className="h-3.5 w-3.5" />
-            </a>
-          )}
+              <KeyRound className="h-3.5 w-3.5 text-[#8B5CF6] dark:text-[#00F0FF]" />
+              Service Config
+            </button>
+            {(externalUrl || service.url) && (
+              <a
+                href={externalUrl || service.url}
+                target="_blank"
+                rel="noreferrer"
+                className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold"
+              >
+                Open Web UI <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            )}
+          </div>
         </div>
       </div>
 
@@ -301,6 +355,7 @@ export function ToolDashboardView({
       <div className="glass-panel flex gap-1.5 overflow-x-auto rounded-2xl p-1.5">
         {[
           { id: 'api' as DetailTab, label: 'API & Controls', icon: Sparkles, show: true },
+          { id: 'connections' as DetailTab, label: 'Connections & API', icon: Link2, show: true },
           { id: 'resources' as DetailTab, label: 'Resources & Limits', icon: SlidersHorizontal, show: Boolean(container) },
           { id: 'env' as DetailTab, label: `Env & Volumes (${container?.mounts.length ?? 0})`, icon: HardDrive, show: Boolean(container) },
           { id: 'logs' as DetailTab, label: 'Live Logs', icon: Terminal, show: Boolean(container) },
@@ -323,6 +378,360 @@ export function ToolDashboardView({
             );
           })}
       </div>
+
+      {/* TAB 1B: Connections & API Key */}
+      {tab === 'connections' && (
+        connLoading && !connData ? (
+          <div className="glass-panel rounded-2xl p-8 text-center text-sm text-ng-secondary">
+            Inspecting API key and container connections...
+          </div>
+        ) : connData ? (
+          <div className="space-y-5">
+            {/* Container API Key Card */}
+            <div className="glass-panel rounded-2xl p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#8B5CF6]/15 text-[#8B5CF6] dark:text-[#00F0FF]">
+                    <KeyRound className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-ng-primary">{service.name} API Key</h3>
+                    <p className="font-mono text-[11px] text-ng-muted">
+                      {connData.api_key_source || 'Auto-discovered from container config'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={loadConnections}
+                    disabled={connLoading}
+                    className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${connLoading ? 'animate-spin' : ''}`} />
+                    Refresh
+                  </button>
+                  {connData.can_regenerate && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={async () => {
+                        setBusyAction('regen-key');
+                        try {
+                          const res = await client.regenerateServiceApiKey(service.id);
+                          onActionResult({
+                            ok: res.ok,
+                            module: 'connections',
+                            action: 'regenerate_api_key',
+                            message: res.message,
+                            data: {},
+                          });
+                          await loadConnections();
+                        } finally {
+                          setBusyAction(null);
+                        }
+                      }}
+                      className="btn-neon-magenta inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                    >
+                      <RotateCw className="h-3.5 w-3.5" />
+                      Regenerate Key
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="glass-well mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5">
+                <span className="min-w-0 flex-1 truncate font-mono text-xs text-ng-primary">
+                  {connData.api_key
+                    ? showApiKey
+                      ? connData.api_key
+                      : '•'.repeat(Math.min(28, connData.api_key.length))
+                    : 'No API key found for this container'}
+                </span>
+                {connData.api_key && (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowApiKey((v) => !v)}
+                      className="btn-glass rounded-lg p-1.5 text-ng-secondary hover:text-ng-primary"
+                      title={showApiKey ? 'Hide API key' : 'Show API key'}
+                    >
+                      {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(connData.api_key || '');
+                        setCopiedKey(true);
+                        setTimeout(() => setCopiedKey(false), 2000);
+                      }}
+                      className="btn-glass inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                    >
+                      {copiedKey ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                      {copiedKey ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Active Connections + Live Health Check */}
+            <div className="glass-panel rounded-2xl p-5">
+              <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-ng-primary">
+                    Connected Services ({connData.connections.length})
+                  </h3>
+                  <p className="text-xs text-ng-secondary">
+                    Live reachability tested from inside your Docker network
+                  </p>
+                </div>
+              </div>
+
+              {connData.connections.length === 0 ? (
+                <div className="glass-well rounded-xl p-6 text-center text-xs text-ng-muted">
+                  No outgoing container connections detected for {service.name}. Use the checklist below to auto-wire compatible containers.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {connData.connections.map((conn) => (
+                    <div
+                      key={conn.conn_id}
+                      className={`glass-well rounded-xl p-3.5 text-xs ${
+                        conn.ok
+                          ? 'border-emerald-500/30'
+                          : 'border-[#FF2A85]/40'
+                      }`}
+                    >
+                      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {conn.ok ? (
+                              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500 dark:text-emerald-400" />
+                            ) : (
+                              <AlertTriangle className="h-4 w-4 shrink-0 text-[#FF2A85]" />
+                            )}
+                            <span className="font-bold text-ng-primary">{conn.name}</span>
+                            <span className="rounded-md bg-[#8B5CF6]/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-[#8B5CF6] dark:text-violet-300">
+                              {conn.kind}
+                            </span>
+                            {conn.uses_lan_ip && (
+                              <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300">
+                                Uses LAN IP (Switch to Docker hostname)
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 truncate font-mono text-[11px] text-ng-secondary">
+                            {conn.url}
+                          </p>
+                          <p
+                            className={`mt-0.5 text-[11px] ${
+                              conn.ok
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-[#FF2A85]'
+                            }`}
+                          >
+                            {conn.detail}
+                          </p>
+                        </div>
+
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingConn(conn);
+                              setEditHost(conn.host);
+                              setEditPort(String(conn.port));
+                              setEditSsl(conn.use_ssl);
+                              setEditConnKey(conn.api_key || '');
+                            }}
+                            className="btn-glass inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold"
+                          >
+                            <Pencil className="h-3 w-3" /> Edit Address
+                          </button>
+                        </div>
+                      </div>
+
+                      {editingConn?.conn_id === conn.conn_id && (
+                        <form
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            setBusyAction(`edit:${conn.conn_id}`);
+                            try {
+                              const res = await client.updateServiceConnection(service.id, {
+                                conn_id: conn.conn_id,
+                                host: editHost,
+                                port: Number(editPort) || conn.port,
+                                use_ssl: editSsl,
+                                api_key: editConnKey,
+                              });
+                              onActionResult({
+                                ok: res.ok,
+                                module: 'connections',
+                                action: 'update_connection',
+                                message: res.message,
+                                data: {},
+                              });
+                              if (res.ok) {
+                                setEditingConn(null);
+                                await loadConnections();
+                              }
+                            } finally {
+                              setBusyAction(null);
+                            }
+                          }}
+                          className="mt-3 space-y-2.5 border-t border-ng-subtle pt-3"
+                        >
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                            <input
+                              required
+                              value={editHost}
+                              onChange={(e) => setEditHost(e.target.value)}
+                              placeholder="Hostname (e.g. radarr)"
+                              className="glass-input rounded-lg px-2.5 py-1.5 font-mono text-xs sm:col-span-2"
+                            />
+                            <input
+                              required
+                              type="number"
+                              value={editPort}
+                              onChange={(e) => setEditPort(e.target.value)}
+                              placeholder="Port"
+                              className="glass-input rounded-lg px-2.5 py-1.5 font-mono text-xs"
+                            />
+                          </div>
+                          <input
+                            value={editConnKey}
+                            onChange={(e) => setEditConnKey(e.target.value)}
+                            placeholder="API Key (optional)"
+                            className="glass-input w-full rounded-lg px-2.5 py-1.5 font-mono text-xs"
+                          />
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                try {
+                                  const u = new URL(conn.recommended_url);
+                                  setEditHost(u.hostname);
+                                  setEditPort(u.port || String(conn.port));
+                                  setEditSsl(u.protocol === 'https:');
+                                } catch {
+                                  // ignore
+                                }
+                              }}
+                              className="text-[11px] font-semibold text-[#8B5CF6] hover:underline dark:text-[#00F0FF]"
+                            >
+                              Fill Docker URL ({conn.recommended_url})
+                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setEditingConn(null)}
+                                className="btn-glass rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="submit"
+                                disabled={busyAction !== null}
+                                className="btn-neon rounded-lg px-3 py-1 text-[11px] font-semibold disabled:opacity-50"
+                              >
+                                Save
+                              </button>
+                            </div>
+                          </div>
+                        </form>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Auto-Wire Container Checklist */}
+            {connData.available_targets.length > 0 && (
+              <div className="glass-panel rounded-2xl p-5">
+                <div className="mb-3.5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <h3 className="text-sm font-bold text-ng-primary">
+                      Auto-Wire Containers (Checklist)
+                    </h3>
+                    <p className="text-xs text-ng-secondary">
+                      Check the containers you want {service.name} connected to — automatically fills in Docker addresses &amp; API keys
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null || selectedTargets.length === 0}
+                    onClick={async () => {
+                      setBusyAction('autowire');
+                      try {
+                        const res = await client.autowireServiceConnections(
+                          service.id,
+                          selectedTargets
+                        );
+                        onActionResult({
+                          ok: res.ok,
+                          module: 'connections',
+                          action: 'autowire',
+                          message: res.message,
+                          data: {},
+                        });
+                        await loadConnections();
+                      } finally {
+                        setBusyAction(null);
+                      }
+                    }}
+                    className="btn-neon inline-flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50"
+                  >
+                    <Zap className="h-3.5 w-3.5" />
+                    {busyAction === 'autowire' ? 'Wiring...' : 'Auto-Wire Selected'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {connData.available_targets.map((t) => {
+                    const checked = selectedTargets.includes(t.id);
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() =>
+                          setSelectedTargets((prev) =>
+                            checked ? prev.filter((x) => x !== t.id) : [...prev, t.id]
+                          )
+                        }
+                        className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-left transition ${
+                          checked
+                            ? 'border-[#8B5CF6]/55 bg-[#8B5CF6]/12'
+                            : 'glass-well'
+                        }`}
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                          <AppIcon name={t.id} size="sm" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-xs font-bold text-ng-primary">{t.name}</span>
+                              {t.running && (
+                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+                              )}
+                            </div>
+                            <p className="truncate font-mono text-[10px] text-ng-muted">
+                              {t.internal_url} {t.has_api_key ? '· Key Ready' : ''}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="neon-switch" data-checked={checked}>
+                          <span className="neon-switch-thumb" />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : null
+      )}
 
       {/* TAB 1: API & Controls */}
       {tab === 'api' && (

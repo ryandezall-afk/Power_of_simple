@@ -37,6 +37,10 @@ export function saveActiveServerId(id: string | null): void {
   }
 }
 
+export interface ParsedPairingPayload extends Pick<ServerProfile, 'name' | 'url' | 'apiKey'> {
+  qrToken?: string;
+}
+
 export function encodePairingPayload(server: Pick<ServerProfile, 'name' | 'url' | 'apiKey'>): string {
   return JSON.stringify({
     name: server.name,
@@ -45,7 +49,20 @@ export function encodePairingPayload(server: Pick<ServerProfile, 'name' | 'url' 
   });
 }
 
-export function parsePairingPayload(input: string): Pick<ServerProfile, 'name' | 'url' | 'apiKey'> | null {
+export function encodeSignInQrPayload(
+  server: Pick<ServerProfile, 'name' | 'url' | 'apiKey'>,
+  qrToken: string
+): string {
+  const params = new URLSearchParams({
+    name: server.name,
+    url: server.url,
+    apiKey: server.apiKey,
+    qrToken,
+  });
+  return `pos://signin?${params.toString()}`;
+}
+
+export function parsePairingPayload(input: string): ParsedPairingPayload | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
 
@@ -55,8 +72,9 @@ export function parsePairingPayload(input: string): Pick<ServerProfile, 'name' |
       const url = parsed.searchParams.get('url');
       const apiKey = parsed.searchParams.get('key') || parsed.searchParams.get('apiKey');
       const name = parsed.searchParams.get('name') || 'My Server';
+      const qrToken = parsed.searchParams.get('qrToken') || undefined;
       if (url && apiKey) {
-        return { name, url, apiKey };
+        return { name, url, apiKey, ...(qrToken ? { qrToken } : {}) };
       }
     } catch {
       return null;

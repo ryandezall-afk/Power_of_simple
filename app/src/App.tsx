@@ -10,6 +10,7 @@ import {
   LogOut,
   Pencil,
   Plus,
+  QrCode,
   Server,
   Shield,
   Sparkles,
@@ -19,12 +20,13 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { AgentClient } from './lib/api';
+import { AgentClient, normalizeAgentUrl } from './lib/api';
 import { DemoAgentClient } from './lib/demoClient';
 import {
   generateId,
   loadActiveServerId,
   loadServers,
+  parsePairingPayload,
   saveActiveServerId,
   saveServers,
 } from './lib/storage';
@@ -44,6 +46,7 @@ import type {
   ServerProfile,
 } from './types';
 import { PairingModal } from './components/PairingModal';
+import { QrScannerModal } from './components/QrScannerModal';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { LoginView } from './components/LoginView';
 import { DashboardView } from './components/DashboardView';
@@ -78,6 +81,7 @@ export function App() {
   });
 
   const [pairingOpen, setPairingOpen] = useState(false);
+  const [welcomeScannerOpen, setWelcomeScannerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('general');
   const [editingServer, setEditingServer] = useState<ServerProfile | null>(null);
@@ -286,6 +290,44 @@ export function App() {
         : [...cleaned, profile];
     });
     setActiveId(profile.id);
+  };
+
+  const handleQrScanSignIn = async (rawPayload: string) => {
+    const parsed = parsePairingPayload(rawPayload);
+    if (!parsed) {
+      throw new Error('Unrecognized QR sign-in code.');
+    }
+    const cleanUrl = normalizeAgentUrl(parsed.url);
+    const existing = servers.find((s) => normalizeAgentUrl(s.url) === cleanUrl);
+    const profile: ServerProfile = {
+      id: existing?.id ?? generateId(),
+      name: parsed.name || existing?.name || 'Home Server',
+      url: cleanUrl,
+      apiKey: parsed.apiKey,
+      createdAt: existing?.createdAt ?? Date.now(),
+    };
+    const nextClient = new AgentClient({ url: profile.url, apiKey: profile.apiKey });
+    if (parsed.qrToken) {
+      const loginRes = await nextClient.authQrLogin(parsed.qrToken);
+      handleSaveServer(profile);
+      setAuthState({ initialized: true, authenticated: true, user: loginRes.user });
+      showToast({
+        ok: true,
+        module: 'auth',
+        action: 'qr_login',
+        message: `Signed in as ${loginRes.user.username} via QR code`,
+        data: {},
+      });
+    } else {
+      handleSaveServer(profile);
+      showToast({
+        ok: true,
+        module: 'servers',
+        action: 'pair',
+        message: `Paired server '${profile.name}'.`,
+        data: {},
+      });
+    }
   };
 
   const handleExitDemo = () => {
@@ -750,6 +792,12 @@ export function App() {
                   <Plus className="h-4 w-4" /> Pair Server
                 </button>
                 <button
+                  onClick={() => setWelcomeScannerOpen(true)}
+                  className="btn-glass inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold"
+                >
+                  <QrCode className="h-4 w-4 text-[#8B5CF6] dark:text-[#00F0FF]" /> Scan Sign-In QR
+                </button>
+                <button
                   onClick={handleActivateDemo}
                   className="btn-glass inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold"
                 >
@@ -771,6 +819,7 @@ export function App() {
                 setServers((prev) => prev.filter((s) => s.url !== 'demo://local'));
                 setAuthState({ initialized: true, authenticated: true, user });
               }}
+              onQrSignIn={handleQrScanSignIn}
             />
           ) : client && caps ? (
             <>
@@ -863,6 +912,28 @@ export function App() {
         onClose={() => setPairingOpen(false)}
         onSave={handleSaveServer}
         initialServer={editingServer}
+        onQrSignIn={handleQrScanSignIn}
+      />
+
+      <QrScannerModal
+        open={welcomeScannerOpen}
+        title="Scan Sign-In QR Code"
+        subtitle="Pair your server and sign in automatically from an already signed-in device."
+        onClose={() => setWelcomeScannerOpen(false)}
+        onScan={async (payload) => {
+          setWelcomeScannerOpen(false);
+          try {
+            await handleQrScanSignIn(payload);
+          } catch (err) {
+            showToast({
+              ok: false,
+              module: 'auth',
+              action: 'qr_login',
+              message: err instanceof Error ? err.message : 'QR sign-in failed',
+              data: {},
+            });
+          }
+        }}
       />
 
       <SettingsModal
@@ -886,6 +957,7 @@ export function App() {
         }}
         onDeleteServer={handleDeleteServer}
         authUser={authState?.authenticated ? authState.user : null}
+        client={isDemo ? null : (client as AgentClient | null)}
         onSignOut={async () => {
           if (client) await client.authLogout().catch(() => {});
           setAuthState((prev) => (prev ? { ...prev, authenticated: false, user: null } : null));

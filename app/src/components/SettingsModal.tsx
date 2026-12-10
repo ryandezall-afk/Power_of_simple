@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   Info,
   LogOut,
@@ -8,6 +11,7 @@ import {
   Moon,
   Pencil,
   Plus,
+  QrCode,
   RefreshCw,
   Server,
   Sparkles,
@@ -18,6 +22,8 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import type { AgentClient } from '../lib/api';
+import { encodeSignInQrPayload } from '../lib/storage';
 import type { ResolvedTheme, ThemePreference } from '../lib/theme';
 import {
   CURRENT_APP_VERSION,
@@ -43,6 +49,7 @@ interface SettingsModalProps {
   onEditServer: (server: ServerProfile) => void;
   onDeleteServer: (id: string) => void;
   authUser: AuthUser | null;
+  client?: AgentClient | null;
   onSignOut?: () => void;
   updateInfo: AppUpdateInfo | null;
   updateError: string | null;
@@ -68,6 +75,7 @@ export function SettingsModal({
   onEditServer,
   onDeleteServer,
   authUser,
+  client,
   onSignOut,
   updateInfo,
   updateError,
@@ -77,6 +85,30 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [installing, setInstalling] = useState(false);
+  const [qrPayload, setQrPayload] = useState<string | null>(null);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrCopied, setQrCopied] = useState(false);
+
+  const activeServer = servers.find((s) => s.id === activeServerId) ?? null;
+
+  const generateQuickSignInQr = async () => {
+    if (!client || !activeServer) return;
+    setQrLoading(true);
+    try {
+      const res = await client.createQrToken();
+      setQrPayload(encodeSignInQrPayload(activeServer, res.token));
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'auth',
+        action: 'qr_token',
+        message: err instanceof Error ? err.message : 'Failed to generate QR sign-in token.',
+        data: {},
+      });
+    } finally {
+      setQrLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (open) {
@@ -269,6 +301,64 @@ export function SettingsModal({
                       >
                         <LogOut className="h-3.5 w-3.5" /> Sign Out
                       </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {authUser && client && activeServer && (
+                <div>
+                  <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-ng-muted">
+                    Quick Phone Sign-In (QR Code)
+                  </h3>
+                  <div className="glass-well rounded-xl p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-semibold text-ng-primary">
+                          Sign in on your phone without typing
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-ng-muted">
+                          Single-use, expires in 5 minutes. Pairs & signs in as {authUser.username}.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={qrLoading}
+                        onClick={generateQuickSignInQr}
+                        className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                      >
+                        <QrCode className="h-3.5 w-3.5" />
+                        {qrLoading ? 'Generating...' : qrPayload ? 'Regenerate QR' : 'Show Sign-In QR'}
+                      </button>
+                    </div>
+
+                    {qrPayload && (
+                      <div className="mt-4 flex flex-col items-center gap-3 border-t border-ng-subtle pt-4">
+                        <div className="rounded-2xl bg-white p-3 shadow-md">
+                          <QRCodeSVG value={qrPayload} size={184} />
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await navigator.clipboard.writeText(qrPayload);
+                              setQrCopied(true);
+                              setTimeout(() => setQrCopied(false), 1800);
+                            }}
+                            className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
+                          >
+                            {qrCopied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                            {qrCopied ? 'Copied Link' : 'Copy Sign-In Link'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setQrPayload(null)}
+                            className="btn-glass rounded-xl px-3 py-1.5 text-xs font-semibold text-ng-muted"
+                          >
+                            Hide
+                          </button>
+                        </div>
+                      </div>
                     )}
                   </div>
                 </div>

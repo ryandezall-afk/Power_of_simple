@@ -107,6 +107,17 @@ export class AgentClient {
     return this.request('/api/auth/logout', { method: 'POST' });
   }
 
+  createQrToken(): Promise<{ token: string; expires_in: number }> {
+    return this.request('/api/auth/qr-token', { method: 'POST', body: JSON.stringify({}) });
+  }
+
+  authQrLogin(token: string): Promise<{ ok: boolean; user: AuthUser; token: string }> {
+    return this.request('/api/auth/qr-login', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    });
+  }
+
   async listUsers(): Promise<AuthUser[]> {
     const res = await this.request<{ users: AuthUser[] }>('/api/auth/users');
     return res.users;

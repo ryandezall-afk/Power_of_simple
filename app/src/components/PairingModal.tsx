@@ -1,18 +1,20 @@
 import { useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { AlertCircle, CheckCircle2, KeyRound, QrCode, Server, X } from 'lucide-react';
+import { AlertCircle, Camera, CheckCircle2, KeyRound, QrCode, Server, X } from 'lucide-react';
 import { AgentClient, normalizeAgentUrl } from '../lib/api';
 import { encodePairingPayload, generateId, parsePairingPayload } from '../lib/storage';
 import type { ServerProfile } from '../types';
+import { QrScannerModal } from './QrScannerModal';
 
 interface PairingModalProps {
   open: boolean;
   onClose: () => void;
   onSave: (profile: ServerProfile) => void;
   initialServer?: ServerProfile | null;
+  onQrSignIn?: (payload: string) => Promise<void>;
 }
 
-export function PairingModal({ open, onClose, onSave, initialServer }: PairingModalProps) {
+export function PairingModal({ open, onClose, onSave, initialServer, onQrSignIn }: PairingModalProps) {
   const [name, setName] = useState(initialServer?.name ?? '');
   const [url, setUrl] = useState(initialServer?.url ?? '');
   const [apiKey, setApiKey] = useState(initialServer?.apiKey ?? '');
@@ -20,6 +22,7 @@ export function PairingModal({ open, onClose, onSave, initialServer }: PairingMo
   const [testing, setTesting] = useState(false);
   const [testStatus, setTestStatus] = useState<{ ok: boolean; msg: string } | null>(null);
   const [showQrShare, setShowQrShare] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   if (!open) return null;
 
@@ -125,6 +128,14 @@ export function PairingModal({ open, onClose, onSave, initialServer }: PairingMo
               >
                 Import
               </button>
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                className="btn-neon inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                Scan
+              </button>
             </div>
           </div>
 
@@ -224,6 +235,36 @@ export function PairingModal({ open, onClose, onSave, initialServer }: PairingMo
           </button>
         </div>
       </div>
+
+      <QrScannerModal
+        open={scannerOpen}
+        title="Scan Server or Sign-In QR"
+        onClose={() => setScannerOpen(false)}
+        onScan={async (payload) => {
+          setScannerOpen(false);
+          const parsed = parsePairingPayload(payload);
+          if (!parsed) {
+            setTestStatus({ ok: false, msg: 'Unrecognized QR code format.' });
+            return;
+          }
+          if (parsed.qrToken && onQrSignIn) {
+            setTesting(true);
+            try {
+              await onQrSignIn(payload);
+              onClose();
+            } catch (err) {
+              setTestStatus({ ok: false, msg: err instanceof Error ? err.message : 'QR sign-in failed' });
+            } finally {
+              setTesting(false);
+            }
+            return;
+          }
+          setName(parsed.name);
+          setUrl(parsed.url);
+          setApiKey(parsed.apiKey);
+          setTestStatus({ ok: true, msg: 'QR imported! Click Test & Save to connect.' });
+        }}
+      />
     </div>
   );
 }

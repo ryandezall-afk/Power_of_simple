@@ -294,6 +294,32 @@ async def auth_logout(request: Request, response: Response) -> dict[str, Any]:
     return {"ok": True}
 
 
+@app.post("/api/auth/qr-token")
+async def auth_qr_token(user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
+    return auth_manager.create_qr_login_token(str(user["id"]))
+
+
+@app.post("/api/auth/qr-login")
+async def auth_qr_login(body: dict[str, Any], request: Request, response: Response) -> dict[str, Any]:
+    client_ip = request.client.host if request.client else "unknown"
+    try:
+        res = auth_manager.consume_qr_login_token(str(body.get("token", "")), client_ip)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    response.set_cookie(
+        key="pos_session",
+        value=res["token"],
+        httponly=True,
+        samesite="lax",
+        max_age=7 * 86400,
+        path="/",
+    )
+    event_bus.record("auth.qr_login", {"message": f"User '{res['user']['username']}' signed in via QR", "ok": True})
+    return {"ok": True, "user": res["user"], "token": res["token"]}
+
+
 @app.get("/api/auth/users", dependencies=[Depends(require_admin)])
 async def auth_list_users() -> dict[str, Any]:
     return {"users": auth_manager.list_users()}

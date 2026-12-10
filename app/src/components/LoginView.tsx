@@ -1,21 +1,24 @@
 import { useState } from 'react';
-import { AlertCircle, KeyRound, Lock, ShieldCheck, User } from 'lucide-react';
+import { AlertCircle, KeyRound, Lock, QrCode, ShieldCheck, User } from 'lucide-react';
 import type { AgentClient } from '../lib/api';
 import type { AuthUser } from '../types';
+import { QrScannerModal } from './QrScannerModal';
 
 interface LoginViewProps {
   client: AgentClient;
   serverName: string;
   initialized: boolean;
   onAuthenticated: (user: AuthUser) => void;
+  onQrSignIn?: (payload: string) => Promise<void>;
 }
 
-export function LoginView({ client, serverName, initialized, onAuthenticated }: LoginViewProps) {
+export function LoginView({ client, serverName, initialized, onAuthenticated, onQrSignIn }: LoginViewProps) {
   const [username, setUsername] = useState(initialized ? '' : 'admin');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -159,8 +162,40 @@ export function LoginView({ client, serverName, initialized, onAuthenticated }: 
                 ? 'Sign In'
                 : 'Create Admin & Enter'}
           </button>
+
+          {initialized && onQrSignIn && (
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => setScannerOpen(true)}
+              className="btn-glass inline-flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold"
+            >
+              <QrCode className="h-4 w-4 text-[#8B5CF6] dark:text-[#00F0FF]" />
+              Scan Sign-In QR Code
+            </button>
+          )}
         </form>
       </div>
+
+      <QrScannerModal
+        open={scannerOpen}
+        title="Scan Sign-In QR Code"
+        subtitle="Open Settings on an already signed-in device and show the Mobile Quick Sign-In QR."
+        onClose={() => setScannerOpen(false)}
+        onScan={async (payload) => {
+          setScannerOpen(false);
+          if (!onQrSignIn) return;
+          setError(null);
+          setSubmitting(true);
+          try {
+            await onQrSignIn(payload);
+          } catch (err) {
+            setError(err instanceof Error ? err.message : 'QR sign-in failed');
+          } finally {
+            setSubmitting(false);
+          }
+        }}
+      />
     </div>
   );
 }

@@ -76,6 +76,7 @@ class AuthManager:
     def __init__(self, db: AgentDB) -> None:
         self.db = db
         self.limiter = LoginRateLimiter(max_attempts=5, window_seconds=900)
+        self._qr_tokens: dict[str, tuple[str, float]] = {}
 
     def is_initialized(self) -> bool:
         return self.db.count_users() > 0
@@ -107,6 +108,38 @@ class AuthManager:
         if not user or not verify_password(password, user["password_hash"]):
             self.limiter.record_failure(key)
             raise ValueError("Invalid username or password.")
+
+        self.limiter.reset(key)
+        raw_token = secrets.token_urlsafe(32)
+        self.db.create_session(hash_session_token(raw_token), user["id"])
+        return {
+            "token": raw_token,
+            "user": {"id": user["id"], "username": user["username"], "role": user["role"]},
+        }
+
+    def create_qr_login_token(self, user_id: str, ttl_seconds: int = 300) -> dict[str, Any]:
+        now = time.time()
+        self._qr_tokens = {k: v for k, v in self._qr_tokens.items() if v[1] > now}
+        raw_qr = secrets.token_urlsafe(32)
+        self._qr_tokens[hash_session_token(raw_qr)] = (user_id, now + ttl_seconds)
+        return {"token": raw_qr, "expires_in": ttl_seconds}
+
+    def consume_qr_login_token(self, raw_qr: str, client_ip: str) -> dict[str, Any]:
+        key = f"qr:{client_ip}"
+        wait_secs = self.limiter.check_locked(key)
+        if wait_secs > 0:
+            raise PermissionError(f"Too many failed attempts. Try again in {wait_secs}s.")
+
+        now = time.time()
+        entry = self._qr_tokens.pop(hash_session_token(raw_qr.strip()), None)
+        if not entry or entry[1] < now:
+            self.limiter.record_failure(key)
+            raise ValueError("QR sign-in code is invalid or expired. Generate a new one.")
+
+        user = next((u for u in self.db.list_users() if u["id"] == entry[0]), None)
+        if not user:
+            self.limiter.record_failure(key)
+            raise ValueError("User account no longer exists.")
 
         self.limiter.reset(key)
         raw_token = secrets.token_urlsafe(32)

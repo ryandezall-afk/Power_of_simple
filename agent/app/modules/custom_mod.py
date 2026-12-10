@@ -4,10 +4,11 @@ from typing import Any
 
 import httpx
 
-from app.config import load_custom_services, save_custom_services
-from app.models import ActionResult, CapabilityItem
+from app.core.config import load_custom_services, save_custom_services
+from app.core.models import ActionResult, CapabilityItem
 from app.modules.base import AgentModule
-from app.modules.tool_adapters import get_tool_dashboard, run_tool_adapter_action
+from app.modules.connections_mod import KNOWN_ENDPOINTS
+from app.modules.tool_adapters import _is_external_browser_url, get_tool_dashboard, run_tool_adapter_action
 from app.modules.tool_suite import (
     get_tool_settings,
     get_tool_system,
@@ -121,6 +122,15 @@ class CustomServicesModule(AgentModule):
                     action=action,
                     message="Service must include 'id' and 'name'.",
                 )
+            svc = dict(svc)
+            sid = str(svc["id"]).lower()
+            internal_url = str(svc.get("internal_url") or "").strip()
+            ep = KNOWN_ENDPOINTS.get(sid)
+            if _is_external_browser_url(internal_url):
+                internal_url = ""
+            if not internal_url and ep:
+                internal_url = f"{ep['scheme']}://{ep['host']}:{ep['port']}"
+            svc["internal_url"] = internal_url
             updated = [s for s in services if s.get("id") != svc["id"]]
             updated.append(svc)
             save_custom_services(updated)

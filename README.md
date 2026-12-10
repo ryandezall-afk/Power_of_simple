@@ -1,158 +1,239 @@
 # Power of Simple
 
-**Power of Simple** is a cross-platform native server management app for **Windows, macOS, Android, iOS/iPadOS, and the Web**, paired with a lightweight **Docker Server Agent** (`pos-agent`). Monitor live system telemetry, manage Docker containers, inspect storage, clean up downloads, and wire self-hosted media/utility apps together from a single Neon Glassmorphic interface.
+**Power of Simple** is a self-hosted homelab & media-stack management client for **Android, Linux, Windows, macOS, iOS/iPadOS, and the Web**, powered by a single lightweight Docker agent (`pos-agent`).
+
+Monitor live host telemetry, manage Docker containers, explore storage drives, clean up completed downloads, and wire self-hosted apps together—without exposing your Docker socket or individual service ports to the internet.
 
 ---
 
 ## Table of Contents
 
-1. [Features](#features)
-2. [How to Download & Install the App](#how-to-download--install-the-app)
-3. [Server Setup (What Must Run on Your Server)](#server-setup-what-must-run-on-your-server)
-4. [Pairing Your Device](#pairing-your-device)
-5. [Security Architecture & Best Practices](#security-architecture--best-practices)
-6. [Why a Lightweight Server Agent Is Required](#why-a-lightweight-server-agent-is-required)
-7. [Development](#development)
+- [Features](#features)
+- [Architecture](#architecture)
+- [Client Downloads & Platforms](#client-downloads--platforms)
+- [2-Minute Server Quick Start](#2-minute-server-quick-start)
+- [`pos-agent` Environment Variables & Volumes](#pos-agent-environment-variables--volumes)
+- [Remote Access & Platform Guides](#remote-access--platform-guides)
+- [Troubleshooting](#troubleshooting)
+- [Demo Mode, Privacy & Bug Reports](#demo-mode-privacy--bug-reports)
 
 ---
 
 ## Features
 
-- **Live Telemetry & Resource Breakdown:** Real-time CPU load, RAM usage, disk capacity, network throughput, system thermals, and per-container/process CPU & RAM attribution over WebSockets (`WS /api/events`).
-- **Docker Container Manager & Deploy Wizard:** Start, stop, restart, inspect logs, adjust CPU/RAM limits & restart policies, and deploy new containers from curated templates.
-- **Container Connections & API Key Manager:** View each container's auto-discovered API key, regenerate keys safely, test live container-to-container connectivity, fix LAN-IP mismatches to internal Docker hostnames, and auto-connect compatible services (e.g., Seerr ↔ Radarr/Sonarr/Jellyfin, Prowlarr ↔ Radarr/Sonarr/FlareSolverr).
-- **Service Dashboards & Controls:** Integrated API dashboards for **Sonarr, Radarr, Prowlarr, qBittorrent, Seerr, Jellyfin, Home Assistant**, and custom HTTP services.
-- **Storage Explorer & Downloads Cleanup:** Drive breakdown, interactive folder/file browser, and one-tap cleanup for completed or phantom downloads already in your library.
+- **Live System Telemetry:** Real-time CPU, RAM, disk, network throughput, thermals, and per-container resource attribution over WebSockets (`/api/events`).
+- **Docker Manager & Deploy Wizard:** Start, stop, restart, view logs, adjust CPU/RAM limits & restart policies, and deploy curated homelab containers.
+- **Container Connections & API Keys:** Auto-discovers container API keys, tests container-to-container reachability, fixes LAN-IP mismatches to Docker hostnames, and wires services together (e.g. Seerr ↔ Radarr/Sonarr/Jellyfin, Prowlarr ↔ Radarr/Sonarr/FlareSolverr).
+- **Integrated Service Dashboards:** Built-in controls for **Sonarr, Radarr, Prowlarr, qBittorrent, Seerr, Jellyfin, Home Assistant**, and custom YAML-defined HTTP services.
+- **Storage Explorer & Downloads Cleanup:** Drive capacity breakdown, interactive file browser, and one-tap cleanup for completed or phantom downloads already imported into your library.
 - **VPN & Network Diagnostics:** Health checks for Gluetun VPN exit IP, DNS/port reachability, and service endpoints.
-- **Multi-Server & Demo Mode:** Switch between multiple paired servers (LAN, Tailscale, or custom domain) or explore the UI immediately with built-in Demo Mode (automatically removed once you pair a real server).
-- **In-App Updates & Adaptive Theme:** Check for and install new GitHub releases directly from **Settings → App Updates**, with automatic System/Light/Dark Neon Glassmorphic theming and mobile safe-area support.
+- **Multi-Server & Adaptive UI:** Switch between multiple paired servers (LAN, Tailscale, or custom HTTPS domain) with System/Light/Dark Neon Glassmorphic theming.
 
 ---
 
-## How to Download & Install the App
+## Architecture
 
-Pre-built installers for every platform are published on the [**GitHub Releases**](https://github.com/ryandezall-afk/Power_of_simple/releases/latest) page:
+```text
+┌─────────────────────────┐        HTTPS / WSS         ┌──────────────────────────────┐
+│   Client App            │ ◄────────────────────────► │   pos-agent (Port 8420)      │
+│   Android / Linux /     │   Bearer Token + Session   │   FastAPI + WebSockets       │
+│   Windows / macOS / iOS │                            │   Embedded Web UI            │
+└─────────────────────────┘                            └──────────────┬───────────────┘
+                                                                      │ Local Unix Socket
+                                                                      │ & Mounted Volumes
+                                                                      ▼
+                                                       ┌──────────────────────────────┐
+                                                       │   Docker & Media Stack       │
+                                                       │   Containers, Host Metrics,  │
+                                                       │   /media, /downloads         │
+                                                       └──────────────────────────────┘
+```
 
-| Platform | File to Download | Installation Notes |
-| --- | --- | --- |
-| **Windows (64-bit)** | `Power of Simple_<version>_x64-setup.exe` (or `.msi`) | Run the installer. If Windows SmartScreen warns on an unsigned build, click **More info → Run anyway**. |
-| **macOS (Apple Silicon)** | `Power of Simple_<version>_aarch64.dmg` | Open the `.dmg` and drag **Power of Simple** to **Applications**. On first launch, right-click → **Open** if Gatekeeper prompts. |
-| **Android (Phone & Tablet)** | `PowerOfSimple-android-arm64.apk` | Download on your device and tap to install (enable **Install unknown apps** for your browser/Files app if prompted). |
-| **iOS & iPadOS** | `PowerOfSimple-iOS-iPadOS-unsigned.ipa` | Unsigned IPA — sideload onto your iPhone or iPad using **AltStore**, **SideStore**, or **Sideloadly**. |
-| **Web Browser** | Included in `pos-agent` | Open `http://<your-server-ip>:8420` (or your HTTPS Tailscale/reverse-proxy URL) from any browser. |
+- **Zero Cloud Relay:** Your app talks directly to your `pos-agent` container over LAN, Tailscale/WireGuard, or your own reverse proxy.
+- **Safe by Design:** `/var/run/docker.sock` stays inside `pos-agent` on the server and is never exposed over TCP.
 
 ---
 
-## Server Setup (What Must Run on Your Server)
+## Client Downloads & Platforms
 
-To manage your server, you must run the lightweight **Power of Simple Agent (`pos-agent`)** container on the host machine alongside Docker.
+Pre-built binaries are published on the [**GitHub Releases**](https://github.com/ryandezall-afk/Power_of_simple/releases/latest) page.
 
-### Prerequisites on the Server
-- **Linux host** (Ubuntu, Debian, Unraid, TrueNAS Scale, etc.) with **Docker** and **Docker Compose** installed.
-- Port **`8420`** reachable over your LAN, Tailscale, or a TLS reverse proxy.
+### Android (Phone & Tablet)
+- **Google Play:** Play Store distribution is configured via multi-ABI `.aab` builds (`arm64-v8a` + `armeabi-v7a`) *(coming soon to Google Play; Play Store builds use Play-managed updates)*.
+- **GitHub APK (Direct Install):**
+  1. Download `PowerOfSimple-android-arm64.apk` from [**GitHub Releases**](https://github.com/ryandezall-afk/Power_of_simple/releases/latest) on your device.
+  2. Tap the `.apk` file to install (enable **Install unknown apps** for your browser or Files app if prompted).
+  3. Open **Power of Simple** and scan your server's QR code to pair.
 
-### 1. Clone the Agent & Configure `.env`
+### Linux Desktop
+Download either package from [**GitHub Releases**](https://github.com/ryandezall-afk/Power_of_simple/releases/latest):
+- **`.AppImage` (Portable, any distro):**
+  ```bash
+  chmod +x Power*.AppImage
+  ./Power*.AppImage
+  ```
+- **`.deb` (Ubuntu / Debian):**
+  ```bash
+  sudo apt install ./power-of-simple_*.deb
+  ```
 
-```bash
-git clone https://github.com/ryandezall-afk/Power_of_simple.git
-cd Power_of_simple/agent
-```
+### iOS & iPadOS (Universal App)
+- **TestFlight / App Store Status:** App Store & TestFlight distribution is pending Apple Developer signing. In the meantime, an unsigned Universal `.ipa` (`PowerOfSimple-iOS-iPadOS-unsigned.ipa`) is published on [**GitHub Releases**](https://github.com/ryandezall-afk/Power_of_simple/releases/latest) for sideloading via **AltStore**, **SideStore**, or **Sideloadly**.
+- **Local Xcode Build (Sign with your own Apple ID / Team):**
+  ```bash
+  cd app
+  npm install
+  npm run tauri -- ios init
+  node scripts/configure-mobile.mjs ios
+  npm run build
+  npm run tauri -- ios build
+  ```
+  Open the generated Xcode project under `app/src-tauri/gen/apple/`, select your Apple Team under **Signing & Capabilities**, and build to your iPhone/iPad or archive for TestFlight.
 
-Create a `.env` file (or pass environment variables in `docker-compose.yml`):
+### Windows, macOS & Built-in Web UI
+- **Windows (64-bit):** Download `Power of Simple_<version>_x64-setup.exe` (if SmartScreen prompts on an unsigned build, click **More info → Run anyway**).
+- **macOS (Apple Silicon):** Download `Power of Simple_<version>_aarch64.dmg`, drag to **Applications**, and right-click → **Open** on first launch.
+- **Web Browser:** Included inside `pos-agent`—just open `http://<your-server-ip>:8420` (or your HTTPS URL) in any browser.
 
-```env
-POS_SERVER_NAME="My Home Server"
-POS_API_KEY="replace-with-a-long-random-secret"
-POS_AUTO_PAIR=false
-POS_HOST_SERVER_PATH="/srv/server"
-```
+---
 
-> Generate a strong `POS_API_KEY` with:
-> `openssl rand -base64 24`
+## 2-Minute Server Quick Start
 
-### 2. Add `pos-agent` to `docker-compose.yml`
+### 1. Create `docker-compose.yml`
+
+Save the following as `docker-compose.yml` (or download [`agent/docker-compose.yml`](./agent/docker-compose.yml)):
 
 ```yaml
 services:
   pos-agent:
-    build: ./agent
-    container_name: power-of-simple-agent
+    image: ghcr.io/ryandezall-afk/pos-agent:latest
+    container_name: pos-agent
     restart: unless-stopped
     ports:
-      - "8420:8420"
-    environment:
-      - POS_SERVER_NAME=${POS_SERVER_NAME:-My Home Server}
-      - POS_API_KEY=${POS_API_KEY}
-      - POS_AUTO_PAIR=${POS_AUTO_PAIR:-false}
-      - POS_HOST_SERVER_PATH=${POS_HOST_SERVER_PATH:-/srv/server}
-      - POS_STORAGE_ROOTS=/mnt/media,/data,/
+      - "${POS_PORT:-8420}:${POS_PORT:-8420}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - ./data:/data
-      - /srv/server:/host_server
-      # Optional: mount your media drives for Storage Explorer
-      # - /mnt/media:/mnt/media
+      - ${POS_CONFIG_DIR:-./config}:/config
+      - ${POS_MEDIA_DIRS:-./media}:/media:ro
+      - ${POS_DOWNLOADS_DIR:-./downloads}:/downloads
+    environment:
+      - POS_PORT=${POS_PORT:-8420}
+      - POS_SERVER_NAME=${POS_SERVER_NAME:-Home Server}
+      - POS_MEDIA_DIRS=/media
+      - POS_DOWNLOADS_DIR=/downloads
+      # Optional: public URL (LAN IP, Tailscale, or domain) embedded in the first-boot QR code
+      # - POS_PUBLIC_URL=http://192.168.1.50:8420
 ```
 
-Start the agent:
+### 2. Start `pos-agent`
 
 ```bash
-docker compose up -d --build pos-agent
+docker compose up -d
 ```
 
-Check the logs to confirm it is running and verify your API key:
+### 3. Pair Your Device via QR Code
+
+Check the container logs to see your auto-generated API key and first-boot QR code:
 
 ```bash
-docker logs power-of-simple-agent
+docker logs pos-agent
 ```
+
+1. Open **Power of Simple** on your phone, tablet, or desktop.
+2. Tap **Pair Server → Scan QR Code** and scan the QR code printed in `docker logs pos-agent` (or enter your server URL and API key manually).
+3. *(Recommended after pairing)* Set `POS_AUTO_PAIR=false` in your environment so unauthenticated pairing requests are disabled.
 
 ---
 
-## Pairing Your Device
+## `pos-agent` Environment Variables & Volumes
 
-1. Open **Power of Simple** on your phone, tablet, or computer.
-2. Tap **Pair Server**.
-3. Enter:
-   - **Server URL:** `http://<your-server-ip>:8420` (LAN) or `https://<your-node>.ts.net` (Tailscale / reverse proxy)
-   - **API Key:** Your `POS_API_KEY` (or scan the QR pairing payload from an already-paired device).
-4. Tap **Test Connection → Save**.
+### Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `POS_SERVER_NAME` | `My Home Server` | Display name for your server in the client app. |
+| `POS_HOST` | `0.0.0.0` | Bind address inside the container. |
+| `POS_PORT` | `8420` | HTTP & WebSocket listening port. |
+| `POS_API_KEY` | *(auto-generated)* | Bearer API key. If omitted, a random secret is generated on first boot and saved to `/config/config.json`. |
+| `POS_AUTO_PAIR` | `true` | Allows `/api/pair` on first setup. Set to `false` after pairing in production. |
+| `POS_PUBLIC_URL` | *(unset)* | Optional URL (e.g. `https://server.tailnet.ts.net` or `http://192.168.1.50:8420`) embedded in the first-boot QR code. |
+| `POS_CORS_ORIGINS` | `["*"]` | Allowed CORS origins (comma-separated or JSON array). |
+| `POS_CONFIG_PATH` | `/config/config.json` | Path to persistent agent bootstrap config. |
+| `POS_DB_PATH` | `/config/agent.db` | Path to SQLite database for users, sessions, and metrics history (falls back to `/data/agent.db` if migrating). |
+| `POS_CUSTOM_SERVICES_PATH` | `/config/custom_services.yaml` | Path to custom HTTP service definitions (see [`agent/custom_services.example.yaml`](./agent/custom_services.example.yaml)). |
+| `POS_DOCKER_SOCKET` | `/var/run/docker.sock` | Path to the Docker daemon socket. |
+| `POS_STORAGE_ROOTS` | `/media,/downloads,/data,/` | Comma-separated roots shown in Storage Explorer. |
+| `POS_MEDIA_DIRS` | `/media` | Comma-separated media library directories used for media matching. |
+| `POS_DOWNLOADS_DIR` | `/downloads` | Downloads directory scanned by Downloads Cleanup. |
+| `POS_QBITTORRENT_URL` | *(unset)* | Optional qBittorrent WebUI URL (e.g. `http://gluetun:8080`). |
+| `POS_QBITTORRENT_USERNAME` | *(unset)* | Optional qBittorrent username. |
+| `POS_QBITTORRENT_PASSWORD` | *(unset)* | Optional qBittorrent password. |
+| `POS_SONARR_URL` | *(unset)* | Optional Sonarr URL (e.g. `http://sonarr:8989`). |
+| `POS_SONARR_API_KEY` | *(unset)* | Optional Sonarr API key. |
+| `POS_RADARR_URL` | *(unset)* | Optional Radarr URL (e.g. `http://radarr:7878`). |
+| `POS_RADARR_API_KEY` | *(unset)* | Optional Radarr API key. |
+| `POS_GLUETUN_URL` | *(unset)* | Optional Gluetun control server URL (e.g. `http://gluetun:8050`). |
+| `POS_DIAGNOSTIC_TARGETS` | *(empty)* | Comma-separated extra host/port targets for network diagnostics. |
+| `POS_WS_POLL_INTERVAL` | `3.0` | WebSocket telemetry push interval in seconds. |
+
+### Volume Mounts
+
+| Container Path | Mode | Required | Purpose |
+| --- | --- | --- | --- |
+| `/var/run/docker.sock` | `ro` or `rw` | **Yes** | Inspects containers, logs, stats, and performs start/stop/restart/deploy actions. |
+| `/config` | `rw` | **Yes** | Persists `config.json`, `agent.db`, and `custom_services.yaml` across container updates. |
+| `/media` | `ro` | Optional | Enables Storage Explorer and media-library matching for your movies/TV/music. |
+| `/downloads` | `rw` | Optional | Enables Downloads Cleanup to scan and remove completed or orphaned downloads. |
 
 ---
 
-## Security Architecture & Best Practices
+## Remote Access & Platform Guides
 
-Power of Simple is designed with **zero hardcoded credentials or server addresses** in the client or agent codebase:
+### Tailscale / WireGuard Remote Access
+Do **not** port-forward `8420` directly to the public internet over plain HTTP.
+- **Tailscale (Recommended):**
+  1. Connect your server and client devices to the same Tailnet.
+  2. Expose `pos-agent` over automatic HTTPS with Tailscale Serve:
+     ```bash
+     tailscale serve --bg http://127.0.0.1:8420
+     ```
+  3. Set `POS_PUBLIC_URL=https://<your-node>.<your-tailnet>.ts.net` and pair using that HTTPS URL.
+- **WireGuard:** Connect your client to your WireGuard tunnel and pair using your server's private LAN or WireGuard IP (`http://10.x.x.x:8420`).
 
-- **Per-Server API Key (`POS_API_KEY`):** Every API request and WebSocket connection requires a Bearer token (`Authorization: Bearer <POS_API_KEY>`) or authenticated session token. If `POS_API_KEY` is omitted, the agent generates a cryptographically random token on startup (`secrets.token_urlsafe(24)`).
-- **User Accounts & Role-Based Access:** Supports local admin/viewer accounts in the persistent SQLite database (`/data/agent.db`), restricting destructive or sensitive actions (API key regeneration, container configuration, security overview) to admins.
-- **No Exposed Docker TCP Socket:** The Docker socket (`/var/run/docker.sock`) stays strictly local inside `pos-agent` and is never exposed over TCP.
-- **LAN / VPN / TLS First:**
-  - Do **not** port-forward port `8420` directly to the public internet over plain HTTP.
-  - Use **Tailscale** (`tailscale serve` / HTTPS), WireGuard, or a TLS reverse proxy (Caddy, Nginx Proxy Manager, Traefik) for remote access.
-  - Set `POS_AUTO_PAIR=false` in production so `/api/pair` never leaks credentials without authentication.
-  - Lock down `POS_CORS_ORIGINS` if you only access the Web UI from specific origins.
+### HTTPS Reverse Proxies (Caddy / Nginx / Traefik)
+`pos-agent` uses WebSockets (`/api/events`) for live telemetry. Ensure your reverse proxy forwards `Upgrade` and `Connection` headers:
+- **Caddy:**
+  ```caddyfile
+  pos.yourdomain.com {
+      reverse_proxy 127.0.0.1:8420
+  }
+  ```
+- **Nginx / Nginx Proxy Manager:** Enable **WebSockets Support** in the proxy host settings and forward to `http://<server-ip>:8420`.
+
+### Portainer / Unraid / TrueNAS Scale
+- **Portainer:** Go to **Stacks → Add stack**, paste the `docker-compose.yml` above, adjust host paths (`/media`, `/downloads`, `./config`), and click **Deploy the stack**.
+- **Unraid:** Add a custom Docker container using `ghcr.io/ryandezall-afk/pos-agent:latest`, map port `8420:8420`, map `/var/run/docker.sock`, `/mnt/user/appdata/pos-agent:/config`, and optionally `/mnt/user/data/media:/media:ro` and `/mnt/user/data/downloads:/downloads`.
+- **TrueNAS Scale:** Deploy as a **Custom App** (or Docker Compose via Dockge/Portainer) with host path mounts for `/config`, `/var/run/docker.sock`, and your dataset paths.
 
 ---
 
-## Why a Lightweight Server Agent Is Required
+## Troubleshooting
 
-You should **not** remove `pos-agent` from the server. Mobile and desktop apps cannot safely inspect host CPU/RAM/thermals, browse host storage drives, read container `config.xml`/`settings.json` files, or manage Docker containers without an agent on the server. Removing the agent would force you to expose the raw Docker daemon TCP socket and every individual service port directly—creating severe security risks and losing host telemetry, storage management, and unified connection wiring. Keeping `pos-agent` as a single lightweight container is the safest and cleanest architecture.
+- **App says server is unreachable:**
+  - Verify `pos-agent` is running (`docker ps`) and healthy (`curl http://localhost:8420/version`).
+  - Check host firewall rules for port `8420/tcp` on your LAN/Tailscale interface.
+  - On iOS/macOS, ensure **Local Network** permission is granted in System Settings.
+- **Containers or logs don't appear:**
+  - Confirm `/var/run/docker.sock:/var/run/docker.sock` is mounted in `docker-compose.yml`.
+- **Live telemetry doesn't update behind a reverse proxy:**
+  - Enable WebSocket support (`Upgrade` / `Connection` headers) for `/api/events`.
+- **Need to reset your API key or re-enable pairing:**
+  - Set a new `POS_API_KEY` in `docker-compose.yml` (or delete `/config/config.json` to regenerate on next boot) and run `docker compose up -d`.
 
 ---
 
-## Development
+## Demo Mode, Privacy & Bug Reports
 
-### Frontend (`app/`)
-```bash
-cd app
-npm install
-npm run dev      # Web dev server
-npm run build    # TypeScript check + Vite production bundle
-```
-
-### Agent (`agent/`)
-```bash
-cd agent
-pip install -r requirements.txt
-uvicorn app.main:app --host 0.0.0.0 --port 8420 --reload
-```
+- **Try Demo Mode:** Don't have a server ready yet? Launch the app and tap **Try Demo Mode** on the setup screen to explore the full UI offline with realistic sample data—zero network requests are made.
+- **Privacy Policy:** Power of Simple collects **zero analytics, ads, or telemetry**, and never routes your traffic through developer servers. Read the full [**Privacy Policy**](./PRIVACY_POLICY.md).
+- **Reporting Bugs (Support Diagnostics):** Before opening an issue on [**GitHub Issues**](https://github.com/ryandezall-afk/Power_of_simple/issues), go to **Settings → Support Diagnostics → Copy Support Diagnostics** in the app. It generates a sanitized diagnostic bundle with API keys, tokens, URLs, IP addresses, and hostnames automatically redacted.

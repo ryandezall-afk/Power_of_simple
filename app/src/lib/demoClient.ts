@@ -9,7 +9,9 @@ import type {
   DiagnosticCheck,
   DownloadItem,
   DownloadsCleanupPreview,
+  DownloadsQueueScanResponse,
   DriveInfo,
+  DuplicatesPreviewResponse,
   FileListResponse,
   FilePreviewResponse,
   FolderBreakdown,
@@ -19,6 +21,8 @@ import type {
   SecurityOverviewResponse,
   ServiceConnectionsResponse,
   ToolDashboardData,
+  ToolSettingsResponse,
+  ToolSystemResponse,
 } from '../types';
 import type { AgentClient } from './api';
 
@@ -29,9 +33,13 @@ export class DemoAgentClient implements Pick<
   | 'authSetup'
   | 'authLogin'
   | 'authLogout'
+  | 'createQrToken'
+  | 'authQrLogin'
   | 'listUsers'
   | 'createUser'
   | 'deleteUser'
+  | 'changePassword'
+  | 'adminResetPassword'
   | 'capabilities'
   | 'overview'
   | 'metricsBreakdown'
@@ -43,12 +51,24 @@ export class DemoAgentClient implements Pick<
   | 'filePreview'
   | 'fileRawUrl'
   | 'downloadsCleanupPreview'
+  | 'downloadsQueueScan'
+  | 'storageDuplicatesPreview'
+  | 'getPathSettings'
+  | 'savePathSettings'
   | 'downloads'
   | 'diagnostics'
   | 'securityOverview'
   | 'customServices'
   | 'deezerSearch'
   | 'toolDashboard'
+  | 'toolSettings'
+  | 'saveToolSettings'
+  | 'createToolSettingItem'
+  | 'updateToolSettingItem'
+  | 'deleteToolSettingItem'
+  | 'testToolSettingItem'
+  | 'toolSystem'
+  | 'runToolSystemAction'
   | 'serviceConnections'
   | 'regenerateServiceApiKey'
   | 'updateServiceConnection'
@@ -67,7 +87,7 @@ export class DemoAgentClient implements Pick<
       memory_mb: 612.4,
       memory_limit_mb: 16384,
       ports: ['8096->8096/tcp'],
-      mounts: [{ source: '/mnt/media/Media', destination: '/media', mode: 'rw' }],
+      mounts: [{ source: '/data/media', destination: '/media', mode: 'rw' }],
     },
     {
       id: 'e5f6g7h8',
@@ -93,7 +113,7 @@ export class DemoAgentClient implements Pick<
       memory_mb: 284.0,
       memory_limit_mb: 16384,
       ports: [],
-      mounts: [{ source: '/mnt/media/Media/Downloads', destination: '/downloads', mode: 'rw' }],
+      mounts: [{ source: '/data/media/Downloads', destination: '/downloads', mode: 'rw' }],
     },
     {
       id: 'm3n4o5p6',
@@ -106,7 +126,7 @@ export class DemoAgentClient implements Pick<
       memory_mb: 196.5,
       memory_limit_mb: 16384,
       ports: ['8989->8989/tcp'],
-      mounts: [{ source: '/mnt/media/Media/TV', destination: '/tv', mode: 'rw' }],
+      mounts: [{ source: '/data/media/TV', destination: '/tv', mode: 'rw' }],
     },
     {
       id: 'q7r8s9t0',
@@ -119,7 +139,7 @@ export class DemoAgentClient implements Pick<
       memory_mb: 174.1,
       memory_limit_mb: 16384,
       ports: ['7878->7878/tcp'],
-      mounts: [{ source: '/mnt/media/Media/Movies', destination: '/movies', mode: 'rw' }],
+      mounts: [{ source: '/data/media/Movies', destination: '/movies', mode: 'rw' }],
     },
     {
       id: 'u1v2w3x4',
@@ -132,7 +152,7 @@ export class DemoAgentClient implements Pick<
       memory_mb: null,
       memory_limit_mb: null,
       ports: ['6595->6595/tcp'],
-      mounts: [{ source: '/mnt/media/Media/Music', destination: '/downloads', mode: 'rw' }],
+      mounts: [{ source: '/data/media/Music', destination: '/downloads', mode: 'rw' }],
     },
   ];
 
@@ -214,6 +234,14 @@ export class DemoAgentClient implements Pick<
     return { ok: true };
   }
 
+  async createQrToken() {
+    return { token: 'demo-qr-token-000000', expires_in: 120 };
+  }
+
+  async authQrLogin() {
+    return { ok: true, user: { id: 'demo', username: 'admin', role: 'admin' as const }, token: 'demo' };
+  }
+
   async listUsers(): Promise<AuthUser[]> {
     return [{ id: 'demo', username: 'admin', role: 'admin' }];
   }
@@ -230,8 +258,8 @@ export class DemoAgentClient implements Pick<
     return { ok: true, user: { id: 'demo', username: 'admin', role: 'admin' as const } };
   }
 
-  async adminResetPassword() {
-    return { ok: true, user: { id: 'demo-u', username: 'user', role: 'user' as const } };
+  async adminResetPassword(userId: string) {
+    return { ok: true, user: { id: userId, username: 'user', role: 'user' as const } };
   }
 
   async capabilities(): Promise<CapabilitiesResponse> {
@@ -330,7 +358,7 @@ export class DemoAgentClient implements Pick<
   async drives(): Promise<DriveInfo[]> {
     return [
       {
-        path: '/mnt/media',
+        path: '/data',
         device: '/dev/sda1',
         fstype: 'ext4',
         total_bytes: 8_000_000_000_000,
@@ -352,30 +380,30 @@ export class DemoAgentClient implements Pick<
 
   async folderBreakdown(): Promise<FolderBreakdown[]> {
     return [
-      { name: 'Movies', path: '/mnt/media/Media/Movies', size_bytes: 2_640_000_000_000, containers: ['jellyfin', 'radarr'] },
-      { name: 'TV', path: '/mnt/media/Media/TV', size_bytes: 1_580_000_000_000, containers: ['jellyfin', 'sonarr'] },
-      { name: 'Music', path: '/mnt/media/Media/Music', size_bytes: 420_000_000_000, containers: ['jellyfin', 'deemix'] },
-      { name: 'Downloads', path: '/mnt/media/Media/Downloads', size_bytes: 310_000_000_000, containers: ['qbittorrent', 'sonarr', 'radarr'] },
+      { name: 'Movies', path: '/data/media/Movies', size_bytes: 2_640_000_000_000, containers: ['jellyfin', 'radarr'] },
+      { name: 'TV', path: '/data/media/TV', size_bytes: 1_580_000_000_000, containers: ['jellyfin', 'sonarr'] },
+      { name: 'Music', path: '/data/media/Music', size_bytes: 420_000_000_000, containers: ['jellyfin', 'deemix'] },
+      { name: 'Downloads', path: '/data/media/Downloads', size_bytes: 310_000_000_000, containers: ['qbittorrent', 'sonarr', 'radarr'] },
     ];
   }
 
   async files(path?: string): Promise<FileListResponse> {
-    const current = path || '/mnt/media';
-    if (current === '/mnt/media') {
+    const current = path || '/data';
+    if (current === '/data') {
       return {
-        path: '/mnt/media',
+        path: '/data',
         parent: null,
-        roots: ['/mnt/media', '/'],
+        roots: ['/data', '/'],
         entries: [
-          { name: 'Media', path: '/mnt/media/Media', is_dir: true, size_bytes: 0, modified_at: Date.now() / 1000 },
-          { name: 'Backups', path: '/mnt/media/Backups', is_dir: true, size_bytes: 0, modified_at: Date.now() / 1000 },
+          { name: 'media', path: '/data/media', is_dir: true, size_bytes: 0, modified_at: Date.now() / 1000 },
+          { name: 'Backups', path: '/data/Backups', is_dir: true, size_bytes: 0, modified_at: Date.now() / 1000 },
         ],
       };
     }
     return {
       path: current,
-      parent: '/mnt/media',
-      roots: ['/mnt/media', '/'],
+      parent: '/data',
+      roots: ['/data', '/'],
       entries: [
         { name: 'Movies', path: `${current}/Movies`, is_dir: true, size_bytes: 0, modified_at: Date.now() / 1000 },
         { name: 'TV', path: `${current}/TV`, is_dir: true, size_bytes: 0, modified_at: Date.now() / 1000 },
@@ -396,7 +424,7 @@ export class DemoAgentClient implements Pick<
       kind: 'text',
       content: `# Demo preview for ${path}\n\nThis is sample file content in Demo Mode.`,
       truncated: false,
-      duplicates: ['/mnt/media/Backups/' + name],
+      duplicates: ['/data/Backups/' + name],
     };
   }
 
@@ -406,12 +434,12 @@ export class DemoAgentClient implements Pick<
 
   async downloadsCleanupPreview(): Promise<DownloadsCleanupPreview> {
     return {
-      downloads_path: '/mnt/media/Media/Downloads',
+      downloads_path: '/data/media/Downloads',
       safe_items: [
         {
           name: 'Dune.Part.Two.2024.mkv',
-          path: '/mnt/media/Media/Downloads/Dune.Part.Two.2024.mkv',
-          matched_path: '/mnt/media/Media/Movies/Dune Part Two (2024)/Dune.Part.Two.2024.mkv',
+          path: '/data/media/Downloads/Dune.Part.Two.2024.mkv',
+          matched_path: '/data/media/Movies/Dune Part Two (2024)/Dune.Part.Two.2024.mkv',
           size_bytes: 18_500_000_000,
           is_hardlink: false,
         },
@@ -419,6 +447,132 @@ export class DemoAgentClient implements Pick<
       total_reclaimable_bytes: 18_500_000_000,
       total_matched_bytes: 18_500_000_000,
       skipped_count: 2,
+    };
+  }
+
+  async downloadsQueueScan(): Promise<DownloadsQueueScanResponse> {
+    return {
+      downloads_path: '/data/media/Downloads',
+      safe_to_delete: [
+        {
+          id: 'demo-1',
+          source: 'qbittorrent',
+          title: 'Dune.Part.Two.2024.2160p.WEB-DL.mkv',
+          raw_title: 'Dune.Part.Two.2024.2160p.WEB-DL.mkv',
+          status: 'uploading',
+          progress: 100,
+          size_bytes: 18_500_000_000,
+          is_hardlink: false,
+          matched_library_path: '/data/media/Movies/Dune Part Two (2024)/Dune.Part.Two.2024.2160p.WEB-DL.mkv',
+          match_kind: 'exact_file',
+          folder_status: 'ok',
+          folder_detail: 'In expected movie/Radarr path (/data/media/Downloads/radarr)',
+          explanation: 'Exact filename and byte size match in media library.',
+          path: '/data/media/Downloads/radarr/Dune.Part.Two.2024.2160p.WEB-DL.mkv',
+          safe_to_delete: true,
+          fix_action: null,
+        },
+      ],
+      needs_attention: [
+        {
+          id: 'demo-2',
+          source: 'qbittorrent',
+          title: '[SubsPlease] Sousou no Frieren - 14 (1080p) [ABC123].mkv',
+          raw_title: '[SubsPlease] Sousou no Frieren - 14 (1080p) [ABC123].mkv',
+          status: 'stalledUP',
+          progress: 100,
+          size_bytes: 1_450_000_000,
+          is_hardlink: false,
+          matched_library_path: "/data/media/Anime/Frieren Beyond Journey's End/Season 01/Frieren - S01E14.mkv",
+          match_kind: 'alternate_title',
+          folder_status: 'ok',
+          folder_detail: 'In expected anime path (/data/media/Downloads/anime)',
+          explanation: "Matched via alternate title (Sousou no Frieren → Frieren: Beyond Journey's End) — manual review only.",
+          path: '/data/media/Downloads/anime/[SubsPlease] Sousou no Frieren - 14 (1080p).mkv',
+          safe_to_delete: false,
+          fix_action: null,
+        },
+        {
+          id: 'demo-3',
+          source: 'qbittorrent',
+          title: 'Severance.S02E03.1080p.WEB-DL.mkv',
+          raw_title: 'Severance.S02E03.1080p.WEB-DL.mkv',
+          status: 'stalledDL',
+          progress: 42,
+          size_bytes: 2_100_000_000,
+          is_hardlink: false,
+          matched_library_path: null,
+          match_kind: null,
+          folder_status: 'wrong_folder',
+          folder_detail: 'TV/Sonarr item is inside a Movies folder: /data/media/Downloads/movies',
+          explanation: 'Stalled — waiting for seeds and saved in the wrong category folder.',
+          path: '/data/media/Downloads/movies/Severance.S02E03.1080p.WEB-DL.mkv',
+          safe_to_delete: false,
+          fix_action: null,
+        },
+      ],
+      total_reclaimable_bytes: 18_500_000_000,
+      summary: {
+        total_checked: 3,
+        safe_count: 1,
+        attention_count: 2,
+        wrong_folder_count: 1,
+      },
+    };
+  }
+
+  async storageDuplicatesPreview(path?: string): Promise<DuplicatesPreviewResponse> {
+    return {
+      scan_root: path || '/data/media',
+      scanned_files: 1248,
+      duplicate_count: 1,
+      close_match_count: 1,
+      total_reclaimable_bytes: 4_294_967_296,
+      groups: [
+        {
+          id: 'dup-demo-1',
+          title: 'Big Buck Bunny (2008)',
+          kind: 'exact_duplicate',
+          reclaimable_bytes: 4_294_967_296,
+          files: [
+            {
+              path: '/data/media/Movies/Big Buck Bunny (2008)/Big Buck Bunny (2008) 1080p.mkv',
+              name: 'Big Buck Bunny (2008) 1080p.mkv',
+              folder: '/data/media/Movies/Big Buck Bunny (2008)',
+              size_bytes: 4_294_967_296,
+              recommended_keep: true,
+            },
+            {
+              path: '/data/media/Downloads/complete/Big Buck Bunny (2008) 1080p.mkv',
+              name: 'Big Buck Bunny (2008) 1080p.mkv',
+              folder: '/data/media/Downloads/complete',
+              size_bytes: 4_294_967_296,
+              recommended_keep: false,
+            },
+          ],
+        },
+      ],
+      close_matches: [],
+    };
+  }
+
+  async getPathSettings(): Promise<{ media_dirs: string[]; downloads_dir: string | null; storage_roots: string[] }> {
+    return {
+      media_dirs: ['/data/media/Movies', '/data/media/TV', '/data/media/Anime', '/data/media/Music'],
+      downloads_dir: '/data/media/Downloads',
+      storage_roots: ['/data', '/'],
+    };
+  }
+
+  async savePathSettings(body: {
+    media_dirs: string[];
+    downloads_dir: string | null;
+  }): Promise<{ ok: boolean; media_dirs: string[]; downloads_dir: string | null; storage_roots: string[] }> {
+    return {
+      ok: true,
+      media_dirs: body.media_dirs,
+      downloads_dir: body.downloads_dir,
+      storage_roots: ['/data', '/'],
     };
   }
 
@@ -434,7 +588,7 @@ export class DemoAgentClient implements Pick<
         kind: 'vpn',
         ok: true,
         latency_ms: 42.3,
-        detail: 'VPN IP: 149.40.51.232 (Toronto, Canada)',
+        detail: 'VPN IP: 203.0.113.10 (Toronto, Canada)',
         meta: {},
       },
       {
@@ -509,8 +663,8 @@ export class DemoAgentClient implements Pick<
         found: true,
         state: 'running',
         connected: true,
-        detail: 'VPN IP: 159.26.103.95 (Seattle, US)',
-        public_ip: '159.26.103.95',
+        detail: 'VPN IP: 198.51.100.42 (Seattle, US)',
+        public_ip: '198.51.100.42',
         city: 'Seattle',
         country: 'US',
         routed_containers: [
@@ -520,7 +674,7 @@ export class DemoAgentClient implements Pick<
         settings: {
           VPN_SERVICE_PROVIDER: 'custom',
           VPN_TYPE: 'wireguard',
-          WIREGUARD_ENDPOINT_IP: '149.40.51.232',
+          WIREGUARD_ENDPOINT_IP: '203.0.113.10',
           WIREGUARD_ENDPOINT_PORT: '51820',
           FIREWALL_OUTBOUND_SUBNETS: '192.168.1.0/24',
           VPN_PORT_FORWARDING: 'on',
@@ -530,9 +684,9 @@ export class DemoAgentClient implements Pick<
       tailscale: {
         available: true,
         backend_state: 'Running',
-        hostname: 'home-server',
-        dns_name: 'home-server.tailnet.ts.net.',
-        tailscale_ips: ['100.122.173.122'],
+        hostname: 'demo-server',
+        dns_name: 'demo-server.example.ts.net.',
+        tailscale_ips: ['100.64.0.10'],
         online: true,
         peer_count: 4,
         prefs: {
@@ -585,6 +739,9 @@ export class DemoAgentClient implements Pick<
       api_key: 'demo-api-key-0000000000000000',
       api_key_source: `/host_server/configs/${serviceId}/config.xml`,
       can_regenerate: true,
+      query_source: 'Demo API',
+      query_error: null,
+      supports_autowire: true,
       connections: [
         {
           conn_id: `${serviceId}:radarr:0`,
@@ -598,6 +755,10 @@ export class DemoAgentClient implements Pick<
           api_key: 'demo-radarr-key',
           recommended_url: 'http://radarr:7878',
           uses_lan_ip: false,
+          enabled: true,
+          source: 'Demo API',
+          editable: true,
+          removable: true,
           ok: true,
           status_code: 200,
           detail: 'Connected (HTTP 200)',
@@ -614,6 +775,7 @@ export class DemoAgentClient implements Pick<
           internal_url: 'http://radarr:7878',
           has_api_key: true,
           connected: true,
+          recommended: true,
         },
         {
           id: 'sonarr',
@@ -625,6 +787,7 @@ export class DemoAgentClient implements Pick<
           internal_url: 'http://sonarr:8989',
           has_api_key: true,
           connected: false,
+          recommended: true,
         },
       ],
     };
@@ -640,6 +803,97 @@ export class DemoAgentClient implements Pick<
 
   async autowireServiceConnections(_serviceId: string, targetIds: string[]) {
     return { ok: true, message: `Auto-wired ${targetIds.join(', ')} (Demo).` };
+  }
+
+  async deleteServiceConnection(_serviceId: string, connId: string) {
+    return { ok: true, message: `Removed ${connId} (Demo).` };
+  }
+
+  async toolSettings(serviceId: string): Promise<ToolSettingsResponse> {
+    return {
+      adapter: serviceId,
+      service_id: serviceId,
+      sections: [
+        {
+          id: 'general',
+          label: 'General (Demo)',
+          kind: 'form',
+          description: 'Offline sample settings for Demo Mode.',
+          fields: [
+            { key: 'instanceName', label: 'Instance Name', type: 'text', value: `${serviceId} (Demo)` },
+            { key: 'enableLogging', label: 'Enable Activity Logging', type: 'boolean', value: true },
+            { key: 'port', label: 'Service Port', type: 'number', value: 8989 },
+          ],
+        },
+        {
+          id: 'indexers',
+          label: 'Connected Sources',
+          kind: 'collection',
+          canCreate: false,
+          canDelete: false,
+          canTest: true,
+          canToggle: true,
+          items: [
+            {
+              id: 'demo-src-1',
+              title: 'Primary Indexer (Demo)',
+              subtitle: 'RSS + Interactive Search enabled',
+              enabled: true,
+              badges: ['RSS', 'Search'],
+              fields: [
+                { key: 'name', label: 'Name', type: 'text', value: 'Primary Indexer (Demo)' },
+                { key: 'priority', label: 'Priority', type: 'number', value: 25 },
+              ],
+              raw: {},
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  async saveToolSettings(serviceId: string, sectionId: string, _payload: Record<string, unknown>) {
+    return { ok: true, message: `Saved ${serviceId} (${sectionId}) settings in Demo Mode.` };
+  }
+
+  async createToolSettingItem(serviceId: string, sectionId: string, _payload: Record<string, unknown>) {
+    return { ok: true, message: `Created item in ${serviceId} (${sectionId}) (Demo Mode).` };
+  }
+
+  async updateToolSettingItem(serviceId: string, sectionId: string, itemId: string, _payload: Record<string, unknown>) {
+    return { ok: true, message: `Updated ${itemId} in ${serviceId} (${sectionId}) (Demo Mode).` };
+  }
+
+  async deleteToolSettingItem(serviceId: string, _sectionId: string, itemId: string) {
+    return { ok: true, message: `Removed ${itemId} from ${serviceId} (Demo Mode).` };
+  }
+
+  async testToolSettingItem(serviceId: string, _sectionId: string, itemId: string) {
+    return { ok: true, message: `Connection test succeeded for ${itemId} on ${serviceId} (Demo Mode).` };
+  }
+
+  async toolSystem(serviceId: string): Promise<ToolSystemResponse> {
+    return {
+      adapter: serviceId,
+      service_id: serviceId,
+      status: { version: '4.0.0-demo', appName: serviceId, osName: 'Linux (Demo)' },
+      health: [],
+      disks: [{ path: '/data/media', label: 'Media Pool', freeSpace: 6_200_000_000_000, totalSpace: 16_000_000_000_000 }],
+      tasks: [
+        { id: 1, name: 'Library Scan', state: 'completed', interval: 60, lastExecution: new Date().toISOString() },
+        { id: 2, name: 'RSS Sync', state: 'completed', interval: 15, lastExecution: new Date().toISOString() },
+      ],
+      backups: [{ id: 1, name: 'demo_backup_latest.zip', time: new Date().toISOString(), size: 4_120_000, type: 'scheduled' }],
+      updates: [{ version: '4.0.0', branch: 'main', installed: true, installable: false }],
+      events: [
+        { time: new Date().toISOString(), level: 'Info', logger: 'DemoAgent', message: `${serviceId} running in offline Demo Mode.` },
+      ],
+      actions: [{ id: 'refresh', label: 'Refresh Status' }],
+    };
+  }
+
+  async runToolSystemAction(serviceId: string, action: string) {
+    return { ok: true, message: `Executed ${action} on ${serviceId} (Demo Mode).` };
   }
 
   async dispatchAction(

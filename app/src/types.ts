@@ -141,17 +141,71 @@ export interface DuplicateFileEntry {
 export interface DuplicateGroup {
   id: string;
   title: string;
-  kind: 'exact_duplicate' | 'sample_junk' | string;
+  kind: 'exact_duplicate' | string;
   reclaimable_bytes: number;
   files: DuplicateFileEntry[];
+}
+
+export interface CloseMatchFileEntry {
+  path: string;
+  name: string;
+  folder: string;
+  size_bytes: number;
+  quality_label?: string;
+}
+
+export interface CloseMatchGroup {
+  id: string;
+  title: string;
+  reason: string;
+  files: CloseMatchFileEntry[];
 }
 
 export interface DuplicatesPreviewResponse {
   scan_root: string;
   scanned_files: number;
   groups: DuplicateGroup[];
+  close_matches?: CloseMatchGroup[];
   duplicate_count: number;
+  close_match_count?: number;
   total_reclaimable_bytes: number;
+}
+
+export interface DownloadsQueueScanItem {
+  id: string;
+  source: 'qbittorrent' | 'sonarr' | 'radarr' | 'seerr' | 'disk' | string;
+  title: string;
+  raw_title?: string;
+  status: string;
+  progress: number;
+  size_bytes: number;
+  is_hardlink: boolean;
+  matched_library_path?: string | null;
+  match_kind?: string | null;
+  folder_status: 'ok' | 'wrong_folder' | 'missing' | 'unknown';
+  folder_detail: string;
+  explanation: string;
+  path?: string | null;
+  safe_to_delete: boolean;
+  fix_action?: {
+    action: string;
+    label: string;
+    source: string;
+    payload?: Record<string, unknown>;
+  } | null;
+}
+
+export interface DownloadsQueueScanResponse {
+  downloads_path: string | null;
+  safe_to_delete: DownloadsQueueScanItem[];
+  needs_attention: DownloadsQueueScanItem[];
+  total_reclaimable_bytes: number;
+  summary: {
+    total_checked: number;
+    safe_count: number;
+    attention_count: number;
+    wrong_folder_count: number;
+  };
 }
 
 export interface DownloadItem {
@@ -169,6 +223,7 @@ export interface DownloadItem {
   media_label?: string | null;
   reason?: string | null;
   diagnosis?: string | null;
+  release_stage?: string | null;
   bucket?: 'downloading' | 'queued' | 'requested';
   fix_action?: {
     action: string;
@@ -181,6 +236,12 @@ export interface DownloadItem {
   is_phantom?: boolean;
   seeds?: number | null;
   ratio?: number | null;
+  matched_library_path?: string | null;
+  match_kind?: string | null;
+  folder_status?: 'ok' | 'wrong_folder' | 'missing' | 'unknown' | null;
+  folder_detail?: string | null;
+  safe_to_delete?: boolean;
+  save_path?: string | null;
 }
 
 export interface DiagnosticCheck {
@@ -255,6 +316,8 @@ export interface ToolSettingsSection {
   canTest?: boolean;
   canToggle?: boolean;
   items?: ToolCollectionItem[];
+  createFields?: ToolSettingField[];
+  createTemplates?: ToolCollectionItem[];
 }
 
 export interface ToolSettingsResponse {
@@ -467,6 +530,10 @@ export interface ServiceConnectionItem {
   api_key: string;
   recommended_url: string;
   uses_lan_ip: boolean;
+  enabled?: boolean;
+  source?: string;
+  editable?: boolean;
+  removable?: boolean;
   ok: boolean;
   status_code: number | null;
   detail: string;
@@ -482,13 +549,19 @@ export interface ServiceTargetOption {
   internal_url: string;
   has_api_key: boolean;
   connected: boolean;
+  recommended: boolean;
 }
 
 export interface ServiceConnectionsResponse {
   service_id: string;
   api_key: string | null;
   api_key_source: string | null;
+  api_key_status?: string | null;
+  api_key_reason?: string | null;
   can_regenerate: boolean;
+  query_source?: string | null;
+  query_error?: string | null;
+  supports_autowire?: boolean;
   connections: ServiceConnectionItem[];
   available_targets: ServiceTargetOption[];
 }

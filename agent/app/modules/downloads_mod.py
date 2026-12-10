@@ -9,23 +9,15 @@ from typing import Any
 
 import httpx
 
-from app.config import load_custom_services
-from app.models import ActionResult, CapabilityItem, DownloadItem
+from app.core.config import load_custom_services
+from app.core.models import ActionResult, CapabilityItem, DownloadItem
 from app.modules.base import AgentModule
 from app.modules.connections_mod import read_service_api_key
-
-_LIBRARY_DIRS = (
-    "/mnt/media/Media/Movies",
-    "/mnt/media/Media/TV",
-    "/mnt/media/Media/Anime",
-    "/mnt/media/Media/Music",
+from app.modules.media_matcher import (
+    VIDEO_AUDIO_EXTS,
+    LibraryIndex,
+    verify_folder_placement,
 )
-
-_NORM_RE = re.compile(r"[^a-z0-9]+")
-
-
-def _normalize_name(text: str) -> str:
-    return _NORM_RE.sub(" ", text.lower()).strip()
 
 
 def _parse_iso_to_epoch(raw: str | None) -> int | None:
@@ -38,47 +30,32 @@ def _parse_iso_to_epoch(raw: str | None) -> int | None:
         return None
 
 
-def _build_library_index() -> set[str]:
-    """Build a lightweight normalized set of top-level & second-level library folder/file names."""
-    names: set[str] = set()
-    for root in _LIBRARY_DIRS:
-        p = Path(root)
-        if not p.exists():
-            continue
-        try:
-            for entry in os.scandir(p):
-                norm = _normalize_name(Path(entry.name).stem)
-                if len(norm) >= 4:
-                    names.add(norm)
-                if entry.is_dir(follow_symlinks=False):
-                    try:
-                        for sub in os.scandir(entry.path):
-                            sn = _normalize_name(Path(sub.name).stem)
-                            if len(sn) >= 4:
-                                names.add(sn)
-                    except OSError:
-                        pass
-        except OSError:
-            pass
-    return names
+def _format_radarr_release_stage(movie: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Return (badge_label, diagnosis) when a movie is waiting on Radarr Minimum Availability."""
+    if movie.get("hasFile") or movie.get("isAvailable") is not False:
+        return None, None
+    raw_status = str(movie.get("status") or "").strip().lower()
+    raw_min = str(movie.get("minimumAvailability") or "released").strip().lower()
 
+    stage_map = {
+        "incinemas": "In Cinemas",
+        "announced": "Announced",
+        "tba": "TBA",
+        "released": "Released",
+    }
+    target_map = {
+        "released": ("digital release", "Released"),
+        "incinemas": ("cinema release", "In Cinemas"),
+        "announced": ("announcement", "Announced"),
+        "predb": ("PreDB release", "PreDB"),
+        "tba": ("announcement", "TBA"),
+    }
+    stage_label = stage_map.get(raw_status) or (raw_status.capitalize() if raw_status else "Announced")
+    target_label, min_avail_label = target_map.get(raw_min, ("digital release", raw_min.capitalize() or "Released"))
 
-def _matches_library(title: str, library_index: set[str]) -> bool:
-    if not library_index:
-        return False
-    norm = _normalize_name(title)
-    if not norm:
-        return False
-    if norm in library_index:
-        return True
-    # Match release titles like "Dune.Part.Two.2024.2160p..." against "dune part two 2024" or "dune part two"
-    tokens = norm.split()
-    if len(tokens) >= 2:
-        for cut in range(min(len(tokens), 6), 1, -1):
-            prefix = " ".join(tokens[:cut])
-            if len(prefix) >= 6 and prefix in library_index:
-                return True
-    return False
+    badge = f"Waiting for {target_label} / {stage_label}"
+    diag = f"Waiting for {target_label} ({stage_label}) — Radarr Minimum Availability is set to {min_avail_label}."
+    return badge, diag
 
 
 class DownloadsModule(AgentModule):
@@ -139,302 +116,747 @@ class DownloadsModule(AgentModule):
             return resp.status_code == 200 and resp.text.strip() == "Ok."
         return True
 
+    def _allowed_roots(self) -> list[Path]:
+        roots: list[Path] = []
+        raw_candidates = [
+            *self.settings.media_dirs,
+            *([self.settings.downloads_dir] if self.settings.downloads_dir else []),
+            *self.settings.storage_roots,
+        ]
+        fs_root = Path("/").resolve()
+        for raw in raw_candidates:
+            if not raw or str(raw).strip() == "/":
+                continue
+            try:
+                p = Path(raw).resolve()
+            except (OSError, RuntimeError):
+                continue
+            if p != fs_root and p.exists() and p not in roots:
+                roots.append(p)
+        return roots
+
+    def _is_within_roots(self, target: Path) -> bool:
+        try:
+            resolved = target.resolve()
+        except (OSError, RuntimeError):
+            return False
+        for root in self._allowed_roots():
+            if resolved == root or root in resolved.parents:
+                return True
+        return False
+
+    def _find_downloads_dir(self, requested: str | None = None) -> Path | None:
+        if requested:
+            p = Path(requested).resolve()
+            if not self._is_within_roots(p):
+                raise PermissionError(f"Path '{p}' is outside configured storage roots.")
+            if not p.exists() or not p.is_dir():
+                raise FileNotFoundError(f"Directory '{p}' does not exist.")
+            return p
+        if self.settings.downloads_dir:
+            p = Path(self.settings.downloads_dir).resolve()
+            if p.exists() and p.is_dir():
+                return p
+        candidates: list[Path] = [Path("/downloads")]
+        for raw_root in self.settings.storage_roots:
+            r = Path(raw_root)
+            if str(r) != "/" and r.exists():
+                candidates.append(r / "Downloads")
+                candidates.append(r / "downloads")
+        for cand in candidates:
+            if cand.exists() and cand.is_dir():
+                return cand.resolve()
+        return None
+
+    async def _ensure_sonarr_episodes(
+        self, client: httpx.AsyncClient, lib_index: LibraryIndex, series_id: int
+    ) -> None:
+        if series_id in lib_index.sonarr_loaded_series:
+            return
+        son_url, son_key = self._resolve_endpoint("sonarr")
+        if not son_url or not son_key:
+            lib_index.sonarr_loaded_series.add(series_id)
+            return
+        try:
+            resp = await client.get(
+                f"{son_url}/api/v3/episode",
+                headers={"X-Api-Key": son_key, "Host": "localhost"},
+                params={"seriesId": series_id, "includeEpisodeFile": "true"},
+            )
+            if resp.status_code == 200 and isinstance(resp.json(), list):
+                lib_index.ingest_sonarr_episodes(series_id, resp.json())
+                return
+        except Exception:
+            pass
+        lib_index.sonarr_loaded_series.add(series_id)
+
+    async def _build_enriched_library_index(
+        self, client: httpx.AsyncClient, downloads_dir: Path | None = None
+    ) -> LibraryIndex:
+        idx = LibraryIndex()
+        extra_roots: list[str] = []
+        sonarr_series: list[dict[str, Any]] = []
+        radarr_movies: list[dict[str, Any]] = []
+
+        son_url, son_key = self._resolve_endpoint("sonarr")
+        if son_url and son_key:
+            headers = {"X-Api-Key": son_key, "Host": "localhost"}
+            try:
+                rf = await client.get(f"{son_url}/api/v3/rootfolder", headers=headers)
+                if rf.status_code == 200:
+                    for item in rf.json():
+                        if isinstance(item, dict) and item.get("path"):
+                            extra_roots.append(str(item["path"]))
+            except Exception:
+                pass
+            try:
+                sr = await client.get(f"{son_url}/api/v3/series", headers=headers)
+                if sr.status_code == 200 and isinstance(sr.json(), list):
+                    sonarr_series = sr.json()
+            except Exception:
+                pass
+
+        rad_url, rad_key = self._resolve_endpoint("radarr")
+        if rad_url and rad_key:
+            headers = {"X-Api-Key": rad_key, "Host": "localhost"}
+            try:
+                rf = await client.get(f"{rad_url}/api/v3/rootfolder", headers=headers)
+                if rf.status_code == 200:
+                    for item in rf.json():
+                        if isinstance(item, dict) and item.get("path"):
+                            extra_roots.append(str(item["path"]))
+            except Exception:
+                pass
+            try:
+                mr = await client.get(f"{rad_url}/api/v3/movie", headers=headers)
+                if mr.status_code == 200 and isinstance(mr.json(), list):
+                    radarr_movies = mr.json()
+            except Exception:
+                pass
+
+        idx.scan_roots(
+            media_dirs=self.settings.media_dirs,
+            extra_roots=extra_roots,
+            exclude_dirs=[downloads_dir] if downloads_dir else None,
+        )
+        if sonarr_series:
+            idx.ingest_sonarr_series(sonarr_series)
+        if radarr_movies:
+            idx.ingest_radarr_movies(radarr_movies)
+        return idx
+
     async def list_downloads(self) -> list[DownloadItem]:
+        dl_dir = self._find_downloads_dir()
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            lib_index = await self._build_enriched_library_index(client, dl_dir)
+            return await self._collect_downloads(client, lib_index, dl_dir)
+
+    async def _collect_downloads(
+        self, client: httpx.AsyncClient, lib_index: LibraryIndex, dl_dir: Path | None = None
+    ) -> list[DownloadItem]:
         items: list[DownloadItem] = []
-        library_index = _build_library_index()
         now_ts = int(time.time())
 
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            if self.settings.qbittorrent_url:
-                try:
-                    await self._qbit_client(client)
-                    base = self.settings.qbittorrent_url.rstrip("/")
-                    resp = await client.get(f"{base}/api/v2/torrents/info")
-                    if resp.status_code == 200:
-                        for t in resp.json():
-                            eta = t.get("eta")
-                            title = t.get("name", "Unknown")
-                            state = str(t.get("state", "unknown"))
-                            state_l = state.lower()
-                            progress = round(float(t.get("progress", 0.0)) * 100.0, 1)
-                            dlspeed = int(t.get("dlspeed", 0) or 0)
-                            added_on = int(t.get("added_on", 0) or 0) or None
-                            category = (t.get("category") or "").strip() or None
-                            tags = (t.get("tags") or "").strip()
-                            seeds = int(t.get("num_seeds", 0) or 0)
-                            ratio = round(float(t.get("ratio", 0.0) or 0.0), 2)
+        if self.settings.qbittorrent_url:
+            try:
+                await self._qbit_client(client)
+                base = self.settings.qbittorrent_url.rstrip("/")
+                resp = await client.get(f"{base}/api/v2/torrents/info")
+                if resp.status_code == 200:
+                    for t in resp.json():
+                        eta = t.get("eta")
+                        title = t.get("name", "Unknown")
+                        state = str(t.get("state", "unknown"))
+                        state_l = state.lower()
+                        progress = round(float(t.get("progress", 0.0)) * 100.0, 1)
+                        dlspeed = int(t.get("dlspeed", 0) or 0)
+                        added_on = int(t.get("added_on", 0) or 0) or None
+                        category = (t.get("category") or "").strip() or None
+                        tags = (t.get("tags") or "").strip()
+                        seeds = int(t.get("num_seeds", 0) or 0)
+                        ratio = round(float(t.get("ratio", 0.0) or 0.0), 2)
+                        save_path = (t.get("save_path") or "").strip() or None
+                        content_path = (t.get("content_path") or "").strip() or None
 
-                            in_lib = _matches_library(title, library_index)
-                            age_sec = (now_ts - added_on) if added_on else 0
-                            is_phantom = (
-                                state_l in ("missingfiles", "error", "unknown")
-                                or (state_l in ("stalleddl", "metadl") and dlspeed == 0 and age_sec > 1800)
-                                or (progress >= 99.9 and in_lib)
+                        is_anime_hint = (category or "").lower() == "anime" or "anime" in tags.lower()
+                        matched_series = lib_index.find_sonarr_series(title)
+                        if not matched_series and (is_anime_hint or "[" in title):
+                            aliases = await lib_index.lookup_anilist_titles(title)
+                            matched_series = lib_index.find_sonarr_series(title, aliases=aliases)
+                        if matched_series and matched_series.get("id") is not None:
+                            await self._ensure_sonarr_episodes(client, lib_index, int(matched_series["id"]))
+                        lib_match = await lib_index.match_item(
+                            title,
+                            local_path=content_path or save_path,
+                            is_anime_hint=is_anime_hint,
+                            sonarr_series_id=matched_series.get("id") if matched_series else None,
+                        )
+                        in_lib = lib_match is not None
+                        folder_status, folder_detail = verify_folder_placement(
+                            content_path,
+                            save_path,
+                            category,
+                            "qbittorrent",
+                            downloads_dir=dl_dir,
+                            media_dirs=self.settings.media_dirs,
+                        )
+
+                        safe_to_delete = bool(
+                            lib_match
+                            and lib_match.match_kind in ("exact_hardlink", "exact_file")
+                            and lib_match.matched_path
+                        )
+
+                        age_sec = (now_ts - added_on) if added_on else 0
+                        is_phantom = (
+                            state_l in ("missingfiles", "error", "unknown")
+                            or (state_l in ("stalleddl", "metadl") and dlspeed == 0 and age_sec > 1800)
+                            or safe_to_delete
+                        )
+
+                        reasons: list[str] = []
+                        if category:
+                            reasons.append(f"Category: {category}")
+                        elif tags:
+                            reasons.append(f"Tags: {tags}")
+                        else:
+                            reasons.append("Manual qBittorrent download")
+
+                        if folder_status == "wrong_folder":
+                            reasons.append("Wrong folder")
+
+                        diagnosis: str | None = None
+                        fix_action: dict[str, Any] | None = None
+                        bucket: str = "downloading"
+
+                        if state_l == "missingfiles":
+                            bucket = "queued"
+                            reasons.append("Files missing on disk (phantom)")
+                            diagnosis = "Torrent files are missing on disk (likely moved or deleted outside qBittorrent)."
+                            fix_action = {"action": "delete", "label": "Remove Phantom", "source": "qbittorrent", "payload": {"hashes": t.get("hash", ""), "delete_files": False}}
+                        elif state_l == "error":
+                            bucket = "queued"
+                            reasons.append("Torrent error")
+                            diagnosis = "qBittorrent reported a disk or tracker error for this torrent."
+                            fix_action = {"action": "recheck", "label": "Force Recheck", "source": "qbittorrent", "payload": {"hashes": t.get("hash", "")}}
+                        elif state_l in ("stalleddl", "metadl") and dlspeed == 0:
+                            bucket = "queued"
+                            reasons.append("Stalled — waiting for metadata/seeds")
+                            diagnosis = (
+                                "0 seeds available right now — no peers have the full file."
+                                if seeds == 0
+                                else f"Connected to {seeds} seed(s) but 0 B/s — try Force Resume or check VPN/port."
                             )
+                            fix_action = {"action": "force_resume", "label": "Force Resume", "source": "qbittorrent", "payload": {"hashes": t.get("hash", "")}}
+                        elif state_l in ("pauseddl", "stoppeddl"):
+                            bucket = "queued"
+                            reasons.append("Paused")
+                            diagnosis = "Download is paused in qBittorrent."
+                            fix_action = {"action": "resume", "label": "Resume", "source": "qbittorrent", "payload": {"hashes": t.get("hash", "")}}
+                        elif state_l in ("queueddl", "checkingdl", "checkingresumedata", "allocating"):
+                            bucket = "queued"
+                            reasons.append("In queue / checking")
+                            diagnosis = "Waiting in qBittorrent's active download queue or verifying chunks."
+                            fix_action = {"action": "force_resume", "label": "Force Start", "source": "qbittorrent", "payload": {"hashes": t.get("hash", "")}}
+                        elif safe_to_delete and lib_match:
+                            reasons.append(f"Safe to Delete ({lib_match.match_kind.replace('_', ' ')})")
+                            diagnosis = f"{lib_match.detail} Library file: {lib_match.matched_path}"
+                            fix_action = {
+                                "action": "delete",
+                                "label": "Safe to Delete",
+                                "source": "qbittorrent",
+                                "payload": {
+                                    "hashes": t.get("hash", ""),
+                                    "delete_files": not lib_match.is_hardlink,
+                                },
+                            }
+                        elif progress >= 99.9 and not in_lib:
+                            reasons.append("Completed — not matched in library yet")
+                            diagnosis = "Download finished, but no matching file was found in your library folders yet (waiting on Radarr/Sonarr import or manual download)."
+                            if category in ("radarr", "sonarr"):
+                                fix_action = {"action": "arr_rescan", "label": f"Rescan {category.capitalize()}", "source": category, "payload": {}}
+                        elif in_lib and lib_match:
+                            reasons.append("Matching title already in library")
+                            diagnosis = f"{lib_match.detail} Existing copy: {lib_match.matched_path} — still downloading ({progress}%), verify if upgrading quality."
 
-                            # Build human-readable "Why" explanation + actionable diagnosis
-                            reasons: list[str] = []
-                            if category:
-                                reasons.append(f"Category: {category}")
-                            elif tags:
-                                reasons.append(f"Tags: {tags}")
-                            else:
-                                reasons.append("Manual qBittorrent download")
+                        if folder_status == "wrong_folder":
+                            diagnosis = f"{folder_detail}" + (f" · {diagnosis}" if diagnosis else "")
 
-                            diagnosis: str | None = None
-                            fix_action: dict[str, Any] | None = None
-                            bucket: str = "downloading"
-
-                            if state_l == "missingfiles":
-                                bucket = "queued"
-                                reasons.append("Files missing on disk (phantom)")
-                                diagnosis = "Torrent files are missing on disk (likely moved or deleted outside qBittorrent)."
-                                fix_action = {"action": "delete", "label": "Remove Phantom", "source": "qbittorrent", "payload": {"hashes": t.get("hash", ""), "delete_files": False}}
-                            elif state_l == "error":
-                                bucket = "queued"
-                                reasons.append("Torrent error")
-                                diagnosis = "qBittorrent reported a disk or tracker error for this torrent."
-                                fix_action = {"action": "recheck", "label": "Force Recheck", "source": "qbittorrent", "payload": {"hashes": t.get("hash", "")}}
-                            elif state_l in ("stalleddl", "metadl") and dlspeed == 0:
-                                bucket = "queued"
-                                reasons.append("Stalled — waiting for metadata/seeds")
-                                diagnosis = (
-                                    "0 seeds available right now — no peers have the full file."
-                                    if seeds == 0
-                                    else f"Connected to {seeds} seed(s) but 0 B/s — try Force Resume or check VPN/port."
-                                )
-                                fix_action = {"action": "force_resume", "label": "Force Resume", "source": "qbittorrent", "payload": {"hashes": t.get("hash", "")}}
-                            elif state_l in ("pauseddl", "stoppeddl"):
-                                bucket = "queued"
-                                reasons.append("Paused")
-                                diagnosis = "Download is paused in qBittorrent."
-                                fix_action = {"action": "resume", "label": "Resume", "source": "qbittorrent", "payload": {"hashes": t.get("hash", "")}}
-                            elif state_l in ("queueddl", "checkingdl", "checkingresumedata", "allocating"):
-                                bucket = "queued"
-                                reasons.append("In queue / checking")
-                                diagnosis = "Waiting in qBittorrent's active download queue or verifying chunks."
-                                fix_action = {"action": "force_resume", "label": "Force Start", "source": "qbittorrent", "payload": {"hashes": t.get("hash", "")}}
-                            elif progress >= 99.9 and in_lib:
-                                reasons.append("Completed & already copied into library")
-                                diagnosis = "Already imported into your media library; still in qBittorrent for seeding."
-                            elif progress >= 99.9 and not in_lib:
-                                reasons.append("Completed — not matched in library yet")
-                                diagnosis = "Download finished, but no matching file was found in your library folders yet (waiting on Radarr/Sonarr import or manual download)."
-                                if category in ("radarr", "sonarr"):
-                                    fix_action = {"action": "arr_rescan", "label": f"Rescan {category.capitalize()}", "source": category, "payload": {}}
-                            elif in_lib:
-                                reasons.append("Matching title already in library")
-
-                            items.append(
-                                DownloadItem(
-                                    id=t.get("hash", ""),
-                                    source="qbittorrent",
-                                    title=title,
-                                    status=state,
-                                    progress=progress,
-                                    size_bytes=int(t.get("size", 0) or 0),
-                                    downloaded_bytes=int(t.get("downloaded", 0) or 0),
-                                    download_speed_bps=dlspeed,
-                                    upload_speed_bps=int(t.get("upspeed", 0) or 0),
-                                    eta_seconds=None if eta is None or eta >= 8640000 else int(eta),
-                                    category=category,
-                                    media_label=None,
-                                    reason=" · ".join(reasons),
-                                    diagnosis=diagnosis,
-                                    bucket=bucket,  # type: ignore[arg-type]
-                                    fix_action=fix_action,
-                                    added_at=added_on,
-                                    in_library=in_lib,
-                                    is_phantom=is_phantom,
-                                    seeds=seeds,
-                                    ratio=ratio,
-                                )
+                        items.append(
+                            DownloadItem(
+                                id=t.get("hash", ""),
+                                source="qbittorrent",
+                                title=title,
+                                status=state,
+                                progress=progress,
+                                size_bytes=int(t.get("size", 0) or 0),
+                                downloaded_bytes=int(t.get("downloaded", 0) or 0),
+                                download_speed_bps=dlspeed,
+                                upload_speed_bps=int(t.get("upspeed", 0) or 0),
+                                eta_seconds=None if eta is None or eta >= 8640000 else int(eta),
+                                category=category,
+                                media_label=None,
+                                reason=" · ".join(reasons),
+                                diagnosis=diagnosis,
+                                bucket=bucket,  # type: ignore[arg-type]
+                                fix_action=fix_action,
+                                added_at=added_on,
+                                in_library=in_lib,
+                                is_phantom=is_phantom,
+                                seeds=seeds,
+                                ratio=ratio,
+                                matched_library_path=lib_match.matched_path if lib_match else None,
+                                match_kind=lib_match.match_kind if lib_match else None,
+                                folder_status=folder_status,  # type: ignore[arg-type]
+                                folder_detail=folder_detail,
+                                safe_to_delete=safe_to_delete,
+                                save_path=content_path or save_path,
                             )
-                except Exception:
-                    pass
+                        )
+            except Exception:
+                pass
 
-            for source in ("sonarr", "radarr"):
-                url, api_key = self._resolve_endpoint(source)
-                if not url or not api_key:
-                    continue
+        for source in ("sonarr", "radarr"):
+            url, api_key = self._resolve_endpoint(source)
+            if not url or not api_key:
+                continue
+            try:
+                base = url.rstrip("/")
+                params: dict[str, Any] = {"pageSize": 50}
+                if source == "sonarr":
+                    params["includeSeries"] = "true"
+                    params["includeEpisode"] = "true"
+                else:
+                    params["includeMovie"] = "true"
+
+                resp = await client.get(
+                    f"{base}/api/v3/queue",
+                    headers={"X-Api-Key": api_key, "Host": "localhost"},
+                    params=params,
+                )
+                if resp.status_code == 200:
+                    for r in resp.json().get("records", []):
+                        size = int(r.get("size", 0) or 0)
+                        left = int(r.get("sizeleft", 0) or 0)
+                        done = max(0, size - left)
+                        pct = round((done / size) * 100.0, 1) if size > 0 else 0.0
+                        title = r.get("title", "Unknown")
+                        added_ts = _parse_iso_to_epoch(r.get("added"))
+                        output_path = (r.get("outputPath") or "").strip() or None
+
+                        media_label = None
+                        is_anime_series = False
+                        series_obj: dict[str, Any] = {}
+                        ep_obj: dict[str, Any] = {}
+                        movie_obj: dict[str, Any] = {}
+                        if source == "sonarr":
+                            series_obj = r.get("series") or {}
+                            ep_obj = r.get("episode") or {}
+                            s_title = series_obj.get("title")
+                            is_anime_series = str(series_obj.get("seriesType") or "").lower() == "anime"
+                            if series_obj.get("id") is not None:
+                                await self._ensure_sonarr_episodes(client, lib_index, int(series_obj["id"]))
+                            if s_title:
+                                sn = ep_obj.get("seasonNumber")
+                                en = ep_obj.get("episodeNumber")
+                                ep_code = f" S{int(sn):02d}E{int(en):02d}" if sn is not None and en is not None else ""
+                                media_label = f"{s_title}{ep_code}"
+                        else:
+                            movie_obj = r.get("movie") or {}
+                            m_title = movie_obj.get("title")
+                            if m_title:
+                                yr = movie_obj.get("year")
+                                media_label = f"{m_title} ({yr})" if yr else m_title
+
+                        tracked_status = str(r.get("trackedDownloadStatus") or "").lower()
+                        tracked_state = str(r.get("trackedDownloadState") or "").lower()
+                        error_msg = (r.get("errorMessage") or "").strip()
+                        msg_parts: list[str] = []
+                        for sm in r.get("statusMessages") or []:
+                            if isinstance(sm, dict):
+                                t_msg = sm.get("title")
+                                if t_msg:
+                                    msg_parts.append(str(t_msg))
+                                for m in sm.get("messages") or []:
+                                    if m:
+                                        msg_parts.append(str(m))
+
+                        lib_match = await lib_index.match_item(
+                            title,
+                            local_path=output_path,
+                            media_label=media_label,
+                            is_anime_hint=is_anime_series,
+                            sonarr_series_id=series_obj.get("id") if source == "sonarr" else None,
+                            sonarr_episode=ep_obj if source == "sonarr" else None,
+                            radarr_movie=movie_obj if source == "radarr" else None,
+                        )
+                        in_lib = lib_match is not None
+                        folder_status, folder_detail = verify_folder_placement(
+                            output_path,
+                            None,
+                            source,
+                            source,
+                            downloads_dir=dl_dir,
+                            media_dirs=self.settings.media_dirs,
+                        )
+                        safe_to_delete = bool(
+                            lib_match
+                            and lib_match.match_kind in ("exact_hardlink", "exact_file")
+                            and lib_match.matched_path
+                        )
+
+                        reason_parts = [f"Auto-requested by {source.capitalize()}"]
+                        if error_msg:
+                            reason_parts.append(error_msg)
+                        elif msg_parts:
+                            reason_parts.append(msg_parts[0])
+                        elif tracked_state:
+                            reason_parts.append(tracked_state)
+
+                        is_phantom = (
+                            tracked_status in ("warning", "error")
+                            or bool(error_msg)
+                            or tracked_state in ("importfailed", "importblocked", "ignored")
+                            or safe_to_delete
+                        )
+                        q_status_l = str(r.get("status", "queued")).lower()
+                        arr_bucket = "downloading" if q_status_l == "downloading" and not is_phantom else "queued"
+                        arr_diagnosis = error_msg or ("; ".join(msg_parts) if msg_parts else None)
+                        if safe_to_delete and lib_match:
+                            arr_diagnosis = f"{lib_match.detail} Library file: {lib_match.matched_path}"
+                        elif not arr_diagnosis and arr_bucket == "queued":
+                            arr_diagnosis = f"Queued in {source.capitalize()} ({tracked_state or q_status_l})."
+                        arr_fix: dict[str, Any] | None = None
+                        if safe_to_delete:
+                            arr_fix = {
+                                "action": "delete",
+                                "label": "Safe to Delete",
+                                "source": source,
+                                "payload": {"id": str(r.get("id", "")), "delete_files": not (lib_match and lib_match.is_hardlink), "blocklist": False},
+                            }
+                        elif is_phantom:
+                            arr_fix = {
+                                "action": "delete",
+                                "label": "Remove & Blocklist",
+                                "source": source,
+                                "payload": {"id": str(r.get("id", "")), "delete_files": True, "blocklist": True},
+                            }
+
+                        items.append(
+                            DownloadItem(
+                                id=str(r.get("id", "")),
+                                source=source,  # type: ignore[arg-type]
+                                title=title,
+                                status=r.get("status", "queued"),
+                                progress=pct,
+                                size_bytes=size,
+                                downloaded_bytes=done,
+                                download_speed_bps=0,
+                                eta_seconds=None,
+                                category=source,
+                                media_label=media_label,
+                                reason=" · ".join(reason_parts),
+                                diagnosis=arr_diagnosis,
+                                bucket=arr_bucket,  # type: ignore[arg-type]
+                                fix_action=arr_fix,
+                                added_at=added_ts,
+                                in_library=in_lib,
+                                is_phantom=is_phantom,
+                                matched_library_path=lib_match.matched_path if lib_match else None,
+                                match_kind=lib_match.match_kind if lib_match else None,
+                                folder_status=folder_status if output_path else None,  # type: ignore[arg-type]
+                                folder_detail=folder_detail if output_path else None,
+                                safe_to_delete=safe_to_delete,
+                                save_path=output_path,
+                            )
+                        )
+            except Exception:
+                pass
+
+        # 3. Seerr Requested Media (Requested bucket)
+        seerr_url, seerr_key = self._resolve_endpoint("seerr")
+        if seerr_url and seerr_key:
+            radarr_by_tmdb: dict[int, dict[str, Any]] = {}
+            radarr_url, radarr_key = self._resolve_endpoint("radarr")
+            if radarr_url and radarr_key:
                 try:
-                    base = url.rstrip("/")
-                    params: dict[str, Any] = {"pageSize": 50}
-                    if source == "sonarr":
-                        params["includeSeries"] = "true"
-                        params["includeEpisode"] = "true"
-                    else:
-                        params["includeMovie"] = "true"
-
-                    resp = await client.get(
-                        f"{base}/api/v3/queue",
-                        headers={"X-Api-Key": api_key, "Host": "localhost"},
-                        params=params,
+                    rm_r = await client.get(
+                        f"{radarr_url}/api/v3/movie",
+                        headers={"X-Api-Key": radarr_key, "Host": "localhost"},
                     )
-                    if resp.status_code == 200:
-                        for r in resp.json().get("records", []):
-                            size = int(r.get("size", 0) or 0)
-                            left = int(r.get("sizeleft", 0) or 0)
-                            done = max(0, size - left)
-                            pct = round((done / size) * 100.0, 1) if size > 0 else 0.0
-                            title = r.get("title", "Unknown")
-                            added_ts = _parse_iso_to_epoch(r.get("added"))
-
-                            media_label = None
-                            if source == "sonarr":
-                                series = r.get("series") or {}
-                                ep = r.get("episode") or {}
-                                s_title = series.get("title")
-                                if s_title:
-                                    sn = ep.get("seasonNumber")
-                                    en = ep.get("episodeNumber")
-                                    ep_code = f" S{int(sn):02d}E{int(en):02d}" if sn is not None and en is not None else ""
-                                    media_label = f"{s_title}{ep_code}"
-                            else:
-                                movie = r.get("movie") or {}
-                                m_title = movie.get("title")
-                                if m_title:
-                                    yr = movie.get("year")
-                                    media_label = f"{m_title} ({yr})" if yr else m_title
-
-                            tracked_status = str(r.get("trackedDownloadStatus") or "").lower()
-                            tracked_state = str(r.get("trackedDownloadState") or "").lower()
-                            error_msg = (r.get("errorMessage") or "").strip()
-                            msg_parts: list[str] = []
-                            for sm in r.get("statusMessages") or []:
-                                if isinstance(sm, dict):
-                                    t_msg = sm.get("title")
-                                    if t_msg:
-                                        msg_parts.append(str(t_msg))
-                                    for m in sm.get("messages") or []:
-                                        if m:
-                                            msg_parts.append(str(m))
-
-                            reason_parts = [f"Auto-requested by {source.capitalize()}"]
-                            if error_msg:
-                                reason_parts.append(error_msg)
-                            elif msg_parts:
-                                reason_parts.append(msg_parts[0])
-                            elif tracked_state:
-                                reason_parts.append(tracked_state)
-
-                            in_lib = _matches_library(media_label or title, library_index)
-                            is_phantom = (
-                                tracked_status in ("warning", "error")
-                                or bool(error_msg)
-                                or tracked_state in ("importfailed", "importblocked", "ignored")
-                            )
-                            q_status_l = str(r.get("status", "queued")).lower()
-                            arr_bucket = "downloading" if q_status_l == "downloading" and not is_phantom else "queued"
-                            arr_diagnosis = error_msg or ("; ".join(msg_parts) if msg_parts else None)
-                            if not arr_diagnosis and arr_bucket == "queued":
-                                arr_diagnosis = f"Queued in {source.capitalize()} ({tracked_state or q_status_l})."
-                            arr_fix: dict[str, Any] | None = None
-                            if is_phantom:
-                                arr_fix = {
-                                    "action": "delete",
-                                    "label": "Remove & Blocklist",
-                                    "source": source,
-                                    "payload": {"id": str(r.get("id", "")), "delete_files": True, "blocklist": True},
-                                }
-
-                            items.append(
-                                DownloadItem(
-                                    id=str(r.get("id", "")),
-                                    source=source,  # type: ignore[arg-type]
-                                    title=title,
-                                    status=r.get("status", "queued"),
-                                    progress=pct,
-                                    size_bytes=size,
-                                    downloaded_bytes=done,
-                                    download_speed_bps=0,
-                                    eta_seconds=None,
-                                    category=source,
-                                    media_label=media_label,
-                                    reason=" · ".join(reason_parts),
-                                    diagnosis=arr_diagnosis,
-                                    bucket=arr_bucket,  # type: ignore[arg-type]
-                                    fix_action=arr_fix,
-                                    added_at=added_ts,
-                                    in_library=in_lib,
-                                    is_phantom=is_phantom,
-                                )
-                            )
+                    if rm_r.status_code == 200 and isinstance(rm_r.json(), list):
+                        for rm in rm_r.json():
+                            if isinstance(rm, dict) and rm.get("tmdbId") is not None:
+                                radarr_by_tmdb[int(rm["tmdbId"])] = rm
                 except Exception:
                     pass
 
-            # 3. Seerr Requested Media (Requested bucket)
-            seerr_url, seerr_key = self._resolve_endpoint("seerr")
-            if seerr_url and seerr_key:
-                try:
-                    req_r = await client.get(
-                        f"{seerr_url}/api/v1/request",
-                        headers={"X-Api-Key": seerr_key},
-                        params={"take": 25, "sort": "added"},
-                    )
-                    if req_r.status_code == 200:
-                        for req in req_r.json().get("results", []):
-                            media = req.get("media") or {}
-                            mtype = str(req.get("type") or media.get("mediaType") or "movie").lower()
-                            tmdb_id = media.get("tmdbId")
-                            req_status = int(req.get("status") or 1)
-                            media_status = int(media.get("status") or 1)
-                            # Seerr request status: 1=Pending, 2=Approved, 3=Declined, 4=Failed
-                            # Media status: 1=Unknown, 2=Pending, 3=Processing, 4=Partial, 5=Available
-                            if media_status == 5:
-                                continue  # Already in library/available
-                            title = f"{mtype.capitalize()} #{tmdb_id or req.get('id')}"
-                            if tmdb_id:
-                                try:
-                                    det_r = await client.get(
-                                        f"{seerr_url}/api/v1/{'tv' if mtype == 'tv' else 'movie'}/{tmdb_id}",
-                                        headers={"X-Api-Key": seerr_key},
-                                    )
-                                    if det_r.status_code == 200:
-                                        det = det_r.json()
-                                        title = det.get("title") or det.get("name") or title
-                                except Exception:
-                                    pass
-                            req_by = (req.get("requestedBy") or {}).get("displayName") or "User"
-                            status_label = {1: "pending", 2: "approved", 3: "declined", 4: "failed"}.get(req_status, "pending")
-                            if req_status == 1:
-                                diag = "Waiting for admin approval in Seerr before Radarr/Sonarr searches for it."
-                                fix = {"action": "seerr_approve", "label": "Approve Request", "source": "seerr", "payload": {"id": str(req.get("id", ""))}}
-                            elif req_status == 3:
-                                diag = "Request was declined in Seerr."
-                                fix = None
-                            elif req_status == 4:
-                                diag = "Request failed to send to Radarr/Sonarr — check Connections & API."
-                                fix = None
-                            else:
-                                target_arr = "sonarr" if mtype == "tv" else "radarr"
-                                diag = f"Approved in Seerr — waiting for {target_arr.capitalize()} to grab a release."
-                                fix = {"action": "arr_search", "label": f"Search in {target_arr.capitalize()}", "source": target_arr, "payload": {}}
-
-                            items.append(
-                                DownloadItem(
-                                    id=str(req.get("id", "")),
-                                    source="seerr",
-                                    title=title,
-                                    status=status_label,
-                                    progress=0.0,
-                                    size_bytes=0,
-                                    downloaded_bytes=0,
-                                    download_speed_bps=0,
-                                    category=mtype,
-                                    media_label=f"Requested by {req_by}",
-                                    reason=f"Seerr {status_label} · {mtype.upper()}",
-                                    diagnosis=diag,
-                                    bucket="requested",
-                                    fix_action=fix,
-                                    added_at=_parse_iso_to_epoch(req.get("createdAt")),
-                                    in_library=False,
-                                    is_phantom=False,
+            try:
+                req_r = await client.get(
+                    f"{seerr_url}/api/v1/request",
+                    headers={"X-Api-Key": seerr_key},
+                    params={"take": 25, "sort": "added"},
+                )
+                if req_r.status_code == 200:
+                    for req in req_r.json().get("results", []):
+                        media = req.get("media") or {}
+                        mtype = str(req.get("type") or media.get("mediaType") or "movie").lower()
+                        tmdb_id = media.get("tmdbId")
+                        req_status = int(req.get("status") or 1)
+                        media_status = int(media.get("status") or 1)
+                        if media_status == 5:
+                            continue  # Already in library/available
+                        title = f"{mtype.capitalize()} #{tmdb_id or req.get('id')}"
+                        if tmdb_id:
+                            try:
+                                det_r = await client.get(
+                                    f"{seerr_url}/api/v1/{'tv' if mtype == 'tv' else 'movie'}/{tmdb_id}",
+                                    headers={"X-Api-Key": seerr_key},
                                 )
+                                if det_r.status_code == 200:
+                                    det = det_r.json()
+                                    title = det.get("title") or det.get("name") or title
+                            except Exception:
+                                pass
+                        lib_match = await lib_index.match_item(title, is_anime_hint=(mtype == "tv"))
+                        req_by = (req.get("requestedBy") or {}).get("displayName") or "User"
+                        status_label = {1: "pending", 2: "approved", 3: "declined", 4: "failed"}.get(req_status, "pending")
+                        release_stage: str | None = None
+                        if lib_match:
+                            diag = f"Already found in library ({lib_match.matched_path}) — Seerr status may still be syncing."
+                            fix = None
+                        elif req_status == 1:
+                            diag = "Waiting for admin approval in Seerr before Radarr/Sonarr searches for it."
+                            fix = {"action": "seerr_approve", "label": "Approve Request", "source": "seerr", "payload": {"id": str(req.get("id", ""))}}
+                        elif req_status == 3:
+                            diag = "Request was declined in Seerr."
+                            fix = None
+                        elif req_status == 4:
+                            diag = "Request failed to send to Radarr/Sonarr — check Connections & API."
+                            fix = None
+                        else:
+                            target_arr = "sonarr" if mtype == "tv" else "radarr"
+                            diag = f"Approved in Seerr — waiting for {target_arr.capitalize()} to grab a release."
+                            fix = {"action": "arr_search", "label": f"Search in {target_arr.capitalize()}", "source": target_arr, "payload": {}}
+                            if mtype == "movie" and tmdb_id is not None:
+                                rm = radarr_by_tmdb.get(int(tmdb_id))
+                                if rm and not rm.get("hasFile"):
+                                    stage_badge, stage_diag = _format_radarr_release_stage(rm)
+                                    if stage_badge and stage_diag:
+                                        release_stage = stage_badge
+                                        diag = stage_diag
+                                    elif rm.get("monitored") is False:
+                                        diag = "Movie is unmonitored in Radarr — enable monitoring to start downloading."
+
+                        items.append(
+                            DownloadItem(
+                                id=str(req.get("id", "")),
+                                source="seerr",
+                                title=title,
+                                status=status_label,
+                                progress=0.0,
+                                size_bytes=0,
+                                downloaded_bytes=0,
+                                download_speed_bps=0,
+                                category=mtype,
+                                media_label=f"Requested by {req_by}",
+                                reason=f"Seerr {status_label} · {mtype.upper()}",
+                                diagnosis=diag,
+                                release_stage=release_stage,
+                                bucket="requested",
+                                fix_action=fix,
+                                added_at=_parse_iso_to_epoch(req.get("createdAt")),
+                                in_library=lib_match is not None,
+                                is_phantom=False,
+                                matched_library_path=lib_match.matched_path if lib_match else None,
+                                match_kind=lib_match.match_kind if lib_match else None,
+                                safe_to_delete=False,
                             )
-                except Exception:
-                    pass
+                        )
+            except Exception:
+                pass
         return items
+
+    async def scan_queue_and_downloads(self, downloads_path: str | None = None) -> dict[str, Any]:
+        """Smart queue & downloads scanner: checks active queue items, folder placement, and leftover files."""
+        dl_dir = self._find_downloads_dir(downloads_path)
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            lib_index = await self._build_enriched_library_index(client, dl_dir)
+            queue_items = await self._collect_downloads(client, lib_index, dl_dir)
+
+            safe_to_delete: list[dict[str, Any]] = []
+            needs_attention: list[dict[str, Any]] = []
+            tracked_paths: set[str] = set()
+            total_reclaimable = 0
+            wrong_folder_count = 0
+
+            for it in queue_items:
+                if it.save_path:
+                    tracked_paths.add(it.save_path.rstrip("/\\").lower())
+                if it.folder_status == "wrong_folder":
+                    wrong_folder_count += 1
+
+                entry = {
+                    "id": it.id,
+                    "source": it.source,
+                    "title": it.media_label or it.title,
+                    "raw_title": it.title,
+                    "status": it.status,
+                    "progress": it.progress,
+                    "size_bytes": it.size_bytes,
+                    "is_hardlink": it.match_kind == "exact_hardlink",
+                    "matched_library_path": it.matched_library_path,
+                    "match_kind": it.match_kind,
+                    "folder_status": it.folder_status or "unknown",
+                    "folder_detail": it.folder_detail or "No folder path reported",
+                    "explanation": it.diagnosis or it.reason or "Active queue item.",
+                    "path": it.save_path,
+                    "safe_to_delete": it.safe_to_delete,
+                    "fix_action": it.fix_action,
+                }
+                if it.safe_to_delete and it.matched_library_path:
+                    if entry["is_hardlink"] is False:
+                        total_reclaimable += it.size_bytes
+                    safe_to_delete.append(entry)
+                else:
+                    needs_attention.append(entry)
+
+            # Also check unattached files sitting in Downloads folder not tied to any active queue entry
+            if dl_dir and dl_dir.exists():
+                stack = [dl_dir]
+                while stack:
+                    cur = stack.pop()
+                    try:
+                        with os.scandir(cur) as it:
+                            for entry in it:
+                                try:
+                                    if entry.is_symlink():
+                                        continue
+                                    p = Path(entry.path).resolve()
+                                    if not self._is_within_roots(p):
+                                        continue
+                                    if entry.is_dir(follow_symlinks=False):
+                                        stack.append(p)
+                                    elif entry.is_file(follow_symlinks=False):
+                                        p_str = str(p)
+                                        p_low = p_str.lower()
+                                        if any(
+                                            p_low == tp or p_low.startswith(tp + "/") or p_low.startswith(tp + "\\")
+                                            for tp in tracked_paths
+                                        ):
+                                            continue
+                                        st = entry.stat(follow_symlinks=False)
+                                        if st.st_size < 1024 * 1024 and not entry.name.lower().endswith((".!qb", ".part", ".tmp")):
+                                            continue
+                                        is_anime_hint = "anime" in p_low or "[" in entry.name
+                                        matched_series = lib_index.find_sonarr_series(entry.name)
+                                        if not matched_series and is_anime_hint:
+                                            aliases = await lib_index.lookup_anilist_titles(entry.name)
+                                            matched_series = lib_index.find_sonarr_series(entry.name, aliases=aliases)
+                                        if matched_series and matched_series.get("id") is not None:
+                                            await self._ensure_sonarr_episodes(client, lib_index, int(matched_series["id"]))
+
+                                        lib_match = await lib_index.match_item(
+                                            entry.name,
+                                            local_path=p_str,
+                                            is_anime_hint=is_anime_hint,
+                                            sonarr_series_id=matched_series.get("id") if matched_series else None,
+                                        )
+                                        is_confirmed_safe = bool(
+                                            lib_match
+                                            and lib_match.match_kind in ("exact_hardlink", "exact_file")
+                                            and lib_match.matched_path
+                                        )
+                                        if is_confirmed_safe and lib_match:
+                                            if not lib_match.is_hardlink:
+                                                total_reclaimable += st.st_size
+                                            safe_to_delete.append(
+                                                {
+                                                    "id": f"file:{p_str}",
+                                                    "source": "disk",
+                                                    "title": entry.name,
+                                                    "raw_title": entry.name,
+                                                    "status": "unattached",
+                                                    "progress": 100.0,
+                                                    "size_bytes": st.st_size,
+                                                    "is_hardlink": lib_match.is_hardlink,
+                                                    "matched_library_path": lib_match.matched_path,
+                                                    "match_kind": lib_match.match_kind,
+                                                    "folder_status": "ok",
+                                                    "folder_detail": f"Leftover in {p.parent}",
+                                                    "explanation": f"Confirmed in library ({lib_match.detail}). Safe to delete.",
+                                                    "path": p_str,
+                                                    "safe_to_delete": True,
+                                                    "fix_action": None,
+                                                }
+                                            )
+                                        elif lib_match:
+                                            needs_attention.append(
+                                                {
+                                                    "id": f"file:{p_str}",
+                                                    "source": "disk",
+                                                    "title": entry.name,
+                                                    "raw_title": entry.name,
+                                                    "status": "in_library_review",
+                                                    "progress": 100.0,
+                                                    "size_bytes": st.st_size,
+                                                    "is_hardlink": False,
+                                                    "matched_library_path": lib_match.matched_path,
+                                                    "match_kind": lib_match.match_kind,
+                                                    "folder_status": "ok",
+                                                    "folder_detail": f"In {p.parent}",
+                                                    "explanation": f"Title/API match in library ({lib_match.detail}) — manual review required (auto-delete requires exact file/hardlink match).",
+                                                    "path": p_str,
+                                                    "safe_to_delete": False,
+                                                    "fix_action": None,
+                                                }
+                                            )
+                                        else:
+                                            lname = entry.name.lower()
+                                            if lname.endswith((".!qb", ".part", ".tmp")):
+                                                why = "Incomplete download file (.!qb/.part/.tmp) with no active torrent."
+                                            elif p.suffix.lower() in VIDEO_AUDIO_EXTS:
+                                                why = "Unmatched media file in Downloads — not found in Sonarr/Radarr or library folders."
+                                            else:
+                                                why = "Supporting download file — not matched in library."
+                                            needs_attention.append(
+                                                {
+                                                    "id": f"file:{p_str}",
+                                                    "source": "disk",
+                                                    "title": entry.name,
+                                                    "raw_title": entry.name,
+                                                    "status": "unmatched",
+                                                    "progress": 100.0,
+                                                    "size_bytes": st.st_size,
+                                                    "is_hardlink": False,
+                                                    "matched_library_path": None,
+                                                    "match_kind": None,
+                                                    "folder_status": "ok",
+                                                    "folder_detail": f"In {p.parent}",
+                                                    "explanation": why,
+                                                    "path": p_str,
+                                                    "safe_to_delete": False,
+                                                    "fix_action": None,
+                                                }
+                                            )
+                                except OSError:
+                                    continue
+                    except OSError:
+                        continue
+
+        safe_to_delete.sort(key=lambda x: x.get("size_bytes", 0), reverse=True)
+        return {
+            "downloads_path": str(dl_dir) if dl_dir else None,
+            "safe_to_delete": safe_to_delete,
+            "needs_attention": needs_attention[:100],
+            "total_reclaimable_bytes": total_reclaimable,
+            "summary": {
+                "total_checked": len(safe_to_delete) + len(needs_attention),
+                "safe_count": len(safe_to_delete),
+                "attention_count": len(needs_attention),
+                "wrong_folder_count": wrong_folder_count,
+            },
+        }
 
     async def _post_qbit(
         self, client: httpx.AsyncClient, paths: list[str], data: dict[str, Any]
@@ -503,23 +925,23 @@ class DownloadsModule(AgentModule):
                         message=f"Removed item from {source.capitalize()} queue." if ok else f"Failed ({resp.status_code}).",
                     )
 
-        # 2. Bulk cleanup of phantom / already-in-library downloads
+        # 2. Bulk cleanup of phantom / safe-to-delete in-library downloads
         if action == "cleanup_stale":
             all_items = await self.list_downloads()
             qbit_hashes = [
                 i.id
                 for i in all_items
-                if i.source == "qbittorrent" and (i.is_phantom or (i.in_library and i.progress >= 99.9))
+                if i.source == "qbittorrent" and (i.safe_to_delete or i.is_phantom)
             ]
             arr_items = [
-                i for i in all_items if i.source in ("sonarr", "radarr") and i.is_phantom
+                i for i in all_items if i.source in ("sonarr", "radarr") and (i.safe_to_delete or i.is_phantom)
             ]
             if not qbit_hashes and not arr_items:
                 return ActionResult(
                     ok=True,
                     module=self.id,
                     action=action,
-                    message="No phantom or completed in-library downloads to clean up.",
+                    message="No safe-to-delete or phantom downloads to clean up.",
                 )
             delete_files = bool(payload.get("delete_files", False))
             removed = 0
@@ -537,13 +959,12 @@ class DownloadsModule(AgentModule):
                     if ok:
                         removed += len(qbit_hashes)
                 for item in arr_items:
-                    url = self.settings.sonarr_url if item.source == "sonarr" else self.settings.radarr_url
-                    api_key = self.settings.sonarr_api_key if item.source == "sonarr" else self.settings.radarr_api_key
+                    url, api_key = self._resolve_endpoint(item.source)
                     if not url or not api_key:
                         continue
                     resp = await client.delete(
                         f"{url.rstrip('/')}/api/v3/queue/{item.id}",
-                        headers={"X-Api-Key": api_key},
+                        headers={"X-Api-Key": api_key, "Host": "localhost"},
                         params={"removeFromClient": "true", "blocklist": "false"},
                     )
                     if resp.status_code in (200, 204):
@@ -552,7 +973,7 @@ class DownloadsModule(AgentModule):
                 ok=True,
                 module=self.id,
                 action=action,
-                message=f"Cleaned up {removed} phantom / in-library download(s).",
+                message=f"Cleaned up {removed} safe-to-delete / phantom download(s).",
             )
 
         # 3. qBittorrent individual actions

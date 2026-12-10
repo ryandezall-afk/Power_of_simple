@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from contextlib import asynccontextmanager
 from typing import Any
@@ -12,16 +13,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from app.auth import get_session_user_from_request, require_admin, require_auth, set_auth_manager, verify_token
-from app.auth_users import AuthManager
-from app.config import Settings, get_settings
-from app.db import AgentDB
-from app.events import EventBus
-from app.metrics_history import MetricsHistory, WindowType
-from app.models import ActionRequest, ActionResult, CapabilitiesResponse
+from app.core.auth import authenticate_websocket, get_session_user_from_request, require_admin, require_auth, set_auth_manager, verify_token
+from app.core.auth_users import AuthManager
+from app.core.bootstrap import AGENT_VERSION, MIN_APP_VERSION, print_first_boot_banner
+from app.core.config import Settings, get_settings
+from app.core.db import AgentDB
+from app.core.events import EventBus
+from app.core.metrics_history import MetricsHistory, WindowType
+from app.core.models import ActionRequest, ActionResult, CapabilitiesResponse
 from app.modules.base import AgentModule
 from app.modules.connections_mod import (
     autowire_targets,
+    delete_service_connection,
     get_service_connections,
     regenerate_service_api_key,
     update_service_connection,
@@ -182,8 +185,28 @@ async def lifespan(_: FastAPI):
     persisted_ap = agent_db.get_kv("auto_pair")
     if persisted_ap is not None:
         settings.auto_pair = persisted_ap.lower() == "true"
+    persisted_media = agent_db.get_kv("media_dirs")
+    if persisted_media is not None:
+        try:
+            parsed_media = json.loads(persisted_media)
+            if isinstance(parsed_media, list):
+                settings.media_dirs = [str(x).strip() for x in parsed_media if str(x).strip()]
+        except Exception:
+            pass
+    persisted_dl = agent_db.get_kv("downloads_dir")
+    if persisted_dl is not None:
+        settings.downloads_dir = persisted_dl.strip() or None
     print(f"[Power of Simple Agent] Server '{settings.server_name}' starting on {settings.host}:{settings.port}")
-    print(f"[Power of Simple Agent] API Key: {settings.api_key}")
+    if settings._first_boot:
+        print_first_boot_banner(
+            server_name=settings.server_name,
+            api_key=settings.api_key,
+            port=settings.port,
+            config_path=settings.config_path,
+            public_url=settings.public_url,
+        )
+    else:
+        print(f"[Power of Simple Agent] Loaded config from {settings.config_path}")
     event_bus.record("agent.started", {"message": f"Agent '{settings.server_name}' started", "ok": True})
     task = asyncio.create_task(_telemetry_loop())
     sampler_task = asyncio.create_task(_history_sampler_loop())
@@ -201,25 +224,63 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="Power of Simple — Server Agent",
-    version="0.1.0",
+    version=AGENT_VERSION,
     lifespan=lifespan,
 )
 
+_raw_cors = [o.strip() for o in settings.cors_origins if o.strip()]
+_has_wildcard_cors = "*" in _raw_cors
+_explicit_cors_origins = [o for o in _raw_cors if o != "*"]
+_cors_wildcard_only = _has_wildcard_cors and not _explicit_cors_origins
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origins,
-    allow_credentials=True,
+    allow_origins=["*"] if _cors_wildcard_only else _explicit_cors_origins,
+    allow_credentials=not _cors_wildcard_only,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
+def _is_https_request(request: Request) -> bool:
+    forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    if forwarded_proto == "https":
+        return True
+    forwarded_ssl = (request.headers.get("x-forwarded-ssl") or "").strip().lower()
+    if forwarded_ssl == "on":
+        return True
+    return request.url.scheme == "https"
+
+
+def _set_session_cookie(response: Response, request: Request, token: str) -> None:
+    response.set_cookie(
+        key="pos_session",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+        max_age=7 * 86400,
+        path="/",
+    )
+
+
+@app.get("/version")
+@app.get("/api/version")
+async def version_info() -> dict[str, str]:
+    return {
+        "version": AGENT_VERSION,
+        "min_app_version": MIN_APP_VERSION,
+    }
+
+
+@app.get("/health")
 @app.get("/api/health")
 async def health(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
     return {
         "ok": True,
         "server_name": cfg.server_name,
-        "version": "0.1.0",
+        "version": AGENT_VERSION,
+        "min_app_version": MIN_APP_VERSION,
         "auto_pair": cfg.auto_pair,
     }
 
@@ -248,19 +309,12 @@ async def auth_status(request: Request) -> dict[str, Any]:
 
 
 @app.post("/api/auth/setup")
-async def auth_setup(body: dict[str, Any], response: Response) -> dict[str, Any]:
+async def auth_setup(body: dict[str, Any], request: Request, response: Response) -> dict[str, Any]:
     try:
         res = auth_manager.setup_admin(str(body.get("username", "")), str(body.get("password", "")))
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    response.set_cookie(
-        key="pos_session",
-        value=res["token"],
-        httponly=True,
-        samesite="lax",
-        max_age=7 * 86400,
-        path="/",
-    )
+    _set_session_cookie(response, request, res["token"])
     event_bus.record("auth.setup", {"message": f"Admin account '{res['user']['username']}' created", "ok": True})
     return {"ok": True, "user": res["user"], "token": res["token"]}
 
@@ -274,14 +328,7 @@ async def auth_login(body: dict[str, Any], request: Request, response: Response)
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
-    response.set_cookie(
-        key="pos_session",
-        value=res["token"],
-        httponly=True,
-        samesite="lax",
-        max_age=7 * 86400,
-        path="/",
-    )
+    _set_session_cookie(response, request, res["token"])
     event_bus.record("auth.login", {"message": f"User '{res['user']['username']}' signed in", "ok": True})
     return {"ok": True, "user": res["user"], "token": res["token"]}
 
@@ -290,12 +337,17 @@ async def auth_login(body: dict[str, Any], request: Request, response: Response)
 async def auth_logout(request: Request, response: Response) -> dict[str, Any]:
     raw = request.cookies.get("pos_session") or request.headers.get("X-Session-Token")
     auth_manager.logout(raw)
-    response.delete_cookie("pos_session", path="/")
+    response.delete_cookie("pos_session", path="/", secure=_is_https_request(request), samesite="lax")
     return {"ok": True}
 
 
 @app.post("/api/auth/qr-token")
 async def auth_qr_token(user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
+    if user.get("id") == "api-key":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sign in with your username and password first to generate a QR sign-in code.",
+        )
     return auth_manager.create_qr_login_token(str(user["id"]))
 
 
@@ -308,14 +360,7 @@ async def auth_qr_login(body: dict[str, Any], request: Request, response: Respon
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
-    response.set_cookie(
-        key="pos_session",
-        value=res["token"],
-        httponly=True,
-        samesite="lax",
-        max_age=7 * 86400,
-        path="/",
-    )
+    _set_session_cookie(response, request, res["token"])
     event_bus.record("auth.qr_login", {"message": f"User '{res['user']['username']}' signed in via QR", "ok": True})
     return {"ok": True, "user": res["user"], "token": res["token"]}
 
@@ -542,6 +587,21 @@ async def service_autowire_connections(service_id: str, body: dict[str, Any]) ->
     return res
 
 
+@app.post("/api/services/{service_id}/connections/delete", dependencies=[Depends(require_admin)])
+async def service_delete_connection(service_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    res = await delete_service_connection(
+        service_id=service_id,
+        conn_id=str(body.get("conn_id", "")),
+        docker_mod=docker_mod,
+    )
+    if res.get("ok"):
+        event_bus.record(
+            "module.action",
+            {"module": "connections", "action": "delete_connection", "message": res.get("message", ""), "ok": True},
+        )
+    return res
+
+
 @app.get("/api/storage/drives", dependencies=[Depends(require_auth)])
 async def storage_drives() -> dict[str, Any]:
     drives = await asyncio.to_thread(storage_mod.get_drives)
@@ -587,18 +647,81 @@ async def storage_file_raw(path: str = Query(...)) -> FileResponse:
 
 @app.get("/api/storage/downloads-cleanup-preview", dependencies=[Depends(require_auth)])
 async def storage_downloads_cleanup_preview(path: str | None = Query(default=None)) -> dict[str, Any]:
-    return await asyncio.to_thread(storage_mod.scan_downloads_cleanup, path)
+    try:
+        return await asyncio.to_thread(storage_mod.scan_downloads_cleanup, path)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
 @app.get("/api/storage/duplicates-preview", dependencies=[Depends(require_auth)])
 async def storage_duplicates_preview(path: str | None = Query(default=None)) -> dict[str, Any]:
-    return await asyncio.to_thread(storage_mod.scan_duplicate_files, path)
+    try:
+        return await asyncio.to_thread(storage_mod.scan_duplicate_files, path)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
 @app.get("/api/downloads", dependencies=[Depends(require_auth)])
 async def downloads_list() -> dict[str, Any]:
     items = await downloads_mod.list_downloads()
     return {"downloads": [d.model_dump() for d in items]}
+
+
+@app.get("/api/downloads/scan", dependencies=[Depends(require_auth)])
+async def downloads_queue_scan(path: str | None = Query(default=None)) -> dict[str, Any]:
+    try:
+        return await downloads_mod.scan_queue_and_downloads(path)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@app.get("/api/settings/paths", dependencies=[Depends(require_auth)])
+async def get_path_settings() -> dict[str, Any]:
+    return {
+        "media_dirs": settings.media_dirs,
+        "downloads_dir": settings.downloads_dir,
+        "storage_roots": settings.storage_roots,
+    }
+
+
+@app.put("/api/settings/paths", dependencies=[Depends(require_admin)])
+async def update_path_settings(body: dict[str, Any]) -> dict[str, Any]:
+    raw_media = body.get("media_dirs")
+    if isinstance(raw_media, list):
+        cleaned_media = [str(x).strip() for x in raw_media if str(x).strip()]
+    elif isinstance(raw_media, str):
+        cleaned_media = [line.strip() for line in raw_media.replace(",", "\n").splitlines() if line.strip()]
+    else:
+        cleaned_media = settings.media_dirs
+
+    raw_dl = body.get("downloads_dir")
+    cleaned_dl = str(raw_dl).strip() if isinstance(raw_dl, str) and str(raw_dl).strip() else None
+
+    settings.media_dirs = cleaned_media
+    settings.downloads_dir = cleaned_dl
+    merged_roots = [r for r in settings.storage_roots if r.strip() and r.strip() != "/"]
+    for extra in [*cleaned_media, *([cleaned_dl] if cleaned_dl else [])]:
+        if extra and extra != "/" and extra not in merged_roots:
+            merged_roots.insert(0, extra)
+    settings.storage_roots = merged_roots
+    agent_db.set_kv("media_dirs", json.dumps(cleaned_media))
+    if cleaned_dl:
+        agent_db.set_kv("downloads_dir", cleaned_dl)
+    else:
+        agent_db.delete_kv("downloads_dir")
+
+    return {
+        "ok": True,
+        "media_dirs": settings.media_dirs,
+        "downloads_dir": settings.downloads_dir,
+        "storage_roots": settings.storage_roots,
+    }
 
 
 @app.get("/api/diagnostics", dependencies=[Depends(require_auth)])
@@ -721,8 +844,17 @@ async def dispatch_action(
 
 @app.websocket("/api/events")
 async def websocket_events(ws: WebSocket, token: str | None = Query(default=None)) -> None:
-    session_cookie = ws.cookies.get("pos_session")
-    if not (verify_token(session_cookie, settings) or verify_token(token, settings)):
+    client_ip = ws.client.host if ws.client else "unknown"
+    auth_header = ws.headers.get("authorization") or ""
+    bearer_token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else None
+    candidates = [
+        ws.cookies.get("pos_session"),
+        ws.headers.get("x-session-token"),
+        ws.headers.get("x-api-key"),
+        bearer_token,
+        token,
+    ]
+    if not authenticate_websocket(client_ip, candidates, settings):
         await ws.close(code=status.WS_1008_POLICY_VIOLATION)
         return
     await event_bus.connect(ws)

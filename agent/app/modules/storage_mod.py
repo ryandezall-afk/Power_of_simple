@@ -13,30 +13,22 @@ from typing import Any
 import httpx
 import psutil
 
-from app.models import ActionResult, CapabilityItem, DriveInfo, FileEntry, FolderBreakdown
+from app.core.config import create_docker_client
+from app.core.models import ActionResult, CapabilityItem, DriveInfo, FileEntry, FolderBreakdown
 from app.modules.base import AgentModule
 from app.modules.docker_mod import DockerModule
-
-
-def _quick_fingerprint(path: Path, chunk_size: int = 65536) -> str | None:
-    """Fast 128 KB head+tail SHA-256 fingerprint to verify renamed exact-size duplicates safely."""
-    try:
-        size = path.stat().st_size
-        h = hashlib.sha256()
-        with path.open("rb") as f:
-            h.update(f.read(chunk_size))
-            if size > chunk_size * 2:
-                f.seek(size - chunk_size)
-                h.update(f.read(chunk_size))
-        return h.hexdigest()
-    except OSError:
-        return None
+from app.modules.media_matcher import (
+    VIDEO_AUDIO_EXTS,
+    close_match_key,
+    extract_quality_label,
+    quick_fingerprint,
+)
 
 
 def _dir_size_fast(path: Path) -> int:
     try:
         res = subprocess.run(
-            ["du", "-sbx", str(path)],
+            ["du", "-sbx", "--", str(path)],
             capture_output=True,
             text=True,
             timeout=8,
@@ -74,16 +66,28 @@ class StorageModule(AgentModule):
 
     def _allowed_roots(self) -> list[Path]:
         roots: list[Path] = []
-        for raw in self.settings.storage_roots:
-            p = Path(raw).resolve()
-            if p.exists() and p not in roots:
+        raw_candidates = [
+            *self.settings.media_dirs,
+            *([self.settings.downloads_dir] if self.settings.downloads_dir else []),
+            *self.settings.storage_roots,
+        ]
+        fs_root = Path("/").resolve()
+        for raw in raw_candidates:
+            if not raw or str(raw).strip() == "/":
+                continue
+            try:
+                p = Path(raw).resolve()
+            except (OSError, RuntimeError):
+                continue
+            if p != fs_root and p.exists() and p not in roots:
                 roots.append(p)
-        if not roots:
-            roots.append(Path("/").resolve())
         return roots
 
     def _is_within_roots(self, target: Path) -> bool:
-        resolved = target.resolve()
+        try:
+            resolved = target.resolve()
+        except (OSError, RuntimeError):
+            return False
         for root in self._allowed_roots():
             if resolved == root or root in resolved.parents:
                 return True
@@ -170,6 +174,8 @@ class StorageModule(AgentModule):
 
     def list_directory(self, path_str: str | None = None) -> dict[str, Any]:
         roots = self._allowed_roots()
+        if not roots:
+            raise FileNotFoundError("No configured storage roots exist.")
         target = Path(path_str).resolve() if path_str else roots[0]
         if not self._is_within_roots(target):
             raise PermissionError(f"Path '{target}' is outside configured storage roots.")
@@ -182,9 +188,12 @@ class StorageModule(AgentModule):
         with os.scandir(target) as it:
             for entry in it:
                 try:
+                    resolved_path = Path(entry.path).resolve()
+                    if not self._is_within_roots(resolved_path):
+                        continue
                     stat = entry.stat(follow_symlinks=False)
                     is_dir = entry.is_dir(follow_symlinks=False)
-                    resolved_str = str(Path(entry.path).resolve())
+                    resolved_str = str(resolved_path)
                     idx = len(raw_entries)
                     if is_dir:
                         raw_entries.append((entry.name, resolved_str, True, stat.st_mtime, 0))
@@ -315,17 +324,41 @@ class StorageModule(AgentModule):
     def _find_downloads_dir(self, requested: str | None = None) -> Path | None:
         if requested:
             p = Path(requested).resolve()
-            if p.exists() and p.is_dir() and self._is_within_roots(p):
+            if not self._is_within_roots(p):
+                raise PermissionError(f"Path '{p}' is outside configured storage roots.")
+            if not p.exists() or not p.is_dir():
+                raise FileNotFoundError(f"Directory '{p}' does not exist.")
+            return p
+        if self.settings.downloads_dir:
+            p = Path(self.settings.downloads_dir).resolve()
+            if p.exists() and p.is_dir():
                 return p
-        candidates = [
-            Path("/mnt/media/Media/Downloads"),
-            Path("/mnt/media/Downloads"),
-            Path("/downloads"),
-        ]
+        candidates: list[Path] = [Path("/downloads")]
+        for root in self._allowed_roots():
+            if str(root) != "/":
+                candidates.append(root / "Downloads")
+                candidates.append(root / "downloads")
         for c in candidates:
             if c.exists() and c.is_dir():
                 return c.resolve()
         return None
+
+    def _get_media_dirs(self, exclude_dir: Path | None = None) -> list[Path]:
+        dirs: list[Path] = []
+        seen: set[Path] = set()
+        for raw in self.settings.media_dirs:
+            p = Path(raw)
+            if p.exists() and p.is_dir():
+                rp = p.resolve()
+                if rp != exclude_dir and rp not in seen:
+                    seen.add(rp)
+                    dirs.append(rp)
+        if not dirs:
+            for root in self._allowed_roots():
+                if str(root) != "/" and root != exclude_dir and root not in seen:
+                    seen.add(root)
+                    dirs.append(root)
+        return dirs
 
     def scan_downloads_cleanup(self, downloads_path: str | None = None) -> dict[str, Any]:
         dl_dir = self._find_downloads_dir(downloads_path)
@@ -333,25 +366,26 @@ class StorageModule(AgentModule):
             return {
                 "downloads_path": None,
                 "safe_items": [],
+                "close_matches": [],
                 "total_reclaimable_bytes": 0,
                 "total_matched_bytes": 0,
                 "skipped_count": 0,
-                "message": "Downloads folder not found.",
+                "message": "Downloads folder not found. Set POS_DOWNLOADS_DIR or configure it in Settings.",
             }
 
-        # Index all library files outside Downloads (under parent media root)
-        media_root = dl_dir.parent
+        media_dirs = self._get_media_dirs(exclude_dir=dl_dir)
         by_inode: dict[tuple[int, int], str] = {}
         by_name_size: dict[tuple[str, int], str] = {}
         by_large_size: dict[int, list[str]] = {}
+        by_close_key: dict[str, list[tuple[str, int]]] = {}
         fp_cache: dict[str, str | None] = {}
 
         def _get_fp(p_str: str) -> str | None:
             if p_str not in fp_cache:
-                fp_cache[p_str] = _quick_fingerprint(Path(p_str))
+                fp_cache[p_str] = quick_fingerprint(Path(p_str))
             return fp_cache[p_str]
 
-        stack = [media_root]
+        stack = list(media_dirs)
         while stack:
             cur = stack.pop()
             if cur == dl_dir:
@@ -375,12 +409,17 @@ class StorageModule(AgentModule):
                                     by_name_size[(entry.name.lower(), st.st_size)] = p_str
                                     if st.st_size >= 10 * 1024 * 1024:
                                         by_large_size.setdefault(st.st_size, []).append(p_str)
+                                    if p.suffix.lower() in VIDEO_AUDIO_EXTS or st.st_size >= 25 * 1024 * 1024:
+                                        ckey = close_match_key(entry.name)
+                                        if len(ckey) >= 4:
+                                            by_close_key.setdefault(ckey, []).append((p_str, st.st_size))
                         except OSError:
                             continue
             except OSError:
                 continue
 
         safe_items: list[dict[str, Any]] = []
+        close_matches: list[dict[str, Any]] = []
         unmatched_items: list[dict[str, Any]] = []
         skipped_count = 0
         total_reclaimable = 0
@@ -429,6 +468,37 @@ class StorageModule(AgentModule):
                                     )
                                 else:
                                     skipped_count += 1
+                                    if p.suffix.lower() in VIDEO_AUDIO_EXTS or st.st_size >= 25 * 1024 * 1024:
+                                        ckey = close_match_key(entry.name)
+                                        lib_cands = by_close_key.get(ckey) if len(ckey) >= 4 else None
+                                        if lib_cands:
+                                            key_hash = hashlib.sha1(f"{ckey}:{p}".encode("utf-8")).hexdigest()[:10]
+                                            close_matches.append(
+                                                {
+                                                    "id": f"close-{key_hash}",
+                                                    "title": ckey.title(),
+                                                    "reason": "Similar normalized media name (e.g., different encode or quality) — manual review only.",
+                                                    "files": [
+                                                        {
+                                                            "path": str(p),
+                                                            "name": entry.name,
+                                                            "folder": str(p.parent),
+                                                            "size_bytes": st.st_size,
+                                                            "quality_label": extract_quality_label(entry.name),
+                                                        },
+                                                        *[
+                                                            {
+                                                                "path": lp,
+                                                                "name": Path(lp).name,
+                                                                "folder": str(Path(lp).parent),
+                                                                "size_bytes": lsz,
+                                                                "quality_label": extract_quality_label(Path(lp).name),
+                                                            }
+                                                            for lp, lsz in lib_cands[:3]
+                                                        ],
+                                                    ],
+                                                }
+                                            )
                                     if st.st_size >= 1024 * 1024 or entry.name.lower().endswith((".!qb", ".part", ".tmp")):
                                         lname = entry.name.lower()
                                         if lname.endswith((".!qb", ".part", ".tmp")):
@@ -457,6 +527,7 @@ class StorageModule(AgentModule):
         return {
             "downloads_path": str(dl_dir),
             "safe_items": safe_items,
+            "close_matches": close_matches,
             "unmatched_items": unmatched_items[:100],
             "total_reclaimable_bytes": total_reclaimable,
             "total_matched_bytes": total_matched,
@@ -465,7 +536,12 @@ class StorageModule(AgentModule):
 
     def scan_duplicate_files(self, scan_path: str | None = None, max_files: int = 35_000) -> dict[str, Any]:
         if scan_path:
-            roots = [self.resolve_file_path(scan_path)]
+            target = Path(scan_path).resolve()
+            if not self._is_within_roots(target):
+                raise PermissionError(f"Path '{target}' is outside configured storage roots.")
+            if not target.exists():
+                raise FileNotFoundError(f"Path '{target}' does not exist.")
+            roots = [target]
         else:
             all_roots = self._allowed_roots()
             non_root = [r for r in all_roots if str(r) != "/"]
@@ -474,7 +550,7 @@ class StorageModule(AgentModule):
         _skip_sys_dirs = {"proc", "sys", "dev", "run", "usr", "lib", "lib64", "bin", "sbin", "etc", "boot", "var", "snap", "tmp"}
 
         by_size: dict[int, list[tuple[Path, int, tuple[int, int]]]] = {}
-        junk_files: list[dict[str, Any]] = []
+        by_close_key: dict[str, list[tuple[Path, int, tuple[int, int]]]] = {}
         scanned = 0
 
         for root in roots:
@@ -499,27 +575,20 @@ class StorageModule(AgentModule):
                                 elif entry.is_file(follow_symlinks=False):
                                     scanned += 1
                                     st = entry.stat(follow_symlinks=False)
-                                    lname = entry.name.lower()
-                                    if lname.endswith((".!qb", ".part", ".tmp")) or (
-                                        "sample" in lname and lname.endswith((".mkv", ".mp4", ".avi")) and st.st_size < 150 * 1024 * 1024
-                                    ):
-                                        junk_files.append(
-                                            {
-                                                "path": str(p),
-                                                "name": entry.name,
-                                                "folder": str(p.parent),
-                                                "size_bytes": st.st_size,
-                                                "recommended_keep": False,
-                                            }
-                                        )
+                                    ino = (st.st_dev, st.st_ino)
                                     if st.st_size >= 1 * 1024 * 1024:
-                                        by_size.setdefault(st.st_size, []).append((p, st.st_size, (st.st_dev, st.st_ino)))
+                                        by_size.setdefault(st.st_size, []).append((p, st.st_size, ino))
+                                    if p.suffix.lower() in VIDEO_AUDIO_EXTS or st.st_size >= 25 * 1024 * 1024:
+                                        ckey = close_match_key(entry.name)
+                                        if len(ckey) >= 4:
+                                            by_close_key.setdefault(ckey, []).append((p, st.st_size, ino))
                             except OSError:
                                 continue
                 except OSError:
                     continue
 
         groups: list[dict[str, Any]] = []
+        exact_dup_paths: set[str] = set()
         total_reclaimable = 0
 
         for size_bytes, entries in by_size.items():
@@ -535,7 +604,7 @@ class StorageModule(AgentModule):
                 if ino in seen_inodes:
                     continue
                 seen_inodes.add(ino)
-                fp = _quick_fingerprint(p)
+                fp = quick_fingerprint(p)
                 if fp:
                     fp_buckets.setdefault(fp, []).append(p)
             for fp, paths in fp_buckets.items():
@@ -548,6 +617,8 @@ class StorageModule(AgentModule):
                 )
                 reclaim = size_bytes * (len(paths_sorted) - 1)
                 total_reclaimable += reclaim
+                for p in paths_sorted:
+                    exact_dup_paths.add(str(p))
                 groups.append(
                     {
                         "id": f"dup-{fp[:12]}",
@@ -567,25 +638,49 @@ class StorageModule(AgentModule):
                     }
                 )
 
-        if junk_files:
-            junk_bytes = sum(j["size_bytes"] for j in junk_files)
-            total_reclaimable += junk_bytes
-            groups.append(
+        close_matches: list[dict[str, Any]] = []
+        for ckey, entries in by_close_key.items():
+            seen_inodes: set[tuple[int, int]] = set()
+            unique_files: list[tuple[Path, int]] = []
+            for p, sz, ino in entries:
+                if ino in seen_inodes:
+                    continue
+                seen_inodes.add(ino)
+                unique_files.append((p, sz))
+            if len(unique_files) < 2:
+                continue
+            # Skip if every file in this bucket is already accounted for as an exact duplicate
+            if all(str(p) in exact_dup_paths for p, _ in unique_files):
+                continue
+            unique_files.sort(key=lambda x: x[1], reverse=True)
+            key_hash = hashlib.sha1(ckey.encode("utf-8")).hexdigest()[:10]
+            close_matches.append(
                 {
-                    "id": "junk-samples",
-                    "title": f"Sample & Incomplete Files ({len(junk_files)})",
-                    "kind": "sample_junk",
-                    "reclaimable_bytes": junk_bytes,
-                    "files": junk_files[:100],
+                    "id": f"close-{key_hash}",
+                    "title": ckey.title(),
+                    "reason": "Similar normalized media name (e.g., different video quality, codec, or release) — manual review only.",
+                    "files": [
+                        {
+                            "path": str(p),
+                            "name": p.name,
+                            "folder": str(p.parent),
+                            "size_bytes": sz,
+                            "quality_label": extract_quality_label(p.name),
+                        }
+                        for p, sz in unique_files
+                    ],
                 }
             )
 
         groups.sort(key=lambda g: g["reclaimable_bytes"], reverse=True)
+        close_matches.sort(key=lambda c: c["files"][0]["size_bytes"], reverse=True)
         return {
             "scan_root": root_label,
             "scanned_files": scanned,
             "groups": groups,
-            "duplicate_count": sum(max(0, len(g["files"]) - (0 if g["kind"] == "sample_junk" else 1)) for g in groups),
+            "close_matches": close_matches,
+            "duplicate_count": sum(max(0, len(g["files"]) - 1) for g in groups),
+            "close_match_count": len(close_matches),
             "total_reclaimable_bytes": total_reclaimable,
         }
 
@@ -626,16 +721,14 @@ class StorageModule(AgentModule):
         # If .fuse_hidden* files are held open, restart qbittorrent to release dead file handles
         if had_fuse_hidden:
             try:
-                import docker
-                sock = self.settings.docker_socket
-                base_url = sock if sock.startswith(("unix://", "tcp://")) else f"unix://{sock}"
-                dclient = docker.DockerClient(base_url=base_url, timeout=10)
-                try:
-                    qb = dclient.containers.get("qbittorrent")
-                    qb.restart(timeout=15)
-                    time.sleep(1.0)
-                finally:
-                    dclient.close()
+                dclient = create_docker_client(self.settings, timeout=10)
+                if dclient:
+                    try:
+                        qb = dclient.containers.get("qbittorrent")
+                        qb.restart(timeout=15)
+                        time.sleep(1.0)
+                    finally:
+                        dclient.close()
             except Exception:
                 pass
 

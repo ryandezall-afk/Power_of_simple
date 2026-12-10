@@ -1,7 +1,11 @@
-name: Build Native Apps (Windows, macOS, Android, iOS & iPadOS)
+name: Build Native Apps (Windows, macOS, Linux, Android, iOS & iPadOS)
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'app/**'
+      - '.github/workflows/build-apps.yml'
   push:
     tags:
       - 'v*'
@@ -11,10 +15,45 @@ permissions:
 
 jobs:
   # =========================================================================
+  # 0. TEST GATE (Frontend & Agent)
+  # =========================================================================
+  test:
+    name: Run Frontend & Agent Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Run frontend tests & build
+        working-directory: app
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: agent/requirements.txt
+
+      - name: Run agent pytest suite
+        working-directory: agent
+        run: |
+          pip install --no-cache-dir -r requirements.txt pytest
+          python -m pytest
+
+  # =========================================================================
   # 1. WINDOWS PC (.exe NSIS & .msi)
   # =========================================================================
   build-windows:
     name: Windows PC (.exe / .msi)
+    needs: test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +76,8 @@ jobs:
 
       - name: Build Tauri Windows installer (NSIS currentUser)
         working-directory: app
+        env:
+          VITE_DIST_CHANNEL: github
         run: npm run tauri -- build --bundles nsis
 
       - name: Stage Windows installers
@@ -58,6 +99,7 @@ jobs:
   # =========================================================================
   build-macos:
     name: macOS (.dmg)
+    needs: test
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -80,6 +122,8 @@ jobs:
 
       - name: Build Tauri macOS bundle
         working-directory: app
+        env:
+          VITE_DIST_CHANNEL: github
         run: npm run tauri -- build --bundles dmg
 
       - name: Upload macOS DMG
@@ -90,10 +134,73 @@ jobs:
           if-no-files-found: error
 
   # =========================================================================
+  # 2b. LINUX DESKTOP (.AppImage & .deb)
+  # =========================================================================
+  build-linux:
+    name: Linux Desktop (.AppImage / .deb)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri & WebKitGTK dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri -> target
+
+      - name: Install frontend dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Build Tauri Linux bundles (.deb & .AppImage)
+        working-directory: app
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          VITE_DIST_CHANNEL: linux
+        run: npm run tauri -- build --bundles deb,appimage
+
+      - name: Stage Linux packages
+        run: |
+          mkdir -p app/linux-out
+          cp app/src-tauri/target/release/bundle/deb/*.deb app/linux-out/
+          cp app/src-tauri/target/release/bundle/appimage/*.AppImage app/linux-out/
+          ls -la app/linux-out/
+
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: power-of-simple-linux
+          path: app/linux-out/*
+          if-no-files-found: error
+
+  # =========================================================================
   # 3. ANDROID PHONE & TABLET (.apk)
   # =========================================================================
   build-android:
     name: Android (.apk)
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -140,7 +247,18 @@ jobs:
 
       - name: Build Android APK (aarch64)
         working-directory: app
+        env:
+          VITE_DIST_CHANNEL: github
         run: npm run tauri -- android build --apk --target aarch64
+
+      - name: Verify 16 KB ELF page-size alignment (arm64-v8a)
+        run: |
+          SO_FILE=$(find app/src-tauri/target/aarch64-linux-android/release -name "*.so" | head -n 1)
+          echo "Checking ELF alignment for: $SO_FILE"
+          readelf -l "$SO_FILE" | grep -E "LOAD|Align"
+          ALIGN=$(readelf -l "$SO_FILE" | awk '/LOAD/{getline; print $NF}' | head -n 1)
+          echo "Detected LOAD segment alignment: $ALIGN"
+          python3 -c "assert int('$ALIGN', 16) >= 16384, f'Expected >= 16384 (0x4000), got $ALIGN'"
 
       - name: Sign APK (persistent keystore from secrets, or fallback keystore)
         env:
@@ -184,10 +302,110 @@ jobs:
           if-no-files-found: error
 
   # =========================================================================
-  # 4. iPHONE & iPAD (Universal iOS / iPadOS .ipa)
+  # 3b. ANDROID GOOGLE PLAY (.aab multi-ABI: arm64-v8a + armeabi-v7a)
+  # =========================================================================
+  build-android-play:
+    name: Android Play Store (.aab)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install Android NDK & SDK packages
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | head -n 1)
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
+          echo "NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> $GITHUB_ENV
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri -> target
+
+      - name: Install frontend dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Initialize & patch Android project
+        working-directory: app
+        run: |
+          npm run tauri -- android init --ci
+          npm run tauri -- icon src-tauri/app-icon.png
+          node scripts/configure-mobile.mjs android
+
+      - name: Build multi-ABI Android AAB (arm64-v8a + armeabi-v7a)
+        working-directory: app
+        env:
+          VITE_DIST_CHANNEL: play
+        run: npm run tauri -- android build --aab --target aarch64 armv7
+
+      - name: Verify 16 KB ELF page-size alignment (arm64-v8a)
+        run: |
+          SO_FILE=$(find app/src-tauri/target/aarch64-linux-android/release -name "*.so" | head -n 1)
+          echo "Checking ELF alignment for: $SO_FILE"
+          readelf -l "$SO_FILE" | grep -E "LOAD|Align"
+          ALIGN=$(readelf -l "$SO_FILE" | awk '/LOAD/{getline; print $NF}' | head -n 1)
+          echo "Detected LOAD segment alignment: $ALIGN"
+          python3 -c "assert int('$ALIGN', 16) >= 16384, f'Expected >= 16384 (0x4000), got $ALIGN'"
+
+      - name: Sign AAB with Play upload keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          AAB_PATH=$(find app/src-tauri/gen/android/app/build/outputs/bundle -name "*.aab" | head -n 1)
+          echo "Found AAB: $AAB_PATH"
+          cp "$AAB_PATH" app/PowerOfSimple-play-release.aab
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" ]]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/play-upload.keystore
+            KS_PASS="$ANDROID_KEYSTORE_PASS"
+            KEY_ALIAS="$ANDROID_KEY_ALIAS"
+            KEY_PASS="${ANDROID_KEY_PASS:-$KS_PASS}"
+            jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
+              -keystore /tmp/play-upload.keystore \
+              -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+              app/PowerOfSimple-play-release.aab "$KEY_ALIAS"
+            jarsigner -verify -verbose -certs app/PowerOfSimple-play-release.aab
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            echo "ERROR: ANDROID_KEYSTORE_BASE64 must be set for tagged Play Store releases."
+            exit 1
+          else
+            echo "WARNING: ANDROID_KEYSTORE_BASE64 secret not set; leaving AAB unsigned for non-release CI check."
+          fi
+
+      - name: Upload Play Store AAB
+        uses: actions/upload-artifact@v7
+        with:
+          name: power-of-simple-android-play
+          path: app/PowerOfSimple-play-release.aab
+          if-no-files-found: error
+
+  # =========================================================================
+  # 4. iPHONE & iPAD (Universal iOS / iPadOS compile-check & .ipa)
   # =========================================================================
   build-ios:
-    name: iPhone & iPad (.ipa)
+    name: iPhone & iPad (compile-check / .ipa)
+    needs: test
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -219,6 +437,8 @@ jobs:
 
       - name: Build frontend & Rust iOS library and stage into Xcode project
         working-directory: app
+        env:
+          VITE_DIST_CHANNEL: appstore
         run: |
           npm run build
           cd src-tauri
@@ -234,11 +454,23 @@ jobs:
           mkdir -p gen/apple/assets
           cp -R ../dist/* gen/apple/assets/
 
-      - name: Build Universal iPhone & iPad .ipa (unsigned for AltStore / Sideloadly / Xcode)
+      - name: Build Universal iPhone & iPad .ipa (unsigned compile-check; secret placeholders for future Apple signing)
         working-directory: app/src-tauri/gen/apple
+        env:
+          # Secret placeholders for future App Store / TestFlight distribution signing:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
         run: |
           PROJ=$(find . -maxdepth 1 -name "*.xcodeproj" | head -n 1)
           SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{getline; gsub(/^[ \t]+|[ \t]+$/, ""); print; exit}')
+          if [[ -n "$APPLE_CERTIFICATE_BASE64" && -n "$APPLE_PROVISIONING_PROFILE_BASE64" && -n "$APPLE_TEAM_ID" ]]; then
+            echo "Apple signing secrets detected; signed archive flow can be enabled here."
+          else
+            echo "Apple signing secrets not set; running unsigned iOS/iPadOS compile-check."
+          fi
           echo "Building Xcode project $PROJ with scheme $SCHEME (configuration: release)..."
           xcodebuild \
             -project "$PROJ" \
@@ -271,7 +503,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     if: always() && startsWith(github.ref, 'refs/tags/v')
-    needs: [build-windows, build-macos, build-android, build-ios]
+    needs: [build-windows, build-macos, build-linux, build-android, build-ios]
     runs-on: ubuntu-latest
     steps:
       - name: Download all platform artifacts
@@ -298,6 +530,11 @@ jobs:
             ### Mac (macOS)
             - Download **`Power of Simple_*_aarch64.dmg`** below.
             - Open the `.dmg` and drag **Power of Simple** into **Applications**.
+
+            ### Linux Desktop
+            - Download **`.AppImage`** (portable) or **`.deb`** (Ubuntu / Debian) below.
+            - For AppImage: `chmod +x Power*.AppImage && ./Power*.AppImage`.
+            - For Debian/Ubuntu: `sudo apt install ./power-of-simple_*.deb`.
 
             ### Android Phone & Tablet
             - Download **`PowerOfSimple-android-arm64.apk`** below on your device.

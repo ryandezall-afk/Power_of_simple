@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from app.models import ActionResult
+from app.core.models import ActionResult
 from app.modules.connections_mod import KNOWN_ENDPOINTS, read_service_api_key
 
 
@@ -53,20 +53,42 @@ def _rewrite_loopback_for_docker(url: str) -> str:
     return url
 
 
+def _is_external_browser_url(url: str) -> bool:
+    if not url:
+        return False
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+    except Exception:
+        return False
+    return ".ts.net" in host
+
+
 def _base_url(svc: dict[str, Any], default: str = "") -> str:
     sid = str(svc.get("id", "")).lower()
     internal = str(svc.get("internal_url") or "").strip()
     ep = KNOWN_ENDPOINTS.get(sid)
-    if internal and not _is_lan_or_local(internal) and ".ts.net" not in internal.lower() and not internal.lower().startswith("https://"):
+    if internal and not _is_lan_or_local(internal) and not _is_external_browser_url(internal) and not internal.lower().startswith("https://"):
         return internal.rstrip("/")
     if ep:
         return f"{ep['scheme']}://{ep['host']}:{ep['port']}"
-    if internal and not _is_lan_or_local(internal):
+    if internal and not _is_lan_or_local(internal) and not _is_external_browser_url(internal):
         return internal.rstrip("/")
     ext = str(svc.get("url") or "").strip()
-    if ext and not _is_lan_or_local(ext):
+    if ext and not _is_lan_or_local(ext) and not _is_external_browser_url(ext):
         return ext.rstrip("/")
-    chosen = (internal or ext or default).rstrip("/")
+    if ext and _is_external_browser_url(ext) and sid:
+        try:
+            port = urlparse(ext).port
+            if port:
+                return f"http://{sid}:{port}"
+        except Exception:
+            pass
+    chosen = (
+        (internal if internal and not _is_external_browser_url(internal) else "")
+        or (ext if ext and not _is_external_browser_url(ext) else "")
+        or default
+    ).rstrip("/")
     return _rewrite_loopback_for_docker(chosen).rstrip("/")
 
 
@@ -369,6 +391,23 @@ async def _arr_dashboard(svc: dict[str, Any], sid: str, base: str, key: str) -> 
         queue = q_r.json().get("records", []) if q_r.status_code == 200 else []
         lib = lib_r.json() if lib_r.status_code == 200 and isinstance(lib_r.json(), list) else []
 
+        if sid == "radarr":
+            from app.modules.tool_suite import _ARR_MIN_AVAIL_OPTIONS, _radarr_majority_min_availability
+
+            cur_min_avail = _radarr_majority_min_availability(lib)
+            opts = list(_ARR_MIN_AVAIL_OPTIONS)
+            if cur_min_avail not in opts:
+                opts.append(cur_min_avail)
+            settings_list.append(
+                {
+                    "key": "minimumAvailability",
+                    "label": "Minimum Availability",
+                    "type": "select",
+                    "value": cur_min_avail,
+                    "options": opts,
+                }
+            )
+
     items = [
         {
             "id": str(r.get("id", "")),
@@ -406,7 +445,23 @@ async def _arr_action(
     ver = "v1" if sid == "prowlarr" else "v3"
     async with httpx.AsyncClient(timeout=8.0) as client:
         if action == "update_settings":
-            updates = payload.get("settings") or {}
+            updates = dict(payload.get("settings") or {})
+            min_avail_msg = ""
+            if sid == "radarr" and "minimumAvailability" in updates:
+                from app.modules.tool_suite import apply_radarr_minimum_availability
+
+                min_avail = str(updates.pop("minimumAvailability") or "released")
+                ma_res = await apply_radarr_minimum_availability(base, key, min_avail)
+                if not ma_res.get("ok"):
+                    return ActionResult(ok=False, module="custom", action=action, message=str(ma_res.get("message") or "Failed to update Minimum Availability"))
+                min_avail_msg = str(ma_res.get("message") or "")
+            if not updates:
+                return ActionResult(
+                    ok=True,
+                    module="custom",
+                    action=action,
+                    message=min_avail_msg or f"{svc['name']} settings updated.",
+                )
             host_r = await client.get(f"{base}/api/{ver}/config/host", headers=headers)
             if host_r.status_code != 200:
                 return ActionResult(ok=False, module="custom", action=action, message=f"Failed to read config (HTTP {host_r.status_code})")
@@ -414,11 +469,14 @@ async def _arr_action(
             cfg.update(updates)
             cfg_id = cfg.get("id", 1)
             put_r = await client.put(f"{base}/api/{ver}/config/host/{cfg_id}", headers=headers, json=cfg)
+            msg = f"{svc['name']} settings updated."
+            if min_avail_msg:
+                msg = f"{msg} {min_avail_msg}"
             return ActionResult(
                 ok=put_r.status_code < 400,
                 module="custom",
                 action=action,
-                message=f"{svc['name']} settings updated." if put_r.status_code < 400 else f"Failed (HTTP {put_r.status_code})",
+                message=msg if put_r.status_code < 400 else f"Failed (HTTP {put_r.status_code})",
             )
 
         cmd_name = None

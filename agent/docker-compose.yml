@@ -1,20 +1,23 @@
 services:
   pos-agent:
-    build: .
-    container_name: power-of-simple-agent
+    image: ghcr.io/ryandezall-afk/pos-agent:latest
+    container_name: pos-agent
     restart: unless-stopped
     ports:
-      - "8420:8420"
+      - "${POS_PORT:-8420}:${POS_PORT:-8420}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - /mnt/media:/mnt/media:ro
-      - ./data:/data
-      - ./custom_services.yaml:/config/custom_services.yaml:ro
+      - ${POS_CONFIG_DIR:-./config}:/config
+      - ${POS_MEDIA_DIRS:-./media}:/media:ro
+      - ${POS_DOWNLOADS_DIR:-./downloads}:/downloads
     environment:
-      - POS_SERVER_NAME=Home Server
-      - POS_API_KEY=${POS_API_KEY:-change-me-to-a-strong-key}
-      - POS_STORAGE_ROOTS=["/mnt/media","/"]
-      # Optional integrations:
+      - POS_PORT=${POS_PORT:-8420}
+      - POS_SERVER_NAME=${POS_SERVER_NAME:-Home Server}
+      - POS_MEDIA_DIRS=/media
+      - POS_DOWNLOADS_DIR=/downloads
+      # Optional: public URL (LAN IP, Tailscale, or domain) embedded in the first-boot QR code
+      # - POS_PUBLIC_URL=http://192.168.1.50:8420
+      # Optional service integrations:
       # - POS_QBITTORRENT_URL=http://gluetun:8080
       # - POS_QBITTORRENT_USERNAME=admin
       # - POS_QBITTORRENT_PASSWORD=adminadmin

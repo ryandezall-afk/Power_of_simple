@@ -1,5 +1,20 @@
+fn is_valid_release_url(url: &str) -> bool {
+    const PREFIX: &str = "https://github.com/ryandezall-afk/Power_of_simple/releases/download/";
+    if !url.starts_with(PREFIX) || url.len() <= PREFIX.len() {
+        return false;
+    }
+    !url.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(c, '\'' | '"' | '`' | '$' | ';' | '&' | '|' | '<' | '>' | '\\')
+    })
+}
+
 #[tauri::command]
 async fn download_and_install_update(app: tauri::AppHandle, url: String, filename: String) -> Result<String, String> {
+    if !is_valid_release_url(&url) {
+        return Err("Invalid update URL: must be an official GitHub Releases HTTPS URL.".to_string());
+    }
     let safe_name: String = filename
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' '))
@@ -90,11 +105,72 @@ async fn download_and_install_update(app: tauri::AppHandle, url: String, filenam
     }
 }
 
+const SECRET_SERVICE: &str = "com.powerofsimple.app";
+
+#[tauri::command]
+fn get_secret(key: String) -> Result<Option<String>, String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        let entry = keyring::Entry::new(SECRET_SERVICE, &key)
+            .map_err(|e| format!("KEYRING_UNAVAILABLE: {e}"))?;
+        match entry.get_password() {
+            Ok(val) => Ok(Some(val)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(format!("KEYRING_UNAVAILABLE: {e}")),
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = key;
+        Err("USE_ANDROID_BRIDGE".to_string())
+    }
+}
+
+#[tauri::command]
+fn set_secret(key: String, value: String) -> Result<(), String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        let entry = keyring::Entry::new(SECRET_SERVICE, &key)
+            .map_err(|e| format!("KEYRING_UNAVAILABLE: {e}"))?;
+        entry
+            .set_password(&value)
+            .map_err(|e| format!("KEYRING_UNAVAILABLE: {e}"))
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (key, value);
+        Err("USE_ANDROID_BRIDGE".to_string())
+    }
+}
+
+#[tauri::command]
+fn delete_secret(key: String) -> Result<(), String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        let entry = keyring::Entry::new(SECRET_SERVICE, &key)
+            .map_err(|e| format!("KEYRING_UNAVAILABLE: {e}"))?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(format!("KEYRING_UNAVAILABLE: {e}")),
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = key;
+        Err("USE_ANDROID_BRIDGE".to_string())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![download_and_install_update])
+        .invoke_handler(tauri::generate_handler![
+            download_and_install_update,
+            get_secret,
+            set_secret,
+            delete_secret
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Power of Simple");
 }

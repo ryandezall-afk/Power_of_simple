@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownToLine,
   Box,
@@ -10,8 +10,7 @@ import {
   LogOut,
   Pencil,
   Plus,
-  QrCode,
-  Server,
+  RefreshCw,
   Settings,
   Shield,
   Sparkles,
@@ -21,7 +20,8 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { AgentClient, normalizeAgentUrl } from './lib/api';
+import { AgentClient, isUnreachableError, normalizeAgentUrl } from './lib/api';
+import { LiveConnectionManager } from './lib/liveConnection';
 import { DemoAgentClient } from './lib/demoClient';
 import {
   generateId,
@@ -32,6 +32,8 @@ import {
   saveServers,
 } from './lib/storage';
 import { useTheme } from './lib/theme';
+import { useBackHandler, useEscapeKey } from './lib/useEscapeKey';
+import { isNativeTauriApp, platformFeatures } from './lib/platform';
 import {
   checkForAppUpdate,
   CURRENT_APP_VERSION,
@@ -46,15 +48,20 @@ import type {
   OverviewResponse,
   ServerProfile,
 } from './types';
-import { PairingModal } from './components/PairingModal';
-import { QrScannerModal } from './components/QrScannerModal';
-import { SettingsView, type SettingsSection } from './components/SettingsView';
-import { LoginView } from './components/LoginView';
-import { DashboardView } from './components/DashboardView';
-import { AppsView } from './components/AppsView';
-import { StorageView } from './components/StorageView';
-import { DownloadsView } from './components/DownloadsView';
-import { SecurityView } from './components/SecurityView';
+import { PairingModal } from './components/modals/PairingModal';
+import { LazyQrScannerModal } from './components/modals/LazyQrScannerModal';
+import { SetupWizard } from './components/ui/SetupWizard';
+import type { SettingsSection } from './components/views/SettingsView';
+
+const SettingsView = lazy(() =>
+  import('./components/views/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+import { LoginView } from './components/views/LoginView';
+import { DashboardView } from './components/views/DashboardView';
+import { AppsView } from './components/views/AppsView';
+import { StorageView } from './components/views/StorageView';
+import { DownloadsView } from './components/views/DownloadsView';
+import { SecurityView } from './components/views/SecurityView';
 
 const MODULE_ICONS: Record<string, typeof Box> = {
   apps: Box,
@@ -89,7 +96,11 @@ export function App() {
   const [mobileServerMenuOpen, setMobileServerMenuOpen] = useState(false);
   const [authState, setAuthState] = useState<AuthStatusResponse | null>(null);
   const [caps, setCaps] = useState<CapabilitiesResponse | null>(null);
+  const [agentVersion, setAgentVersion] = useState<string | null>(null);
   const [connError, setConnError] = useState<string | null>(null);
+  const [serverUnreachable, setServerUnreachable] = useState(false);
+  const [retryingConnection, setRetryingConnection] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [wsConnected, setWsConnected] = useState(false);
   const [liveDownloads, setLiveDownloads] = useState<DownloadItem[] | null>(null);
   const [liveSystem, setLiveSystem] = useState<{
@@ -104,19 +115,29 @@ export function App() {
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
+  const canSelfUpdate = platformFeatures.supportsSelfUpdateUI();
+
+  useBackHandler(activeTab !== 'overview', () => setActiveTab('overview'), {
+    escape: false,
+    isOverlay: false,
+  });
+  useEscapeKey(mobileServerMenuOpen, () => setMobileServerMenuOpen(false));
+
   const openSettings = (initial: SettingsSection = 'general') => {
-    setSettingsSection(initial);
+    setSettingsSection(initial === 'updates' && !canSelfUpdate ? 'general' : initial);
     setActiveTab('settings');
   };
 
   useEffect(() => {
+    if (!canSelfUpdate) return;
     checkForAppUpdate().then(({ info, error }) => {
       if (info) setUpdateInfo(info);
       if (error) setUpdateError(error);
     });
-  }, []);
+  }, [canSelfUpdate]);
 
   const handleManualUpdateCheck = async () => {
+    if (!canSelfUpdate) return;
     setCheckingUpdate(true);
     setUpdateError(null);
     try {
@@ -153,11 +174,7 @@ export function App() {
 
   useEffect(() => {
     if (servers.length > 0) return;
-    const isNativeTauri =
-      '__TAURI_INTERNALS__' in window ||
-      window.location.protocol === 'tauri:' ||
-      window.location.hostname === 'tauri.localhost';
-    if (isNativeTauri || window.location.port === '1420') return;
+    if (isNativeTauriApp() || window.location.port === '1420') return;
     AgentClient.autoPair(window.location.origin)
       .then((paired) => {
         handleSaveServer({
@@ -174,14 +191,67 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (!activeServer || isDemo) {
+      setServerUnreachable(false);
+      return;
+    }
+    const targetBase = activeServer.url.replace(/\/+$/, '');
+    return AgentClient.subscribeReachability((baseUrl, reachable) => {
+      if (baseUrl === targetBase) {
+        setServerUnreachable(!reachable);
+        if (reachable) {
+          setConnError(null);
+        }
+      }
+    });
+  }, [activeServer, isDemo]);
+
+  useEffect(() => {
+    if (!activeServer || isDemo) return;
+    const handleOffline = () => {
+      setWsConnected(false);
+    };
+    window.addEventListener('offline', handleOffline);
+    return () => window.removeEventListener('offline', handleOffline);
+  }, [activeServer, isDemo]);
+
+  const handleRetryConnection = async () => {
+    if (!client || isDemo) return;
+    setRetryingConnection(true);
+    try {
+      await client.health();
+      setServerUnreachable(false);
+      setConnError(null);
+      setRetryNonce((n) => n + 1);
+    } catch (err) {
+      if (isUnreachableError(err)) {
+        setServerUnreachable(true);
+      }
+      setConnError(err instanceof Error ? err.message : 'Unable to reach server');
+    } finally {
+      setRetryingConnection(false);
+    }
+  };
+
+  useEffect(() => {
     if (!client) {
       setAuthState(null);
       setCaps(null);
+      setAgentVersion(null);
       setConnError(null);
+      setServerUnreachable(false);
       return;
     }
     let cancelled = false;
     setConnError(null);
+    client
+      .health()
+      .then((h) => {
+        if (!cancelled && h?.version) setAgentVersion(h.version);
+      })
+      .catch(() => {
+        if (!cancelled) setAgentVersion(null);
+      });
     client
       .authStatus()
       .then((st) => {
@@ -196,6 +266,7 @@ export function App() {
       .then((res) => {
         if (cancelled) return;
         setCaps(res);
+        setServerUnreachable(false);
         const enabled = res.modules.filter((m) => m.enabled && m.configured);
         if (activeTab !== 'overview' && activeTab !== 'settings' && enabled.length > 0 && !enabled.some((m) => m.id === activeTab)) {
           setActiveTab('overview');
@@ -204,6 +275,9 @@ export function App() {
       .catch(async (err) => {
         if (cancelled) return;
         const msg = err instanceof Error ? err.message : 'Unable to reach server';
+        if (isUnreachableError(err)) {
+          setServerUnreachable(true);
+        }
         if (msg.includes('401') && activeServer && !isDemo) {
           try {
             const paired = await AgentClient.autoPair(activeServer.url);
@@ -220,7 +294,6 @@ export function App() {
           }
         }
         if (!cancelled) {
-          setCaps(null);
           setConnError(msg);
         }
       });
@@ -228,53 +301,41 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [client]);
+  }, [client, retryNonce]);
 
   useEffect(() => {
     if (!client || isDemo) {
       setWsConnected(isDemo);
       return;
     }
-    let closed = false;
-    let ws: WebSocket | null = null;
-    let retryTimer: number | undefined;
-
-    const connect = () => {
-      if (closed) return;
-      ws = new WebSocket(client.eventsWebSocketUrl());
-      ws.onopen = () => setWsConnected(true);
-      ws.onclose = () => {
-        setWsConnected(false);
-        if (!closed) {
-          retryTimer = window.setTimeout(connect, 4000);
-        }
-      };
-      ws.onmessage = (evt) => {
-        try {
-          const msg = JSON.parse(evt.data);
-          if (msg.type === 'telemetry.tick') {
-            if (Array.isArray(msg.data?.downloads)) {
-              setLiveDownloads(msg.data.downloads);
-            }
-            if (msg.data?.system?.cpu && msg.data?.system?.memory) {
-              setLiveSystem(msg.data.system);
-            }
-          } else if (msg.type === 'module.action' && msg.id) {
-            setLiveEvents((prev) => [msg as ActivityEvent, ...prev].slice(0, 20));
+    const manager = new LiveConnectionManager({
+      url: client.eventsWebSocketUrl(),
+      onStatusChange: (connected) => setWsConnected(connected),
+      onRefreshNeeded: () => setRetryNonce((n) => n + 1),
+      onMessage: (raw) => {
+        if (!raw || typeof raw !== 'object') return;
+        const msg = raw as Record<string, unknown>;
+        if (msg.type === 'telemetry.tick') {
+          const data = msg.data as
+            | { downloads?: DownloadItem[]; system?: { cpu: OverviewResponse['cpu']; memory: OverviewResponse['memory'] } }
+            | undefined;
+          if (Array.isArray(data?.downloads)) {
+            setLiveDownloads(data.downloads);
           }
-        } catch {
-          // ignore malformed event
+          if (data?.system?.cpu && data?.system?.memory) {
+            setLiveSystem(data.system);
+          }
+        } else if (msg.type === 'module.action' && msg.id) {
+          setLiveEvents((prev) => [msg as unknown as ActivityEvent, ...prev].slice(0, 20));
         }
-      };
-    };
+      },
+    });
 
-    connect();
+    manager.start();
     return () => {
-      closed = true;
-      if (retryTimer) window.clearTimeout(retryTimer);
-      ws?.close();
+      manager.stop();
     };
-  }, [client]);
+  }, [client, isDemo]);
 
   const showToast = (res: ActionResult) => {
     setToast({ ok: res.ok, msg: res.message });
@@ -300,16 +361,29 @@ export function App() {
     }
     const cleanUrl = normalizeAgentUrl(parsed.url);
     const existing = servers.find((s) => normalizeAgentUrl(s.url) === cleanUrl);
-    const profile: ServerProfile = {
-      id: existing?.id ?? generateId(),
-      name: parsed.name || existing?.name || 'Home Server',
-      url: cleanUrl,
-      apiKey: parsed.apiKey,
-      createdAt: existing?.createdAt ?? Date.now(),
-    };
-    const nextClient = new AgentClient({ url: profile.url, apiKey: profile.apiKey });
+    let resolvedApiKey = parsed.apiKey || existing?.apiKey || '';
+    let resolvedName = parsed.name || existing?.name || 'Home Server';
+    const nextClient = new AgentClient({ url: cleanUrl, apiKey: resolvedApiKey });
     if (parsed.qrToken) {
       const loginRes = await nextClient.authQrLogin(parsed.qrToken);
+      if (!resolvedApiKey) {
+        try {
+          const paired = await AgentClient.autoPair(cleanUrl);
+          resolvedApiKey = paired.api_key;
+          if (!parsed.name && paired.server_name) {
+            resolvedName = paired.server_name;
+          }
+        } catch {
+          // Auto-pair may be disabled; session token still authenticates requests.
+        }
+      }
+      const profile: ServerProfile = {
+        id: existing?.id ?? generateId(),
+        name: resolvedName,
+        url: cleanUrl,
+        apiKey: resolvedApiKey,
+        createdAt: existing?.createdAt ?? Date.now(),
+      };
       handleSaveServer(profile);
       setAuthState({ initialized: true, authenticated: true, user: loginRes.user });
       showToast({
@@ -320,6 +394,13 @@ export function App() {
         data: {},
       });
     } else {
+      const profile: ServerProfile = {
+        id: existing?.id ?? generateId(),
+        name: resolvedName,
+        url: cleanUrl,
+        apiKey: resolvedApiKey,
+        createdAt: existing?.createdAt ?? Date.now(),
+      };
       handleSaveServer(profile);
       showToast({
         ok: true,
@@ -393,7 +474,7 @@ export function App() {
   );
 
   return (
-    <div className="neon-bg flex min-h-screen flex-col text-ng-primary md:flex-row">
+    <div className="neon-bg flex min-h-dvh flex-col text-ng-primary md:flex-row">
       {/* ==================== MOBILE TOP BAR (< md) ==================== */}
       <div className="sticky top-0 z-30 md:hidden">
         <header className="glass-nav safe-top-header flex items-center justify-between gap-2 border-b pb-3">
@@ -409,7 +490,7 @@ export function App() {
                 alt="Power of Simple"
                 className="h-9 w-9 rounded-xl shadow-[0_0_16px_rgba(139,92,246,0.5)]"
               />
-              {updateInfo?.hasUpdate && (
+              {canSelfUpdate && updateInfo?.hasUpdate && (
                 <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-[#FF2A85] ring-2 ring-[#0B0D19]" />
               )}
             </div>
@@ -521,24 +602,26 @@ export function App() {
           </div>
           <div className="mt-3 flex items-center justify-between border-t border-ng-subtle pt-2.5 text-[11px]">
             <span className="font-mono text-ng-muted">App v{CURRENT_APP_VERSION}</span>
-            <button
-              type="button"
-              onClick={() => {
-                setMobileServerMenuOpen(false);
-                openSettings('updates');
-              }}
-              className="btn-glass inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
-            >
-              <Download className="h-3 w-3 text-[#8B5CF6] dark:text-[#00F0FF]" />
-              Update App
-            </button>
+            {canSelfUpdate && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileServerMenuOpen(false);
+                  openSettings('updates');
+                }}
+                className="btn-glass inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+              >
+                <Download className="h-3 w-3 text-[#8B5CF6] dark:text-[#00F0FF]" />
+                Update App
+              </button>
+            )}
           </div>
         </div>
         )}
       </div>
 
       {/* ==================== DESKTOP GLASS SIDEBAR (md+) ==================== */}
-      <aside className="glass-nav hidden md:sticky md:top-0 md:flex md:h-screen md:w-60 md:shrink-0 md:flex-col md:border-r md:p-4 lg:w-64">
+      <aside className="glass-nav hidden md:sticky md:top-0 md:flex md:h-dvh md:w-60 md:shrink-0 md:flex-col md:border-r md:p-4 lg:w-64">
         <div className="mb-5 flex items-center justify-between gap-2">
           <button
             type="button"
@@ -552,7 +635,7 @@ export function App() {
                 alt="Power of Simple"
                 className="h-9 w-9 rounded-xl shadow-[0_0_18px_rgba(139,92,246,0.5)]"
               />
-              {updateInfo?.hasUpdate && (
+              {canSelfUpdate && updateInfo?.hasUpdate && (
                 <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-[#FF2A85] ring-2 ring-[#0B0D19]" />
               )}
             </div>
@@ -610,7 +693,7 @@ export function App() {
                       <span className="block truncate font-mono text-[10px] text-ng-muted">{s.url}</span>
                     </div>
                   </button>
-                  <div className="ml-1 flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                  <div className="ml-1 flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
                     <button
                       onClick={() => {
                         setEditingServer(s);
@@ -699,14 +782,16 @@ export function App() {
 
           <div className="flex items-center justify-between px-1 text-[11px] text-ng-muted">
             <span className="font-mono">v{CURRENT_APP_VERSION}</span>
-            <button
-              type="button"
-              onClick={() => openSettings('updates')}
-              className="inline-flex items-center gap-1 font-medium text-ng-secondary transition hover:text-[#8B5CF6] dark:hover:text-[#00F0FF]"
-            >
-              <Download className="h-3 w-3" />
-              {updateInfo?.hasUpdate ? `Update v${updateInfo.latestVersion}` : 'Update App'}
-            </button>
+            {canSelfUpdate && (
+              <button
+                type="button"
+                onClick={() => openSettings('updates')}
+                className="inline-flex items-center gap-1 font-medium text-ng-secondary transition hover:text-[#8B5CF6] dark:hover:text-[#00F0FF]"
+              >
+                <Download className="h-3 w-3" />
+                {updateInfo?.hasUpdate ? `Update v${updateInfo.latestVersion}` : 'Update App'}
+              </button>
+            )}
           </div>
         </div>
       </aside>
@@ -738,7 +823,7 @@ export function App() {
             </div>
           )}
 
-          {updateInfo?.hasUpdate && !updateDismissed && (
+          {canSelfUpdate && updateInfo?.hasUpdate && !updateDismissed && (
             <div className="glass-panel mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-[#8B5CF6]/45 px-4 py-3 shadow-[0_0_24px_rgba(139,92,246,0.22)]">
               <div className="flex min-w-0 items-center gap-3">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#8B5CF6]/25 to-[#00F0FF]/20 text-[#8B5CF6] dark:text-[#00F0FF]">
@@ -774,74 +859,119 @@ export function App() {
               </div>
             </div>
           )}
+          {activeServer && !isDemo && serverUnreachable && (
+            <div
+              role="status"
+              className="glass-panel mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-amber-500/40 bg-amber-500/8 px-4 py-3"
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-500 dark:text-amber-400">
+                  <WifiOff className="h-4 w-4" />
+                </div>
+                <p className="text-xs font-medium text-ng-primary">
+                  Can&apos;t reach server — check Wi-Fi or VPN/Tailscale
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={retryingConnection}
+                onClick={handleRetryConnection}
+                className="btn-glass inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-[#8B5CF6] dark:text-[#00F0FF] ${
+                    retryingConnection ? 'animate-spin' : ''
+                  }`}
+                />
+                {retryingConnection ? 'Retrying...' : 'Retry'}
+              </button>
+            </div>
+          )}
+
           {activeTab === 'settings' ? (
-            <SettingsView
-              initialSection={settingsSection}
-              themePreference={themePreference}
-              resolvedTheme={resolvedTheme}
-              onSelectTheme={setThemePreference}
-              servers={servers}
-              activeServerId={activeId}
-              wsConnected={wsConnected}
-              onSelectServer={setActiveId}
-              onPairNewServer={() => {
+            <Suspense fallback={<div className="py-12 text-center text-sm text-[#94A3B8]">Loading Settings...</div>}>
+              <SettingsView
+                initialSection={settingsSection}
+                themePreference={themePreference}
+                resolvedTheme={resolvedTheme}
+                onSelectTheme={setThemePreference}
+                servers={servers}
+                activeServerId={activeId}
+                wsConnected={wsConnected}
+                onSelectServer={setActiveId}
+                onPairNewServer={() => {
+                  setEditingServer(null);
+                  setPairingOpen(true);
+                }}
+                onEditServer={(s) => {
+                  setEditingServer(s);
+                  setPairingOpen(true);
+                }}
+                onDeleteServer={handleDeleteServer}
+                authUser={authState?.authenticated ? authState.user : null}
+                client={client}
+                isDemo={isDemo}
+                onSignOut={async () => {
+                  if (client) await client.authLogout().catch(() => {});
+                  setAuthState((prev) => (prev ? { ...prev, authenticated: false, user: null } : null));
+                }}
+                updateInfo={updateInfo}
+                updateError={updateError}
+                checkingUpdate={checkingUpdate}
+                onCheckUpdates={handleManualUpdateCheck}
+                agentVersion={agentVersion}
+                enabledModules={
+                  caps?.modules.filter((m) => m.enabled).map((m) => m.id) ?? []
+                }
+                onActionResult={showToast}
+              />
+            </Suspense>
+          ) : !activeServer ? (
+            <SetupWizard
+              onComplete={handleSaveServer}
+              onQrSignIn={handleQrScanSignIn}
+              onActivateDemo={handleActivateDemo}
+              onSkipToManual={() => {
                 setEditingServer(null);
                 setPairingOpen(true);
               }}
-              onEditServer={(s) => {
-                setEditingServer(s);
-                setPairingOpen(true);
-              }}
-              onDeleteServer={handleDeleteServer}
-              authUser={authState?.authenticated ? authState.user : null}
-              client={isDemo ? null : (client as AgentClient | null)}
-              onSignOut={async () => {
-                if (client) await client.authLogout().catch(() => {});
-                setAuthState((prev) => (prev ? { ...prev, authenticated: false, user: null } : null));
-              }}
-              updateInfo={updateInfo}
-              updateError={updateError}
-              checkingUpdate={checkingUpdate}
-              onCheckUpdates={handleManualUpdateCheck}
-              onActionResult={showToast}
             />
-          ) : !activeServer ? (
-            <div className="glass-panel flex flex-col items-center justify-center rounded-3xl p-10 text-center sm:p-14">
-              <div className="mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-[#8B5CF6]/25 to-[#00F0FF]/20 text-[#8B5CF6] shadow-[0_0_24px_rgba(139,92,246,0.3)] dark:text-[#00F0FF]">
-                <Server className="h-8 w-8" />
+          ) : connError && !caps ? (
+            <div className="glass-panel flex flex-col items-start justify-between gap-4 rounded-2xl border-amber-500/35 p-6 sm:flex-row sm:items-center">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-500 dark:text-amber-400">
+                  <WifiOff className="h-5 w-5" />
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-ng-primary">
+                    {serverUnreachable
+                      ? `Can't reach ${activeServer.name} — check Wi-Fi or VPN/Tailscale`
+                      : `Connection failed (${activeServer.name})`}
+                  </p>
+                  <p className="mt-1 text-xs text-ng-secondary">{connError}</p>
+                </div>
               </div>
-              <h2 className="text-xl font-bold tracking-tight text-ng-primary">No Server Paired Yet</h2>
-              <p className="mt-2 max-w-md text-xs leading-relaxed text-ng-secondary">
-                Pair your Docker Server Agent via LAN, Tailscale, or domain using your API key or QR payload, or explore the interface immediately with Demo Mode.
-              </p>
-              <div className="mt-6 flex flex-wrap justify-center gap-3">
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <button
+                  type="button"
+                  disabled={retryingConnection}
+                  onClick={handleRetryConnection}
+                  className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${retryingConnection ? 'animate-spin' : ''}`} />
+                  {retryingConnection ? 'Retrying...' : 'Retry'}
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
-                    setEditingServer(null);
+                    setEditingServer(activeServer);
                     setPairingOpen(true);
                   }}
-                  className="btn-neon inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold"
+                  className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
                 >
-                  <Plus className="h-4 w-4" /> Pair Server
-                </button>
-                <button
-                  onClick={() => setWelcomeScannerOpen(true)}
-                  className="btn-glass inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold"
-                >
-                  <QrCode className="h-4 w-4 text-[#8B5CF6] dark:text-[#00F0FF]" /> Scan Sign-In QR
-                </button>
-                <button
-                  onClick={handleActivateDemo}
-                  className="btn-glass inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold"
-                >
-                  <Sparkles className="h-4 w-4 text-[#8B5CF6] dark:text-[#00F0FF]" /> Try Demo Server
+                  <Pencil className="h-3.5 w-3.5" /> Edit Server
                 </button>
               </div>
-            </div>
-          ) : connError ? (
-            <div className="glass-panel rounded-2xl border-[#FF2A85]/40 p-6 text-sm shadow-[0_0_24px_rgba(255,42,133,0.18)]">
-              <p className="font-semibold text-[#FF2A85]">Connection Failed ({activeServer.name})</p>
-              <p className="mt-1 text-xs text-ng-secondary">{connError}</p>
             </div>
           ) : client && authState && !authState.authenticated && !isDemo ? (
             <LoginView
@@ -864,6 +994,7 @@ export function App() {
                   liveEvents={liveEvents}
                   onNavigate={setActiveTab}
                   availableModules={visibleModules.map((m) => m.id)}
+                  refreshKey={retryNonce}
                 />
               )}
               {activeTab === 'apps' && (
@@ -871,18 +1002,22 @@ export function App() {
                   client={client}
                   serverUrl={activeServer?.url}
                   onActionResult={showToast}
+                  refreshKey={retryNonce}
                 />
               )}
-              {activeTab === 'storage' && <StorageView client={client} onActionResult={showToast} />}
+              {activeTab === 'storage' && (
+                <StorageView client={client} onActionResult={showToast} refreshKey={retryNonce} />
+              )}
               {activeTab === 'downloads' && (
                 <DownloadsView
                   client={client}
                   liveDownloads={liveDownloads}
                   onActionResult={showToast}
+                  refreshKey={retryNonce}
                 />
               )}
               {activeTab === 'diagnostics' && (
-                <SecurityView client={client} onActionResult={showToast} />
+                <SecurityView client={client} onActionResult={showToast} refreshKey={retryNonce} />
               )}
             </>
           ) : (
@@ -948,7 +1083,7 @@ export function App() {
         onQrSignIn={handleQrScanSignIn}
       />
 
-      <QrScannerModal
+      <LazyQrScannerModal
         open={welcomeScannerOpen}
         title="Scan Sign-In QR Code"
         subtitle="Pair your server and sign in automatically from an already signed-in device."

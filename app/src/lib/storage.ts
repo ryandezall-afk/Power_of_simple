@@ -1,6 +1,11 @@
 import type { ServerProfile } from '../types';
+import {
+  getCachedApiKey,
+  isUsingNativeSecretStore,
+  SERVERS_STORAGE_KEY,
+  syncApiKeysToSecureStore,
+} from './secureStorage';
 
-const SERVERS_KEY = 'pos.servers.v1';
 const ACTIVE_ID_KEY = 'pos.activeServerId.v1';
 
 export function generateId(): string {
@@ -12,17 +17,25 @@ export function generateId(): string {
 
 export function loadServers(): ServerProfile[] {
   try {
-    const raw = localStorage.getItem(SERVERS_KEY);
+    const raw = localStorage.getItem(SERVERS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((s) => ({
+      ...s,
+      apiKey: getCachedApiKey(s.id) || (typeof s.apiKey === 'string' ? s.apiKey : ''),
+    }));
   } catch {
     return [];
   }
 }
 
 export function saveServers(servers: ServerProfile[]): void {
-  localStorage.setItem(SERVERS_KEY, JSON.stringify(servers));
+  syncApiKeysToSecureStore(servers);
+  const toStore = isUsingNativeSecretStore()
+    ? servers.map((s) => ({ ...s, apiKey: '' }))
+    : servers;
+  localStorage.setItem(SERVERS_STORAGE_KEY, JSON.stringify(toStore));
 }
 
 export function loadActiveServerId(): string | null {
@@ -66,14 +79,14 @@ export function parsePairingPayload(input: string): ParsedPairingPayload | null 
   const trimmed = input.trim();
   if (!trimmed) return null;
 
-  if (trimmed.startsWith('pos://')) {
+  if (/^pos:\/\//i.test(trimmed)) {
     try {
-      const parsed = new URL(trimmed.replace('pos://', 'https://'));
+      const parsed = new URL(trimmed.replace(/^pos:\/\//i, 'https://'));
       const url = parsed.searchParams.get('url');
-      const apiKey = parsed.searchParams.get('key') || parsed.searchParams.get('apiKey');
+      const apiKey = parsed.searchParams.get('key') || parsed.searchParams.get('apiKey') || '';
       const name = parsed.searchParams.get('name') || 'My Server';
       const qrToken = parsed.searchParams.get('qrToken') || undefined;
-      if (url && apiKey) {
+      if (url && (apiKey || qrToken)) {
         return { name, url, apiKey, ...(qrToken ? { qrToken } : {}) };
       }
     } catch {

@@ -13,7 +13,8 @@ import docker
 from docker.errors import DockerException, NotFound
 import yaml
 
-from app.models import ActionResult, CapabilityItem, ContainerInfo
+from app.core.config import create_docker_client
+from app.core.models import ActionResult, CapabilityItem, ContainerInfo
 from app.modules.base import AgentModule
 
 HOST_SERVER_DIR = Path("/host_server")
@@ -75,19 +76,17 @@ class DockerModule(AgentModule):
     description = "Monitor container stats, logs, and control Start/Stop/Restart."
 
     def _client(self) -> docker.DockerClient | None:
-        sock = Path(self.settings.docker_socket)
-        if not sock.exists() and not self.settings.docker_socket.startswith("tcp://"):
+        client = create_docker_client(self.settings, timeout=5)
+        if not client:
             return None
         try:
-            base_url = (
-                self.settings.docker_socket
-                if self.settings.docker_socket.startswith(("unix://", "tcp://"))
-                else f"unix://{self.settings.docker_socket}"
-            )
-            client = docker.DockerClient(base_url=base_url, timeout=5)
             client.ping()
             return client
         except Exception:
+            try:
+                client.close()
+            except Exception:
+                pass
             return None
 
     async def capability(self) -> CapabilityItem:
@@ -525,7 +524,7 @@ class DockerModule(AgentModule):
                 container.remove(force=True)
                 if payload.get("remove_service", True):
                     try:
-                        from app.config import load_custom_services, save_custom_services
+                        from app.core.config import load_custom_services, save_custom_services
 
                         svcs = load_custom_services(self.settings.custom_services_path)
                         filtered = [

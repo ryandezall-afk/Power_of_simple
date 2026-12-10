@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import configparser
 import json
 from pathlib import Path
 import re
@@ -11,8 +12,9 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+import yaml
 
-from app.config import get_settings, load_custom_services, save_custom_services
+from app.core.config import get_settings, load_custom_services, save_custom_services
 from app.modules.docker_mod import DockerModule
 
 HOST_CONFIGS_DIR = Path("/host_server/configs")
@@ -23,6 +25,7 @@ KNOWN_ENDPOINTS: dict[str, dict[str, Any]] = {
     "sonarr": {"name": "Sonarr", "host": "sonarr", "port": 8989, "scheme": "http", "health_path": "/api/v3/system/status"},
     "prowlarr": {"name": "Prowlarr", "host": "prowlarr", "port": 9696, "scheme": "http", "health_path": "/api/v1/system/status"},
     "seerr": {"name": "Seerr", "host": "seerr", "port": 5055, "scheme": "http", "health_path": "/api/v1/status"},
+    "jellyseerr": {"name": "Jellyseerr", "host": "jellyseerr", "port": 5055, "scheme": "http", "health_path": "/api/v1/status"},
     "jellyfin": {"name": "Jellyfin", "host": "jellyfin", "port": 8096, "scheme": "http", "health_path": "/System/Info/Public"},
     "qbittorrent": {"name": "qBittorrent", "host": "gluetun", "port": 8080, "scheme": "http", "health_path": "/api/v2/app/version"},
     "flaresolverr": {"name": "FlareSolverr", "host": "flaresolverr", "port": 8191, "scheme": "http", "health_path": "/health"},
@@ -44,12 +47,30 @@ KNOWN_ENDPOINTS: dict[str, dict[str, Any]] = {
     "vaultwarden": {"name": "Vaultwarden", "host": "vaultwarden", "port": 80, "scheme": "http", "health_path": "/alive"},
 }
 
-# Which target containers are compatible for auto-wiring from a given source service
+# Compatible outgoing target containers for each source service
 COMPATIBLE_TARGETS: dict[str, list[str]] = {
     "seerr": ["radarr", "sonarr", "jellyfin"],
+    "jellyseerr": ["radarr", "sonarr", "jellyfin"],
+    "overseerr": ["radarr", "sonarr", "jellyfin"],
+    "prowlarr": ["radarr", "sonarr", "lidarr", "readarr", "flaresolverr"],
+    "sonarr": ["qbittorrent", "sabnzbd", "prowlarr", "jellyfin"],
+    "radarr": ["qbittorrent", "sabnzbd", "prowlarr", "jellyfin"],
+    "lidarr": ["qbittorrent", "sabnzbd", "prowlarr", "jellyfin"],
+    "readarr": ["qbittorrent", "sabnzbd", "prowlarr", "audiobookshelf", "kavita"],
+    "bazarr": ["sonarr", "radarr"],
+}
+
+# Recommended compatible containers pre-selected when auto-selecting targets
+RECOMMENDED_TARGETS: dict[str, list[str]] = {
+    "seerr": ["radarr", "sonarr", "jellyfin"],
+    "jellyseerr": ["radarr", "sonarr", "jellyfin"],
+    "overseerr": ["radarr", "sonarr", "jellyfin"],
     "prowlarr": ["radarr", "sonarr", "flaresolverr"],
     "sonarr": ["qbittorrent", "prowlarr"],
     "radarr": ["qbittorrent", "prowlarr"],
+    "lidarr": ["qbittorrent", "prowlarr"],
+    "readarr": ["qbittorrent", "prowlarr"],
+    "bazarr": ["sonarr", "radarr"],
 }
 
 
@@ -57,12 +78,47 @@ def _service_config_dir(service_id: str) -> Path:
     return HOST_CONFIGS_DIR / service_id.lower()
 
 
+def _seerr_settings_path(sid: str) -> Path | None:
+    for candidate in (sid, "seerr", "jellyseerr", "overseerr"):
+        p = _service_config_dir(candidate) / "settings.json"
+        if p.exists():
+            return p
+    return None
+
+
+def _bazarr_config_path(sid: str = "bazarr") -> Path | None:
+    cfg_dir = _service_config_dir(sid)
+    for rel in (Path("config") / "config.yaml", Path("config.yaml")):
+        p = cfg_dir / rel
+        if p.exists():
+            return p
+    return None
+
+
+def _service_base_url(service_id: str) -> str:
+    sid = service_id.lower()
+    services = load_custom_services(get_settings().custom_services_path)
+    svc = next((s for s in services if str(s.get("id", "")).lower() == sid), None)
+    if svc:
+        internal = str(svc.get("internal_url") or "").strip().rstrip("/")
+        if internal and not _is_broken_host(_extract_host_port(internal)[0]) and ".ts.net" not in internal.lower():
+            return internal
+    ep = KNOWN_ENDPOINTS.get(sid)
+    if ep:
+        return f"{ep['scheme']}://{ep['host']}:{ep['port']}"
+    if svc:
+        raw = str(svc.get("internal_url") or svc.get("url") or "").strip().rstrip("/")
+        if raw:
+            return raw
+    return f"http://{sid}:80"
+
+
 def read_service_api_key(service_id: str) -> dict[str, Any]:
     sid = service_id.lower()
     cfg_dir = _service_config_dir(sid)
 
     # 1. Arr stack (config.xml)
-    if sid in ("radarr", "sonarr", "prowlarr", "lidarr", "readarr", "bazarr"):
+    if sid in ("radarr", "sonarr", "prowlarr", "lidarr", "readarr"):
         xml_path = cfg_dir / "config.xml"
         if xml_path.exists():
             try:
@@ -78,10 +134,26 @@ def read_service_api_key(service_id: str) -> dict[str, Any]:
             except Exception:
                 pass
 
-    # 2. Seerr / Jellyseerr (settings.json)
-    if sid in ("seerr", "jellyseerr"):
-        json_path = cfg_dir / "settings.json"
-        if json_path.exists():
+    # 2. Bazarr (config/config.yaml)
+    if sid == "bazarr":
+        yaml_path = _bazarr_config_path(sid)
+        if yaml_path:
+            try:
+                data = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
+                key = str((data.get("auth") or {}).get("apikey") or "").strip()
+                if key:
+                    return {
+                        "api_key": key,
+                        "source": str(yaml_path),
+                        "can_regenerate": False,
+                    }
+            except Exception:
+                pass
+
+    # 3. Seerr / Jellyseerr / Overseerr (settings.json)
+    if sid in ("seerr", "jellyseerr", "overseerr"):
+        json_path = _seerr_settings_path(sid)
+        if json_path:
             try:
                 data = json.loads(json_path.read_text(encoding="utf-8"))
                 key = str((data.get("main") or {}).get("apiKey") or "").strip()
@@ -93,7 +165,24 @@ def read_service_api_key(service_id: str) -> dict[str, Any]:
             except Exception:
                 pass
 
-    # 3. Fallback to custom_services.yaml
+    # 4. Tautulli (config.ini)
+    if sid == "tautulli":
+        ini_path = cfg_dir / "config.ini"
+        if ini_path.exists():
+            try:
+                cp = configparser.ConfigParser()
+                cp.read(ini_path, encoding="utf-8")
+                key = cp.get("General", "api_key", fallback="").strip()
+                if key:
+                    return {
+                        "api_key": key,
+                        "source": str(ini_path),
+                        "can_regenerate": False,
+                    }
+            except Exception:
+                pass
+
+    # 5. Fallback to custom_services.yaml
     services = load_custom_services(get_settings().custom_services_path)
     svc = next((s for s in services if str(s.get("id", "")).lower() == sid), None)
     if svc and svc.get("api_key"):
@@ -103,7 +192,11 @@ def read_service_api_key(service_id: str) -> dict[str, Any]:
             "can_regenerate": False,
         }
 
-    return {"api_key": None, "source": None, "can_regenerate": sid in ("radarr", "sonarr", "prowlarr", "seerr")}
+    return {
+        "api_key": None,
+        "source": None,
+        "can_regenerate": sid in ("radarr", "sonarr", "prowlarr", "lidarr", "readarr", "seerr", "jellyseerr", "overseerr"),
+    }
 
 
 def regenerate_service_api_key(
@@ -125,10 +218,10 @@ def regenerate_service_api_key(
         else:
             updated = raw.replace("</Config>", f"  <ApiKey>{new_key}</ApiKey>\n</Config>")
         xml_path.write_text(updated, encoding="utf-8")
-    elif sid in ("seerr", "jellyseerr"):
-        json_path = cfg_dir / "settings.json"
-        if not json_path.exists():
-            return {"ok": False, "message": f"Settings file not found at {json_path}"}
+    elif sid in ("seerr", "jellyseerr", "overseerr"):
+        json_path = _seerr_settings_path(sid)
+        if not json_path:
+            return {"ok": False, "message": f"Settings file not found for {service_id}."}
         raw_str = f"{int(secrets.randbits(48))}-{uuid.uuid4()}"
         new_key = base64.b64encode(raw_str.encode("utf-8")).decode("utf-8")
         data = json.loads(json_path.read_text(encoding="utf-8"))
@@ -170,19 +263,65 @@ def _is_broken_host(host: str) -> bool:
     return False
 
 
+def _infer_target_id(name_or_impl: str, url_or_host: str = "", port: int = 0) -> str:
+    text = f"{name_or_impl} {url_or_host}".lower()
+    for candidate in (
+        "radarr",
+        "sonarr",
+        "prowlarr",
+        "lidarr",
+        "readarr",
+        "qbittorrent",
+        "sabnzbd",
+        "nzbget",
+        "transmission",
+        "deluge",
+        "flaresolverr",
+        "jellyfin",
+        "plex",
+        "emby",
+        "tautulli",
+        "jackett",
+        "audiobookshelf",
+        "kavita",
+    ):
+        if candidate in text:
+            return candidate
+    if port == 9696:
+        return "prowlarr"
+    if port == 8191:
+        return "flaresolverr"
+    if port == 7878:
+        return "radarr"
+    if port == 8989:
+        return "sonarr"
+    if port == 8096:
+        return "jellyfin"
+    return (name_or_impl or "service").strip().lower().replace(" ", "-")
+
+
+def _recommended_url_for(target_id: str, fallback_url: str) -> str:
+    ep = KNOWN_ENDPOINTS.get(target_id.lower())
+    if ep:
+        return f"{ep['scheme']}://{ep['host']}:{ep['port']}"
+    return fallback_url
+
+
 async def _test_endpoint(
     url: str,
     api_key: str | None = None,
     target_id: str | None = None,
 ) -> dict[str, Any]:
-    clean = url.rstrip("/")
+    clean = (url or "").strip().rstrip("/")
+    if not clean or clean in ("http://:80", "https://:80", "http://", "https://"):
+        return {"ok": False, "status_code": None, "detail": "No host configured"}
     tid = (target_id or "").lower()
     probe_path = (KNOWN_ENDPOINTS.get(tid) or {}).get("health_path", "")
     probe_url = f"{clean}{probe_path}" if probe_path and not clean.endswith(probe_path) else clean
     effective_key = api_key
     if (not effective_key or set(effective_key.strip()) <= {"*", "•"}) and tid:
         effective_key = read_service_api_key(tid).get("api_key")
-    headers: dict[str, str] = {"Host": "localhost"} if tid in ("radarr", "sonarr", "prowlarr") else {}
+    headers: dict[str, str] = {"Host": "localhost"} if tid in ("radarr", "sonarr", "prowlarr", "lidarr", "readarr") else {}
     if effective_key:
         headers["X-Api-Key"] = effective_key
         if tid == "jellyfin":
@@ -217,99 +356,204 @@ def _extract_host_port(url_or_host: str, default_port: int = 80) -> tuple[str, i
     return (raw, default_port, False)
 
 
-async def get_service_connections(
-    service_id: str,
-    docker_mod: DockerModule,
-) -> dict[str, Any]:
-    sid = service_id.lower()
-    key_info = read_service_api_key(sid)
-    api_key = key_info.get("api_key")
-    containers = docker_mod.list_containers(include_stats=False)
-    container_map = {c.name.lower(): c for c in containers}
+def _arr_field_map(obj: dict[str, Any]) -> dict[str, Any]:
+    return {f["name"]: f.get("value") for f in (obj.get("fields") or []) if "name" in f}
 
+
+async def _collect_seerr_connections(
+    sid: str,
+    api_key: str | None,
+) -> tuple[list[dict[str, Any]], str | None, str | None]:
     connections: list[dict[str, Any]] = []
+    json_path = _seerr_settings_path(sid)
+    data: dict[str, Any] | None = None
+    source: str | None = None
 
-    # 1. Seerr connections (settings.json)
-    if sid in ("seerr", "jellyseerr"):
-        json_path = _service_config_dir("seerr") / "settings.json"
-        if json_path.exists():
+    if json_path:
+        try:
             data = json.loads(json_path.read_text(encoding="utf-8"))
-            for idx, r in enumerate(data.get("radarr") or []):
-                host = str(r.get("hostname") or "")
-                port = int(r.get("port") or 7878)
-                ssl = bool(r.get("useSsl"))
-                url = f"{'https' if ssl else 'http'}://{host}:{port}"
-                test = await _test_endpoint(url, r.get("apiKey"), "radarr")
-                connections.append({
-                    "conn_id": f"seerr:radarr:{idx}",
-                    "target_id": "radarr",
-                    "name": r.get("name") or "Radarr",
-                    "kind": "Media Server",
-                    "host": host,
-                    "port": port,
-                    "use_ssl": ssl,
-                    "url": url,
-                    "api_key": r.get("apiKey") or "",
-                    "recommended_url": "http://radarr:7878",
-                    "uses_lan_ip": _is_broken_host(host),
-                    **test,
-                })
-            for idx, s in enumerate(data.get("sonarr") or []):
-                host = str(s.get("hostname") or "")
-                port = int(s.get("port") or 8989)
-                ssl = bool(s.get("useSsl"))
-                url = f"{'https' if ssl else 'http'}://{host}:{port}"
-                test = await _test_endpoint(url, s.get("apiKey"), "sonarr")
-                connections.append({
-                    "conn_id": f"seerr:sonarr:{idx}",
-                    "target_id": "sonarr",
-                    "name": s.get("name") or "Sonarr",
-                    "kind": "Media Server",
-                    "host": host,
-                    "port": port,
-                    "use_ssl": ssl,
-                    "url": url,
-                    "api_key": s.get("apiKey") or "",
-                    "recommended_url": "http://sonarr:8989",
-                    "uses_lan_ip": _is_broken_host(host),
-                    **test,
-                })
-            jf = data.get("jellyfin") or {}
-            if jf.get("ip"):
-                host = str(jf.get("ip") or "")
-                port = int(jf.get("port") or 8096)
-                ssl = bool(jf.get("useSsl"))
-                url = f"{'https' if ssl else 'http'}://{host}:{port}"
-                test = await _test_endpoint(url, jf.get("apiKey"), "jellyfin")
-                connections.append({
-                    "conn_id": "seerr:jellyfin:0",
-                    "target_id": "jellyfin",
-                    "name": "Jellyfin",
-                    "kind": "Media Player",
-                    "host": host,
-                    "port": port,
-                    "use_ssl": ssl,
-                    "url": url,
-                    "api_key": jf.get("apiKey") or "",
-                    "recommended_url": "http://jellyfin:8096",
-                    "uses_lan_ip": _is_broken_host(host),
-                    **test,
-                })
+            source = "settings.json"
+        except Exception as exc:
+            return [], None, f"Failed to read {json_path.name}: {exc}"
 
-    # 2. Prowlarr connections (applications + indexer proxies via REST API)
-    elif sid == "prowlarr" and api_key:
-        base = "http://prowlarr:9696"
+    if data is None and api_key:
+        base = _service_base_url(sid)
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                headers = {"X-Api-Key": api_key}
+                r_rad = await client.get(f"{base}/api/v1/settings/radarr", headers=headers)
+                r_son = await client.get(f"{base}/api/v1/settings/sonarr", headers=headers)
+                r_jf = await client.get(f"{base}/api/v1/settings/jellyfin", headers=headers)
+                r_plex = await client.get(f"{base}/api/v1/settings/plex", headers=headers)
+                data = {
+                    "radarr": r_rad.json() if r_rad.status_code == 200 else [],
+                    "sonarr": r_son.json() if r_son.status_code == 200 else [],
+                    "jellyfin": r_jf.json() if r_jf.status_code == 200 else {},
+                    "plex": r_plex.json() if r_plex.status_code == 200 else {},
+                }
+                source = "Seerr API"
+        except Exception as exc:
+            return [], None, f"Could not reach {sid} API: {exc}"
+
+    if data is None:
+        return [], None, f"Could not locate settings.json or API access for {sid}."
+
+    editable_file = source == "settings.json"
+
+    for idx, r in enumerate(data.get("radarr") or []):
+        host = str(r.get("hostname") or "")
+        port = int(r.get("port") or 7878)
+        ssl = bool(r.get("useSsl"))
+        url = f"{'https' if ssl else 'http'}://{host}:{port}"
+        test = await _test_endpoint(url, r.get("apiKey"), "radarr")
+        connections.append({
+            "conn_id": f"seerr:radarr:{idx}",
+            "target_id": "radarr",
+            "name": r.get("name") or "Radarr",
+            "kind": "Media Server",
+            "host": host,
+            "port": port,
+            "use_ssl": ssl,
+            "url": url,
+            "api_key": r.get("apiKey") or "",
+            "recommended_url": "http://radarr:7878",
+            "uses_lan_ip": _is_broken_host(host),
+            "enabled": True,
+            "source": source,
+            "editable": editable_file,
+            "removable": editable_file,
+            **test,
+        })
+
+    for idx, s in enumerate(data.get("sonarr") or []):
+        host = str(s.get("hostname") or "")
+        port = int(s.get("port") or 8989)
+        ssl = bool(s.get("useSsl"))
+        url = f"{'https' if ssl else 'http'}://{host}:{port}"
+        test = await _test_endpoint(url, s.get("apiKey"), "sonarr")
+        connections.append({
+            "conn_id": f"seerr:sonarr:{idx}",
+            "target_id": "sonarr",
+            "name": s.get("name") or "Sonarr",
+            "kind": "Media Server",
+            "host": host,
+            "port": port,
+            "use_ssl": ssl,
+            "url": url,
+            "api_key": s.get("apiKey") or "",
+            "recommended_url": "http://sonarr:8989",
+            "uses_lan_ip": _is_broken_host(host),
+            "enabled": True,
+            "source": source,
+            "editable": editable_file,
+            "removable": editable_file,
+            **test,
+        })
+
+    jf = data.get("jellyfin") or {}
+    jf_host = str(jf.get("ip") or jf.get("hostname") or "").strip()
+    if jf_host:
+        port = int(jf.get("port") or 8096)
+        ssl = bool(jf.get("useSsl"))
+        url = f"{'https' if ssl else 'http'}://{jf_host}:{port}"
+        test = await _test_endpoint(url, jf.get("apiKey"), "jellyfin")
+        connections.append({
+            "conn_id": "seerr:jellyfin:0",
+            "target_id": "jellyfin",
+            "name": jf.get("name") or "Jellyfin",
+            "kind": "Media Player",
+            "host": jf_host,
+            "port": port,
+            "use_ssl": ssl,
+            "url": url,
+            "api_key": jf.get("apiKey") or "",
+            "recommended_url": "http://jellyfin:8096",
+            "uses_lan_ip": _is_broken_host(jf_host),
+            "enabled": True,
+            "source": source,
+            "editable": editable_file,
+            "removable": False,
+            **test,
+        })
+
+    plex = data.get("plex") or {}
+    plex_host = str(plex.get("ip") or plex.get("hostname") or "").strip()
+    if plex_host:
+        port = int(plex.get("port") or 32400)
+        ssl = bool(plex.get("useSsl"))
+        url = f"{'https' if ssl else 'http'}://{plex_host}:{port}"
+        test = await _test_endpoint(url, None, "plex")
+        connections.append({
+            "conn_id": "seerr:plex:0",
+            "target_id": "plex",
+            "name": plex.get("name") or "Plex",
+            "kind": "Media Player",
+            "host": plex_host,
+            "port": port,
+            "use_ssl": ssl,
+            "url": url,
+            "api_key": "",
+            "recommended_url": url,
+            "uses_lan_ip": _is_broken_host(plex_host),
+            "enabled": True,
+            "source": source,
+            "editable": editable_file,
+            "removable": False,
+            **test,
+        })
+
+    tautulli = data.get("tautulli") or {}
+    tau_host = str(tautulli.get("hostname") or tautulli.get("ip") or "").strip()
+    if tau_host:
+        port = int(tautulli.get("port") or 8181)
+        ssl = bool(tautulli.get("useSsl"))
+        url = f"{'https' if ssl else 'http'}://{tau_host}:{port}"
+        test = await _test_endpoint(url, tautulli.get("apiKey"), "tautulli")
+        connections.append({
+            "conn_id": "seerr:tautulli:0",
+            "target_id": "tautulli",
+            "name": "Tautulli",
+            "kind": "Analytics",
+            "host": tau_host,
+            "port": port,
+            "use_ssl": ssl,
+            "url": url,
+            "api_key": tautulli.get("apiKey") or "",
+            "recommended_url": "http://tautulli:8181",
+            "uses_lan_ip": _is_broken_host(tau_host),
+            "enabled": True,
+            "source": source,
+            "editable": editable_file,
+            "removable": False,
+            **test,
+        })
+
+    return connections, source, None
+
+
+async def _collect_prowlarr_connections(
+    api_key: str | None,
+) -> tuple[list[dict[str, Any]], str | None, str | None]:
+    if not api_key:
+        return [], None, "Prowlarr API key not found. Start Prowlarr or add its API key to query connected apps."
+    base = _service_base_url("prowlarr")
+    connections: list[dict[str, Any]] = []
+    try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            apps_resp = await client.get(f"{base}/api/v1/applications", headers={"X-Api-Key": api_key})
+            headers = {"X-Api-Key": api_key}
+            apps_resp = await client.get(f"{base}/api/v1/applications", headers=headers)
+            if apps_resp.status_code in (401, 403):
+                return [], "Prowlarr API", "Prowlarr rejected the API key (HTTP 401/403)."
             if apps_resp.status_code == 200:
                 for app in apps_resp.json():
-                    fields = {f["name"]: f.get("value") for f in (app.get("fields") or []) if "name" in f}
+                    fields = _arr_field_map(app)
                     target_url = str(fields.get("baseUrl") or "")
                     prowlarr_url = str(fields.get("prowlarrUrl") or "")
                     app_key = str(fields.get("apiKey") or "")
-                    impl = str(app.get("implementation") or app.get("name") or "").lower()
-                    tid = "radarr" if "radarr" in impl else "sonarr" if "sonarr" in impl else impl
-                    host, port, ssl = _extract_host_port(target_url, 7878 if tid == "radarr" else 8989)
+                    impl = str(app.get("implementation") or app.get("name") or "")
+                    tid = _infer_target_id(impl, target_url)
+                    default_port = (KNOWN_ENDPOINTS.get(tid) or {}).get("port", 80)
+                    host, port, ssl = _extract_host_port(target_url, default_port)
                     test = await _test_endpoint(target_url, app_key, tid)
                     connections.append({
                         "conn_id": f"prowlarr:app:{app['id']}",
@@ -322,21 +566,26 @@ async def get_service_connections(
                         "url": target_url,
                         "secondary_url": prowlarr_url,
                         "api_key": app_key,
-                        "recommended_url": f"http://{tid}:{port}",
-                        "uses_lan_ip": _is_broken_host(host) or _is_broken_host(_extract_host_port(prowlarr_url)[0]),
+                        "recommended_url": _recommended_url_for(tid, target_url),
+                        "uses_lan_ip": _is_broken_host(host) or (bool(prowlarr_url) and _is_broken_host(_extract_host_port(prowlarr_url)[0])),
+                        "enabled": bool(app.get("enable", True)),
+                        "source": "Prowlarr API",
+                        "editable": True,
+                        "removable": True,
                         **test,
                     })
 
-            proxy_resp = await client.get(f"{base}/api/v1/indexerproxy", headers={"X-Api-Key": api_key})
+            proxy_resp = await client.get(f"{base}/api/v1/indexerproxy", headers=headers)
             if proxy_resp.status_code == 200:
                 for prx in proxy_resp.json():
-                    fields = {f["name"]: f.get("value") for f in (prx.get("fields") or []) if "name" in f}
+                    fields = _arr_field_map(prx)
                     target_url = str(fields.get("host") or "")
                     host, port, ssl = _extract_host_port(target_url, 8191)
-                    test = await _test_endpoint(target_url, None, "flaresolverr")
+                    tid = _infer_target_id(str(prx.get("implementation") or prx.get("name") or "flaresolverr"), target_url, port)
+                    test = await _test_endpoint(target_url, None, tid)
                     connections.append({
                         "conn_id": f"prowlarr:proxy:{prx['id']}",
-                        "target_id": "flaresolverr",
+                        "target_id": tid,
                         "name": prx.get("name") or "FlareSolverr",
                         "kind": "Indexer Proxy",
                         "host": host,
@@ -344,72 +593,307 @@ async def get_service_connections(
                         "use_ssl": ssl,
                         "url": target_url,
                         "api_key": "",
-                        "recommended_url": "http://flaresolverr:8191",
+                        "recommended_url": _recommended_url_for(tid, target_url),
                         "uses_lan_ip": _is_broken_host(host),
+                        "enabled": bool(prx.get("enable", True)),
+                        "source": "Prowlarr API",
+                        "editable": True,
+                        "removable": True,
                         **test,
                     })
 
-    # 3. Sonarr / Radarr connections (download clients + indexers via REST API)
-    elif sid in ("sonarr", "radarr") and api_key:
-        default_port = 8989 if sid == "sonarr" else 7878
-        base = f"http://{sid}:{default_port}"
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            dc_resp = await client.get(f"{base}/api/v3/downloadclient", headers={"X-Api-Key": api_key})
+            dc_resp = await client.get(f"{base}/api/v1/downloadclient", headers=headers)
             if dc_resp.status_code == 200:
                 for dc in dc_resp.json():
-                    fields = {f["name"]: f.get("value") for f in (dc.get("fields") or []) if "name" in f}
+                    fields = _arr_field_map(dc)
                     host = str(fields.get("host") or "")
                     port = int(fields.get("port") or 8080)
                     ssl = bool(fields.get("useSsl"))
                     url = f"{'https' if ssl else 'http'}://{host}:{port}"
-                    impl = str(dc.get("implementation") or dc.get("name") or "").lower()
-                    tid = "qbittorrent" if "qbittorrent" in impl else impl
+                    tid = _infer_target_id(str(dc.get("implementation") or dc.get("name") or ""), host, port)
                     test = await _test_endpoint(url, None, tid)
                     connections.append({
-                        "conn_id": f"{sid}:dc:{dc['id']}",
+                        "conn_id": f"prowlarr:dc:{dc['id']}",
                         "target_id": tid,
-                        "name": dc.get("name") or "qBittorrent",
+                        "name": dc.get("name") or tid.capitalize(),
                         "kind": "Download Client",
                         "host": host,
                         "port": port,
                         "use_ssl": ssl,
                         "url": url,
                         "api_key": "",
-                        "recommended_url": "http://gluetun:8080" if tid == "qbittorrent" else url,
+                        "recommended_url": _recommended_url_for(tid, url),
                         "uses_lan_ip": _is_broken_host(host),
+                        "enabled": bool(dc.get("enable", True)),
+                        "source": "Prowlarr API",
+                        "editable": True,
+                        "removable": True,
+                        **test,
+                    })
+        return connections, "Prowlarr API", None
+    except Exception as exc:
+        return [], "Prowlarr API", f"Could not reach Prowlarr API ({exc}). Make sure the container is running."
+
+
+async def _collect_arr_connections(
+    sid: str,
+    api_key: str | None,
+) -> tuple[list[dict[str, Any]], str | None, str | None]:
+    if not api_key:
+        return [], None, f"{sid.capitalize()} API key not found. Start {sid.capitalize()} or add its API key to query connections."
+    api_ver = "v1" if sid in ("lidarr", "readarr") else "v3"
+    base = _service_base_url(sid)
+    connections: list[dict[str, Any]] = []
+    source_label = f"{sid.capitalize()} API"
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            headers = {"X-Api-Key": api_key}
+
+            # 1. Download Clients
+            dc_resp = await client.get(f"{base}/api/{api_ver}/downloadclient", headers=headers)
+            if dc_resp.status_code in (401, 403):
+                return [], source_label, f"{sid.capitalize()} rejected the API key (HTTP {dc_resp.status_code})."
+            if dc_resp.status_code == 200:
+                for dc in dc_resp.json():
+                    fields = _arr_field_map(dc)
+                    host = str(fields.get("host") or "")
+                    port = int(fields.get("port") or 8080)
+                    ssl = bool(fields.get("useSsl"))
+                    url = f"{'https' if ssl else 'http'}://{host}:{port}"
+                    tid = _infer_target_id(str(dc.get("implementation") or dc.get("name") or ""), host, port)
+                    test = await _test_endpoint(url, None, tid)
+                    connections.append({
+                        "conn_id": f"{sid}:dc:{dc['id']}",
+                        "target_id": tid,
+                        "name": dc.get("name") or tid.capitalize(),
+                        "kind": "Download Client",
+                        "host": host,
+                        "port": port,
+                        "use_ssl": ssl,
+                        "url": url,
+                        "api_key": "",
+                        "recommended_url": _recommended_url_for(tid, url),
+                        "uses_lan_ip": _is_broken_host(host),
+                        "enabled": bool(dc.get("enable", True)),
+                        "source": source_label,
+                        "editable": True,
+                        "removable": True,
                         **test,
                     })
 
-            idx_resp = await client.get(f"{base}/api/v3/indexer", headers={"X-Api-Key": api_key})
+            # 2. Indexers (show ALL configured indexers, including manual Torznab/Newznab/Jackett/Prowlarr)
+            idx_resp = await client.get(f"{base}/api/{api_ver}/indexer", headers=headers)
             if idx_resp.status_code == 200:
                 seen_urls: set[str] = set()
                 for idx in idx_resp.json():
-                    fields = {f["name"]: f.get("value") for f in (idx.get("fields") or []) if "name" in f}
-                    url = str(fields.get("baseUrl") or "")
+                    fields = _arr_field_map(idx)
+                    url = str(fields.get("baseUrl") or "").strip()
                     if not url or url in seen_urls:
                         continue
                     seen_urls.add(url)
                     host, port, ssl = _extract_host_port(url, 9696)
-                    if "prowlarr" in str(idx.get("name", "")).lower() or port == 9696 or host == "prowlarr":
-                        test = await _test_endpoint(url, read_service_api_key("prowlarr").get("api_key"), "prowlarr")
-                        connections.append({
-                            "conn_id": f"{sid}:indexer:{idx['id']}",
-                            "target_id": "prowlarr",
-                            "name": idx.get("name") or "Prowlarr",
-                            "kind": "Indexer",
-                            "host": host,
-                            "port": port,
-                            "use_ssl": ssl,
-                            "url": url,
-                            "api_key": "",
-                            "recommended_url": "http://prowlarr:9696",
-                            "uses_lan_ip": _is_broken_host(host),
-                            **test,
-                        })
+                    tid = _infer_target_id(str(idx.get("name") or idx.get("implementation") or ""), url, port)
+                    target_key = read_service_api_key(tid).get("api_key") if tid in KNOWN_ENDPOINTS else str(fields.get("apiKey") or "")
+                    test = await _test_endpoint(url, target_key, tid if tid in KNOWN_ENDPOINTS else None)
+                    connections.append({
+                        "conn_id": f"{sid}:indexer:{idx['id']}",
+                        "target_id": tid,
+                        "name": idx.get("name") or "Indexer",
+                        "kind": "Indexer",
+                        "host": host,
+                        "port": port,
+                        "use_ssl": ssl,
+                        "url": url,
+                        "api_key": str(fields.get("apiKey") or ""),
+                        "recommended_url": _recommended_url_for(tid, url),
+                        "uses_lan_ip": _is_broken_host(host),
+                        "enabled": bool(idx.get("enableRss", True) or idx.get("enableAutomaticSearch", True) or idx.get("enable", True)),
+                        "source": source_label,
+                        "editable": True,
+                        "removable": True,
+                        **test,
+                    })
 
-    # Build checklist of compatible containers on the server
+            # 3. Connect / Notifications (Jellyfin, Plex, Emby, Tautulli, Webhook, etc.)
+            notif_resp = await client.get(f"{base}/api/{api_ver}/notification", headers=headers)
+            if notif_resp.status_code == 200:
+                for n in notif_resp.json():
+                    fields = _arr_field_map(n)
+                    impl = str(n.get("implementation") or n.get("name") or "")
+                    host = str(fields.get("host") or fields.get("server") or "").strip()
+                    raw_url = str(fields.get("url") or fields.get("baseUrl") or "").strip()
+                    if raw_url:
+                        host, port, ssl = _extract_host_port(raw_url, 80)
+                        url = raw_url
+                    elif host:
+                        port = int(fields.get("port") or 8096)
+                        ssl = bool(fields.get("useSsl"))
+                        url = f"{'https' if ssl else 'http'}://{host}:{port}"
+                    else:
+                        continue
+                    tid = _infer_target_id(impl, url, port)
+                    notif_key = str(fields.get("apiKey") or fields.get("token") or "")
+                    test = await _test_endpoint(url, notif_key or None, tid if tid in KNOWN_ENDPOINTS else None)
+                    connections.append({
+                        "conn_id": f"{sid}:notification:{n['id']}",
+                        "target_id": tid,
+                        "name": n.get("name") or impl or "Notification",
+                        "kind": "Connect / Notify",
+                        "host": host,
+                        "port": port,
+                        "use_ssl": ssl,
+                        "url": url,
+                        "api_key": notif_key,
+                        "recommended_url": _recommended_url_for(tid, url),
+                        "uses_lan_ip": _is_broken_host(host),
+                        "enabled": bool(n.get("onGrab", True) or n.get("onDownload", True) or n.get("onImport", True)),
+                        "source": source_label,
+                        "editable": True,
+                        "removable": True,
+                        **test,
+                    })
+        return connections, source_label, None
+    except Exception as exc:
+        return [], source_label, f"Could not reach {sid.capitalize()} API ({exc}). Make sure the container is running."
+
+
+async def _collect_bazarr_connections(
+    api_key: str | None,
+) -> tuple[list[dict[str, Any]], str | None, str | None]:
+    connections: list[dict[str, Any]] = []
+    cfg: dict[str, Any] | None = None
+    source: str | None = None
+    yaml_path = _bazarr_config_path("bazarr")
+
+    if yaml_path:
+        try:
+            cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
+            source = "config.yaml"
+        except Exception:
+            cfg = None
+
+    if cfg is None and api_key:
+        base = _service_base_url("bazarr")
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                r = await client.get(f"{base}/api/system/settings", headers={"X-API-KEY": api_key})
+                if r.status_code == 200 and isinstance(r.json(), dict):
+                    cfg = r.json()
+                    source = "Bazarr API"
+        except Exception as exc:
+            return [], None, f"Could not reach Bazarr API: {exc}"
+
+    if cfg is None:
+        return [], None, "Could not locate Bazarr config.yaml or API access."
+
+    general = cfg.get("general") or {}
+    editable = source == "config.yaml"
+
+    for arr_name, default_port in (("sonarr", 8989), ("radarr", 7878)):
+        use_flag = general.get(f"use_{arr_name}", True)
+        sec = cfg.get(arr_name) or {}
+        host = str(sec.get("ip") or "").strip()
+        if not host and not use_flag:
+            continue
+        if not host:
+            continue
+        port = int(sec.get("port") or default_port)
+        ssl = bool(sec.get("ssl"))
+        base_url = str(sec.get("base_url") or "").strip()
+        url = f"{'https' if ssl else 'http'}://{host}:{port}{base_url}".rstrip("/")
+        key = str(sec.get("apikey") or "")
+        test = await _test_endpoint(url, key, arr_name)
+        connections.append({
+            "conn_id": f"bazarr:{arr_name}:0",
+            "target_id": arr_name,
+            "name": arr_name.capitalize(),
+            "kind": "Media Server",
+            "host": host,
+            "port": port,
+            "use_ssl": ssl,
+            "url": url,
+            "api_key": key,
+            "recommended_url": f"http://{arr_name}:{default_port}",
+            "uses_lan_ip": _is_broken_host(host),
+            "enabled": bool(use_flag),
+            "source": source,
+            "editable": editable,
+            "removable": False,
+            **test,
+        })
+
+    return connections, source, None
+
+
+async def _collect_tautulli_connections() -> tuple[list[dict[str, Any]], str | None, str | None]:
+    ini_path = _service_config_dir("tautulli") / "config.ini"
+    if not ini_path.exists():
+        return [], None, None
+    connections: list[dict[str, Any]] = []
+    try:
+        cp = configparser.ConfigParser()
+        cp.read(ini_path, encoding="utf-8")
+        pms_ip = cp.get("PMS", "pms_ip", fallback="").strip()
+        pms_url = cp.get("PMS", "pms_url", fallback="").strip()
+        pms_port = cp.getint("PMS", "pms_port", fallback=32400)
+        pms_ssl = cp.getboolean("PMS", "pms_ssl", fallback=False)
+        pms_name = cp.get("PMS", "pms_name", fallback="Plex Media Server").strip() or "Plex Media Server"
+        if pms_url or pms_ip:
+            url = pms_url or f"{'https' if pms_ssl else 'http'}://{pms_ip}:{pms_port}"
+            host, port, ssl = _extract_host_port(url, pms_port)
+            test = await _test_endpoint(url, None, "plex")
+            connections.append({
+                "conn_id": "tautulli:plex:0",
+                "target_id": "plex",
+                "name": pms_name,
+                "kind": "Media Player",
+                "host": host,
+                "port": port,
+                "use_ssl": ssl,
+                "url": url,
+                "api_key": "",
+                "recommended_url": url,
+                "uses_lan_ip": _is_broken_host(host),
+                "enabled": True,
+                "source": "config.ini",
+                "editable": False,
+                "removable": False,
+                **test,
+            })
+        return connections, "config.ini", None
+    except Exception as exc:
+        return [], None, f"Failed to read Tautulli config.ini: {exc}"
+
+
+async def get_service_connections(
+    service_id: str,
+    docker_mod: DockerModule,
+) -> dict[str, Any]:
+    sid = service_id.lower()
+    key_info = read_service_api_key(sid)
+    api_key = key_info.get("api_key")
+    containers = docker_mod.list_containers(include_stats=False)
+    container_map = {c.name.lower(): c for c in containers}
+
+    connections: list[dict[str, Any]] = []
+    query_source: str | None = None
+    query_error: str | None = None
+
+    if sid in ("seerr", "jellyseerr", "overseerr"):
+        connections, query_source, query_error = await _collect_seerr_connections(sid, api_key)
+    elif sid == "prowlarr":
+        connections, query_source, query_error = await _collect_prowlarr_connections(api_key)
+    elif sid in ("sonarr", "radarr", "lidarr", "readarr"):
+        connections, query_source, query_error = await _collect_arr_connections(sid, api_key)
+    elif sid == "bazarr":
+        connections, query_source, query_error = await _collect_bazarr_connections(api_key)
+    elif sid == "tautulli":
+        connections, query_source, query_error = await _collect_tautulli_connections()
+
+    # Build checklist of compatible containers only (never dump unrelated containers)
     connected_targets = {c["target_id"] for c in connections}
-    target_ids = COMPATIBLE_TARGETS.get(sid, [k for k in KNOWN_ENDPOINTS if k != sid])
+    target_ids = COMPATIBLE_TARGETS.get(sid, [])
+    recommended_set = set(RECOMMENDED_TARGETS.get(sid, []))
     available_targets: list[dict[str, Any]] = []
     for tid in target_ids:
         ep = KNOWN_ENDPOINTS.get(tid)
@@ -427,6 +911,7 @@ async def get_service_connections(
             "internal_url": f"{ep['scheme']}://{ep['host']}:{ep['port']}",
             "has_api_key": bool(t_key),
             "connected": tid in connected_targets,
+            "recommended": tid in recommended_set,
         })
 
     return {
@@ -434,6 +919,9 @@ async def get_service_connections(
         "api_key": api_key,
         "api_key_source": key_info.get("source"),
         "can_regenerate": bool(key_info.get("can_regenerate")),
+        "query_source": query_source,
+        "query_error": query_error,
+        "supports_autowire": sid in COMPATIBLE_TARGETS,
         "connections": connections,
         "available_targets": available_targets,
     }
@@ -457,9 +945,9 @@ async def update_service_connection(
         use_ssl = ssl
     url = f"{'https' if use_ssl else 'http'}://{clean_host}:{port}"
 
-    if sid in ("seerr", "jellyseerr"):
-        json_path = _service_config_dir("seerr") / "settings.json"
-        if not json_path.exists():
+    if sid in ("seerr", "jellyseerr", "overseerr"):
+        json_path = _seerr_settings_path(sid)
+        if not json_path:
             return {"ok": False, "message": "Seerr settings.json not found."}
         data = json.loads(json_path.read_text(encoding="utf-8"))
         parts = conn_id.split(":")
@@ -478,16 +966,49 @@ async def update_service_connection(
             if api_key is not None and api_key.strip():
                 data["sonarr"][idx]["apiKey"] = api_key.strip()
         elif kind == "jellyfin":
-            data.setdefault("jellyfin", {})["ip"] = clean_host
-            data["jellyfin"]["port"] = port
-            data["jellyfin"]["useSsl"] = use_ssl
+            jf = data.setdefault("jellyfin", {})
+            jf["ip"] = clean_host
+            jf["port"] = port
+            jf["useSsl"] = use_ssl
             if api_key is not None and api_key.strip():
-                data["jellyfin"]["apiKey"] = api_key.strip()
+                jf["apiKey"] = api_key.strip()
+        elif kind == "plex":
+            plex = data.setdefault("plex", {})
+            plex["ip"] = clean_host
+            plex["port"] = port
+            plex["useSsl"] = use_ssl
+        elif kind == "tautulli":
+            tau = data.setdefault("tautulli", {})
+            tau["hostname"] = clean_host
+            tau["port"] = port
+            tau["useSsl"] = use_ssl
+            if api_key is not None and api_key.strip():
+                tau["apiKey"] = api_key.strip()
         else:
             return {"ok": False, "message": f"Unknown connection id: {conn_id}"}
         json_path.write_text(json.dumps(data, indent=1), encoding="utf-8")
-        docker_mod.container_action("seerr", "restart")
-        return {"ok": True, "message": f"Updated connection to {url} and restarted Seerr."}
+        docker_mod.container_action(sid, "restart")
+        return {"ok": True, "message": f"Updated connection to {url} and restarted {sid.capitalize()}."}
+
+    if sid == "bazarr":
+        yaml_path = _bazarr_config_path(sid)
+        if not yaml_path:
+            return {"ok": False, "message": "Bazarr config.yaml not found."}
+        data = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
+        parts = conn_id.split(":")
+        kind = parts[1] if len(parts) >= 3 else ""
+        if kind not in ("sonarr", "radarr"):
+            return {"ok": False, "message": f"Unknown Bazarr connection: {conn_id}"}
+        sec = data.setdefault(kind, {})
+        sec["ip"] = clean_host
+        sec["port"] = port
+        sec["ssl"] = use_ssl
+        if api_key is not None and api_key.strip():
+            sec["apikey"] = api_key.strip()
+        data.setdefault("general", {})[f"use_{kind}"] = True
+        yaml_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        docker_mod.container_action("bazarr", "restart")
+        return {"ok": True, "message": f"Updated Bazarr {kind.capitalize()} connection to {url} and restarted Bazarr."}
 
     my_key = read_service_api_key(sid).get("api_key")
     if not my_key:
@@ -497,10 +1018,11 @@ async def update_service_connection(
         parts = conn_id.split(":")
         kind = parts[1] if len(parts) >= 3 else ""
         item_id = parts[2] if len(parts) >= 3 else ""
-        base = "http://prowlarr:9696"
+        base = _service_base_url("prowlarr")
+        headers = {"X-Api-Key": my_key}
         async with httpx.AsyncClient(timeout=6.0) as client:
             if kind == "app":
-                r = await client.get(f"{base}/api/v1/applications/{item_id}", headers={"X-Api-Key": my_key})
+                r = await client.get(f"{base}/api/v1/applications/{item_id}", headers=headers)
                 if r.status_code != 200:
                     return {"ok": False, "message": f"Failed to load Prowlarr app {item_id}."}
                 obj = r.json()
@@ -508,37 +1030,29 @@ async def update_service_connection(
                     if f.get("name") == "baseUrl":
                         f["value"] = url
                     elif f.get("name") == "prowlarrUrl":
-                        f["value"] = "http://prowlarr:9696"
+                        f["value"] = base
                     elif f.get("name") == "apiKey" and api_key and api_key.strip():
                         f["value"] = api_key.strip()
-                put_r = await client.put(f"{base}/api/v1/applications/{item_id}", headers={"X-Api-Key": my_key}, json=obj)
+                put_r = await client.put(f"{base}/api/v1/applications/{item_id}", headers=headers, json=obj)
                 if put_r.status_code >= 400:
                     return {"ok": False, "message": f"Prowlarr rejected update: {put_r.text}"}
                 return {"ok": True, "message": f"Updated Prowlarr app to {url}."}
             if kind == "proxy":
-                r = await client.get(f"{base}/api/v1/indexerproxy/{item_id}", headers={"X-Api-Key": my_key})
+                r = await client.get(f"{base}/api/v1/indexerproxy/{item_id}", headers=headers)
                 if r.status_code != 200:
                     return {"ok": False, "message": f"Failed to load Prowlarr proxy {item_id}."}
                 obj = r.json()
                 for f in obj.get("fields") or []:
                     if f.get("name") == "host":
                         f["value"] = url
-                put_r = await client.put(f"{base}/api/v1/indexerproxy/{item_id}", headers={"X-Api-Key": my_key}, json=obj)
+                put_r = await client.put(f"{base}/api/v1/indexerproxy/{item_id}", headers=headers, json=obj)
                 if put_r.status_code >= 400:
                     return {"ok": False, "message": f"Prowlarr rejected proxy update: {put_r.text}"}
                 return {"ok": True, "message": f"Updated Prowlarr proxy to {url}."}
-
-    if sid in ("sonarr", "radarr"):
-        default_port = 8989 if sid == "sonarr" else 7878
-        base = f"http://{sid}:{default_port}"
-        parts = conn_id.split(":")
-        kind = parts[1] if len(parts) >= 3 else ""
-        item_id = parts[2] if len(parts) >= 3 else ""
-        async with httpx.AsyncClient(timeout=6.0) as client:
             if kind == "dc":
-                r = await client.get(f"{base}/api/v3/downloadclient/{item_id}", headers={"X-Api-Key": my_key})
+                r = await client.get(f"{base}/api/v1/downloadclient/{item_id}", headers=headers)
                 if r.status_code != 200:
-                    return {"ok": False, "message": f"Failed to load download client {item_id}."}
+                    return {"ok": False, "message": f"Failed to load Prowlarr download client {item_id}."}
                 obj = r.json()
                 for f in obj.get("fields") or []:
                     if f.get("name") == "host":
@@ -547,12 +1061,106 @@ async def update_service_connection(
                         f["value"] = port
                     elif f.get("name") == "useSsl":
                         f["value"] = use_ssl
-                put_r = await client.put(f"{base}/api/v3/downloadclient/{item_id}", headers={"X-Api-Key": my_key}, json=obj)
+                put_r = await client.put(f"{base}/api/v1/downloadclient/{item_id}", headers=headers, json=obj)
                 if put_r.status_code >= 400:
-                    return {"ok": False, "message": f"Failed to update download client: {put_r.text}"}
-                return {"ok": True, "message": f"Updated download client to {url}."}
+                    return {"ok": False, "message": f"Prowlarr rejected download client update: {put_r.text}"}
+                return {"ok": True, "message": f"Updated Prowlarr download client to {url}."}
+
+    if sid in ("sonarr", "radarr", "lidarr", "readarr"):
+        api_ver = "v1" if sid in ("lidarr", "readarr") else "v3"
+        base = _service_base_url(sid)
+        headers = {"X-Api-Key": my_key}
+        parts = conn_id.split(":")
+        kind = parts[1] if len(parts) >= 3 else ""
+        item_id = parts[2] if len(parts) >= 3 else ""
+        endpoint_map = {
+            "dc": "downloadclient",
+            "indexer": "indexer",
+            "notification": "notification",
+        }
+        resource = endpoint_map.get(kind)
+        if not resource:
+            return {"ok": False, "message": f"Editing connection '{conn_id}' on '{sid}' is not supported."}
+
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(f"{base}/api/{api_ver}/{resource}/{item_id}", headers=headers)
+            if r.status_code != 200:
+                return {"ok": False, "message": f"Failed to load {resource} {item_id}."}
+            obj = r.json()
+            for f in obj.get("fields") or []:
+                fname = f.get("name")
+                if fname == "host":
+                    f["value"] = clean_host
+                elif fname == "port":
+                    f["value"] = port
+                elif fname == "useSsl":
+                    f["value"] = use_ssl
+                elif fname in ("baseUrl", "url", "server") and kind in ("indexer", "notification"):
+                    f["value"] = url
+                elif fname in ("apiKey", "token") and api_key and api_key.strip():
+                    f["value"] = api_key.strip()
+            put_r = await client.put(f"{base}/api/{api_ver}/{resource}/{item_id}", headers=headers, json=obj)
+            if put_r.status_code >= 400:
+                return {"ok": False, "message": f"Failed to update {resource}: {put_r.text}"}
+            return {"ok": True, "message": f"Updated {resource} to {url}."}
 
     return {"ok": False, "message": f"Editing connection '{conn_id}' on '{sid}' is not supported."}
+
+
+async def delete_service_connection(
+    service_id: str,
+    conn_id: str,
+    docker_mod: DockerModule,
+) -> dict[str, Any]:
+    sid = service_id.lower()
+
+    if sid in ("seerr", "jellyseerr", "overseerr"):
+        json_path = _seerr_settings_path(sid)
+        if not json_path:
+            return {"ok": False, "message": "Seerr settings.json not found."}
+        data = json.loads(json_path.read_text(encoding="utf-8"))
+        parts = conn_id.split(":")
+        kind = parts[1] if len(parts) >= 3 else ""
+        idx = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else -1
+        if kind in ("radarr", "sonarr") and 0 <= idx < len(data.get(kind) or []):
+            removed = data[kind].pop(idx)
+            json_path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+            docker_mod.container_action(sid, "restart")
+            return {"ok": True, "message": f"Removed {removed.get('name') or kind.capitalize()} from {sid.capitalize()} and restarted."}
+        return {"ok": False, "message": f"Removing connection '{conn_id}' is not supported."}
+
+    my_key = read_service_api_key(sid).get("api_key")
+    if not my_key:
+        return {"ok": False, "message": f"API key for {sid} not found."}
+
+    parts = conn_id.split(":")
+    kind = parts[1] if len(parts) >= 3 else ""
+    item_id = parts[2] if len(parts) >= 3 else ""
+
+    if sid == "prowlarr":
+        resource = {"app": "applications", "proxy": "indexerproxy", "dc": "downloadclient"}.get(kind)
+        if not resource:
+            return {"ok": False, "message": f"Removing '{conn_id}' is not supported."}
+        base = _service_base_url("prowlarr")
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.delete(f"{base}/api/v1/{resource}/{item_id}", headers={"X-Api-Key": my_key})
+            if r.status_code >= 400:
+                return {"ok": False, "message": f"Prowlarr rejected delete: {r.text}"}
+            return {"ok": True, "message": "Removed connection from Prowlarr."}
+
+    if sid in ("sonarr", "radarr", "lidarr", "readarr"):
+        api_ver = "v1" if sid in ("lidarr", "readarr") else "v3"
+        resource = {"dc": "downloadclient", "indexer": "indexer", "notification": "notification"}.get(kind)
+        if not resource:
+            return {"ok": False, "message": f"Removing '{conn_id}' is not supported."}
+        base = _service_base_url(sid)
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.delete(f"{base}/api/{api_ver}/{resource}/{item_id}", headers={"X-Api-Key": my_key})
+            if r.status_code >= 400:
+                return {"ok": False, "message": f"Failed to remove {resource}: {r.text}"}
+            return {"ok": True, "message": f"Removed {resource} connection from {sid.capitalize()}."}
+
+    return {"ok": False, "message": f"Removing connections on '{sid}' is not supported."}
 
 
 async def autowire_targets(
@@ -565,10 +1173,10 @@ async def autowire_targets(
     targets = {t.lower() for t in target_ids}
     updated_names: list[str] = []
 
-    if sid in ("seerr", "jellyseerr"):
-        json_path = _service_config_dir("seerr") / "settings.json"
-        if not json_path.exists():
-            return {"ok": False, "message": "Seerr settings.json not found."}
+    if sid in ("seerr", "jellyseerr", "overseerr"):
+        json_path = _seerr_settings_path(sid)
+        if not json_path:
+            return {"ok": False, "message": f"{sid.capitalize()} settings.json not found."}
         data = json.loads(json_path.read_text(encoding="utf-8"))
 
         if "radarr" in targets:
@@ -640,10 +1248,33 @@ async def autowire_targets(
             updated_names.append("Jellyfin (jellyfin:8096)")
 
         json_path.write_text(json.dumps(data, indent=1), encoding="utf-8")
-        docker_mod.container_action("seerr", "restart")
+        docker_mod.container_action(sid, "restart")
         return {
             "ok": True,
-            "message": f"Auto-wired {', '.join(updated_names) or 'selected services'} and restarted Seerr.",
+            "message": f"Auto-wired {', '.join(updated_names) or 'selected services'} and restarted {sid.capitalize()}.",
+        }
+
+    if sid == "bazarr":
+        yaml_path = _bazarr_config_path("bazarr")
+        if not yaml_path:
+            return {"ok": False, "message": "Bazarr config.yaml not found."}
+        data = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
+        for arr_name, default_port in (("sonarr", 8989), ("radarr", 7878)):
+            if arr_name in targets:
+                arr_key = read_service_api_key(arr_name).get("api_key") or ""
+                sec = data.setdefault(arr_name, {})
+                sec["ip"] = arr_name
+                sec["port"] = default_port
+                sec["ssl"] = False
+                if arr_key:
+                    sec["apikey"] = arr_key
+                data.setdefault("general", {})[f"use_{arr_name}"] = True
+                updated_names.append(f"{arr_name.capitalize()} ({arr_name}:{default_port})")
+        yaml_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        docker_mod.container_action("bazarr", "restart")
+        return {
+            "ok": True,
+            "message": f"Auto-wired {', '.join(updated_names) or 'selected services'} and restarted Bazarr.",
         }
 
     my_key = read_service_api_key(sid).get("api_key")
@@ -651,62 +1282,70 @@ async def autowire_targets(
         return {"ok": False, "message": f"Could not auto-read API key for {sid}."}
 
     if sid == "prowlarr":
-        base = "http://prowlarr:9696"
+        base = _service_base_url("prowlarr")
+        headers = {"X-Api-Key": my_key}
         async with httpx.AsyncClient(timeout=6.0) as client:
-            apps_resp = await client.get(f"{base}/api/v1/applications", headers={"X-Api-Key": my_key})
+            apps_resp = await client.get(f"{base}/api/v1/applications", headers=headers)
             if apps_resp.status_code == 200:
                 for app in apps_resp.json():
                     impl = str(app.get("implementation") or app.get("name") or "").lower()
-                    tid = "radarr" if "radarr" in impl else "sonarr" if "sonarr" in impl else ""
-                    if tid and tid in targets:
+                    tid = _infer_target_id(impl)
+                    if tid in targets and tid in KNOWN_ENDPOINTS:
                         ep = KNOWN_ENDPOINTS[tid]
                         t_key = read_service_api_key(tid).get("api_key")
                         for f in app.get("fields") or []:
                             if f.get("name") == "baseUrl":
                                 f["value"] = f"http://{ep['host']}:{ep['port']}"
                             elif f.get("name") == "prowlarrUrl":
-                                f["value"] = "http://prowlarr:9696"
+                                f["value"] = base
                             elif f.get("name") == "apiKey" and t_key:
                                 f["value"] = t_key
-                        await client.put(f"{base}/api/v1/applications/{app['id']}", headers={"X-Api-Key": my_key}, json=app)
+                        await client.put(f"{base}/api/v1/applications/{app['id']}", headers=headers, json=app)
                         updated_names.append(f"{ep['name']} ({ep['host']}:{ep['port']})")
 
             if "flaresolverr" in targets:
-                prx_resp = await client.get(f"{base}/api/v1/indexerproxy", headers={"X-Api-Key": my_key})
+                prx_resp = await client.get(f"{base}/api/v1/indexerproxy", headers=headers)
                 if prx_resp.status_code == 200:
                     for prx in prx_resp.json():
                         for f in prx.get("fields") or []:
                             if f.get("name") == "host":
                                 f["value"] = "http://flaresolverr:8191"
-                        await client.put(f"{base}/api/v1/indexerproxy/{prx['id']}", headers={"X-Api-Key": my_key}, json=prx)
+                        await client.put(f"{base}/api/v1/indexerproxy/{prx['id']}", headers=headers, json=prx)
                         updated_names.append("FlareSolverr (flaresolverr:8191)")
 
         return {
             "ok": True,
-            "message": f"Auto-wired {', '.join(updated_names) or 'selected Prowlarr targets'}.",
+            "message": (
+                f"Auto-wired {', '.join(updated_names)}."
+                if updated_names
+                else "No matching existing Prowlarr entries found to update. Add the app in Prowlarr first, then auto-wire to fix its Docker address & key."
+            ),
         }
 
-    if sid in ("sonarr", "radarr"):
-        default_port = 8989 if sid == "sonarr" else 7878
-        base = f"http://{sid}:{default_port}"
+    if sid in ("sonarr", "radarr", "lidarr", "readarr"):
+        api_ver = "v1" if sid in ("lidarr", "readarr") else "v3"
+        base = _service_base_url(sid)
+        headers = {"X-Api-Key": my_key}
         async with httpx.AsyncClient(timeout=6.0) as client:
-            if "qbittorrent" in targets:
-                dc_resp = await client.get(f"{base}/api/v3/downloadclient", headers={"X-Api-Key": my_key})
+            if "qbittorrent" in targets or "sabnzbd" in targets:
+                dc_resp = await client.get(f"{base}/api/{api_ver}/downloadclient", headers=headers)
                 if dc_resp.status_code == 200:
                     for dc in dc_resp.json():
-                        if "qbittorrent" in str(dc.get("implementation") or dc.get("name") or "").lower():
+                        tid = _infer_target_id(str(dc.get("implementation") or dc.get("name") or ""))
+                        if tid in targets and tid in KNOWN_ENDPOINTS:
+                            ep = KNOWN_ENDPOINTS[tid]
                             for f in dc.get("fields") or []:
                                 if f.get("name") == "host":
-                                    f["value"] = "gluetun"
+                                    f["value"] = ep["host"]
                                 elif f.get("name") == "port":
-                                    f["value"] = 8080
+                                    f["value"] = ep["port"]
                                 elif f.get("name") == "useSsl":
                                     f["value"] = False
-                            await client.put(f"{base}/api/v3/downloadclient/{dc['id']}", headers={"X-Api-Key": my_key}, json=dc)
-                            updated_names.append("qBittorrent (gluetun:8080)")
+                            await client.put(f"{base}/api/{api_ver}/downloadclient/{dc['id']}", headers=headers, json=dc)
+                            updated_names.append(f"{ep['name']} ({ep['host']}:{ep['port']})")
 
             if "prowlarr" in targets:
-                idx_resp = await client.get(f"{base}/api/v3/indexer", headers={"X-Api-Key": my_key})
+                idx_resp = await client.get(f"{base}/api/{api_ver}/indexer", headers=headers)
                 if idx_resp.status_code == 200:
                     for idx in idx_resp.json():
                         fields = {f["name"]: f for f in (idx.get("fields") or []) if "name" in f}
@@ -716,12 +1355,16 @@ async def autowire_targets(
                             new_url = re.sub(r"https?://[^/:]+:9696", "http://prowlarr:9696", cur_url)
                             if new_url != cur_url:
                                 base_field["value"] = new_url
-                                await client.put(f"{base}/api/v3/indexer/{idx['id']}", headers={"X-Api-Key": my_key}, json=idx)
+                                await client.put(f"{base}/api/{api_ver}/indexer/{idx['id']}", headers=headers, json=idx)
                                 updated_names.append("Prowlarr (prowlarr:9696)")
 
         return {
             "ok": True,
-            "message": f"Auto-wired {', '.join(updated_names) or 'selected targets'}.",
+            "message": (
+                f"Auto-wired {', '.join(updated_names)}."
+                if updated_names
+                else f"No matching existing {sid.capitalize()} entries found to update. Add the client/indexer in {sid.capitalize()} first, then auto-wire to fix its Docker address."
+            ),
         }
 
-    return {"ok": False, "message": f"Auto-wiring is not yet supported for '{sid}'."}
+    return {"ok": False, "message": f"Auto-wiring is not supported for '{sid}'."}

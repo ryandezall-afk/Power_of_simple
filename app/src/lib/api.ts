@@ -1,3 +1,5 @@
+import { recordDiagnosticError } from './diagnostics';
+import { getCachedSessionToken, setCachedSessionToken } from './secureStorage';
 import type {
   ActionResult,
   AuthStatusResponse,
@@ -9,6 +11,7 @@ import type {
   DiagnosticCheck,
   DownloadItem,
   DownloadsCleanupPreview,
+  DownloadsQueueScanResponse,
   DuplicatesPreviewResponse,
   DriveInfo,
   FileListResponse,
@@ -42,6 +45,120 @@ export function normalizeAgentUrl(raw: string): string {
   }
 }
 
+const DEFAULT_TIMEOUT_MS = 10_000;
+
+export class AgentUnreachableError extends Error {
+  readonly isTimeout: boolean;
+
+  constructor(message: string, isTimeout = false) {
+    super(message);
+    this.name = 'AgentUnreachableError';
+    this.isTimeout = isTimeout;
+  }
+}
+
+export function isUnreachableError(err: unknown): boolean {
+  if (err instanceof AgentUnreachableError) return true;
+  if (!(err instanceof Error)) return false;
+  const msg = err.message.toLowerCase();
+  return (
+    err.name === 'AbortError' ||
+    err.name === 'TypeError' ||
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('load failed') ||
+    msg.includes('timed out') ||
+    msg.includes('http 408') ||
+    msg.includes('http 502') ||
+    msg.includes('http 503') ||
+    msg.includes('http 504') ||
+    msg.includes('http 522') ||
+    msg.includes('http 524')
+  );
+}
+
+type ReachabilityListener = (baseUrl: string, reachable: boolean, error?: Error) => void;
+const reachabilityListeners = new Set<ReachabilityListener>();
+
+function notifyReachability(baseUrl: string, reachable: boolean, error?: Error): void {
+  for (const listener of reachabilityListeners) {
+    try {
+      listener(baseUrl, reachable, error);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+async function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error('Request timed out');
+  }
+  return await new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason instanceof Error ? signal.reason : new Error('Request timed out'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
+async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  readBody?: (resp: Response, signal: AbortSignal) => Promise<void>
+): Promise<Response> {
+  const controller = new AbortController();
+  const externalSignal = init?.signal;
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener('abort', () => controller.abort(externalSignal.reason), { once: true });
+    }
+  }
+  const timer = globalThis.setTimeout(() => controller.abort(new Error('Request timed out')), timeoutMs);
+  try {
+    const resp = await fetch(input, { ...init, signal: controller.signal });
+    if (readBody) {
+      await readBody(resp, controller.signal);
+    }
+    return resp;
+  } catch (err) {
+    const timedOut =
+      (err instanceof Error && err.name === 'AbortError') ||
+      (err instanceof Error && err.message.toLowerCase().includes('timed out'));
+    if (timedOut && !externalSignal?.aborted) {
+      throw new AgentUnreachableError('Connection timed out while reaching server.', true);
+    }
+    if (err instanceof TypeError || (err instanceof Error && isUnreachableError(err))) {
+      throw new AgentUnreachableError(err instanceof Error ? err.message : 'Server unreachable', false);
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
+function readSessionToken(baseUrl: string): string | null {
+  return getCachedSessionToken(baseUrl);
+}
+
+function writeSessionToken(baseUrl: string, token: string | null): void {
+  setCachedSessionToken(baseUrl, token);
+}
+
 export class AgentClient {
   private baseUrl: string;
   private apiKey: string;
@@ -51,38 +168,105 @@ export class AgentClient {
     this.apiKey = server.apiKey;
   }
 
-  static async autoPair(url: string): Promise<{ server_name: string; api_key: string }> {
-    const base = normalizeAgentUrl(url);
-    const resp = await fetch(`${base}/api/pair`);
-    if (!resp.ok) {
-      const detail = await resp.text().catch(() => resp.statusText);
-      throw new Error(`HTTP ${resp.status}: ${detail}`);
-    }
-    return (await resp.json()) as { server_name: string; api_key: string };
+  static subscribeReachability(listener: ReachabilityListener): () => void {
+    reachabilityListeners.add(listener);
+    return () => {
+      reachabilityListeners.delete(listener);
+    };
   }
 
-  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+  static async autoPair(url: string): Promise<{ server_name: string; api_key: string }> {
+    const base = normalizeAgentUrl(url);
+    let bodyText = '';
+    const resp = await fetchWithTimeout(`${base}/api/pair`, undefined, DEFAULT_TIMEOUT_MS, async (r, sig) => {
+      bodyText = await raceWithAbort(r.text(), sig).catch(() => r.statusText);
+    });
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}: ${bodyText || resp.statusText}`);
+    }
+    return JSON.parse(bodyText) as { server_name: string; api_key: string };
+  }
+
+  private async request<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
     const headers = new Headers(init?.headers);
-    headers.set('Authorization', `Bearer ${this.apiKey}`);
+    if (this.apiKey) {
+      headers.set('Authorization', `Bearer ${this.apiKey}`);
+    }
+    const sessionToken = readSessionToken(this.baseUrl);
+    if (sessionToken && !headers.has('X-Session-Token')) {
+      headers.set('X-Session-Token', sessionToken);
+    }
     if (init?.body && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
 
-    const resp = await fetch(`${this.baseUrl}${path}`, {
-      ...init,
-      credentials: 'include',
-      headers,
-    });
-
-    if (!resp.ok) {
-      const detail = await resp.text().catch(() => resp.statusText);
-      throw new Error(`HTTP ${resp.status}: ${detail}`);
+    const { timeoutMs, ...fetchInit } = init ?? {};
+    let resp: Response;
+    let rawBody = '';
+    try {
+      resp = await fetchWithTimeout(
+        `${this.baseUrl}${path}`,
+        {
+          ...fetchInit,
+          credentials: 'include',
+          headers,
+        },
+        timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        async (r, sig) => {
+          rawBody = await raceWithAbort(r.text(), sig);
+        }
+      );
+    } catch (err) {
+      if (isUnreachableError(err)) {
+        notifyReachability(this.baseUrl, false, err instanceof Error ? err : undefined);
+      }
+      recordDiagnosticError('api', err, [this.baseUrl, this.apiKey]);
+      throw err;
     }
 
-    return (await resp.json()) as T;
+    if (
+      resp.status === 408 ||
+      resp.status === 502 ||
+      resp.status === 503 ||
+      resp.status === 504 ||
+      resp.status === 522 ||
+      resp.status === 524
+    ) {
+      const isTimeout = resp.status === 408 || resp.status === 504 || resp.status === 524;
+      const err = new AgentUnreachableError(`HTTP ${resp.status}: ${resp.statusText}`, isTimeout);
+      notifyReachability(this.baseUrl, false, err);
+      recordDiagnosticError('api', err, [this.baseUrl, this.apiKey]);
+      throw err;
+    }
+
+    notifyReachability(this.baseUrl, true);
+
+    if (!resp.ok) {
+      const rawDetail = rawBody || resp.statusText;
+      let detail = rawDetail;
+      try {
+        const parsed = JSON.parse(rawDetail) as { detail?: string };
+        if (typeof parsed?.detail === 'string' && parsed.detail) {
+          detail = parsed.detail;
+        }
+      } catch {
+        // use raw text
+      }
+      const err = new Error(`HTTP ${resp.status}: ${detail}`);
+      recordDiagnosticError('api', err, [this.baseUrl, this.apiKey]);
+      throw err;
+    }
+
+    return (rawBody ? JSON.parse(rawBody) : {}) as T;
   }
 
-  health(): Promise<{ ok: boolean; server_name: string; version: string }> {
+  health(): Promise<{
+    ok: boolean;
+    server_name: string;
+    version: string;
+    min_app_version?: string;
+    auto_pair?: boolean;
+  }> {
     return this.request('/api/health');
   }
 
@@ -90,33 +274,43 @@ export class AgentClient {
     return this.request('/api/auth/status');
   }
 
-  authSetup(username: string, password: string): Promise<{ ok: boolean; user: AuthUser; token: string }> {
-    return this.request('/api/auth/setup', {
+  async authSetup(username: string, password: string): Promise<{ ok: boolean; user: AuthUser; token: string }> {
+    const res = await this.request<{ ok: boolean; user: AuthUser; token: string }>('/api/auth/setup', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     });
+    if (res.token) writeSessionToken(this.baseUrl, res.token);
+    return res;
   }
 
-  authLogin(username: string, password: string): Promise<{ ok: boolean; user: AuthUser; token: string }> {
-    return this.request('/api/auth/login', {
+  async authLogin(username: string, password: string): Promise<{ ok: boolean; user: AuthUser; token: string }> {
+    const res = await this.request<{ ok: boolean; user: AuthUser; token: string }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     });
+    if (res.token) writeSessionToken(this.baseUrl, res.token);
+    return res;
   }
 
-  authLogout(): Promise<{ ok: boolean }> {
-    return this.request('/api/auth/logout', { method: 'POST' });
+  async authLogout(): Promise<{ ok: boolean }> {
+    try {
+      return await this.request('/api/auth/logout', { method: 'POST' });
+    } finally {
+      writeSessionToken(this.baseUrl, null);
+    }
   }
 
   createQrToken(): Promise<{ token: string; expires_in: number }> {
     return this.request('/api/auth/qr-token', { method: 'POST', body: JSON.stringify({}) });
   }
 
-  authQrLogin(token: string): Promise<{ ok: boolean; user: AuthUser; token: string }> {
-    return this.request('/api/auth/qr-login', {
+  async authQrLogin(token: string): Promise<{ ok: boolean; user: AuthUser; token: string }> {
+    const res = await this.request<{ ok: boolean; user: AuthUser; token: string }>('/api/auth/qr-login', {
       method: 'POST',
       body: JSON.stringify({ token }),
     });
+    if (res.token) writeSessionToken(this.baseUrl, res.token);
+    return res;
   }
 
   async listUsers(): Promise<AuthUser[]> {
@@ -205,9 +399,28 @@ export class AgentClient {
     return this.request(`/api/storage/downloads-cleanup-preview${qs}`);
   }
 
+  downloadsQueueScan(path?: string): Promise<DownloadsQueueScanResponse> {
+    const qs = path ? `?path=${encodeURIComponent(path)}` : '';
+    return this.request(`/api/downloads/scan${qs}`);
+  }
+
   storageDuplicatesPreview(path?: string): Promise<DuplicatesPreviewResponse> {
     const qs = path ? `?path=${encodeURIComponent(path)}` : '';
     return this.request(`/api/storage/duplicates-preview${qs}`);
+  }
+
+  getPathSettings(): Promise<{ media_dirs: string[]; downloads_dir: string | null; storage_roots: string[] }> {
+    return this.request('/api/settings/paths');
+  }
+
+  savePathSettings(body: {
+    media_dirs: string[];
+    downloads_dir: string | null;
+  }): Promise<{ ok: boolean; media_dirs: string[]; downloads_dir: string | null; storage_roots: string[] }> {
+    return this.request('/api/settings/paths', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
   }
 
   async downloads(): Promise<DownloadItem[]> {
@@ -366,6 +579,16 @@ export class AgentClient {
     return this.request(`/api/services/${encodeURIComponent(serviceId)}/connections/autowire`, {
       method: 'POST',
       body: JSON.stringify({ target_ids: targetIds }),
+    });
+  }
+
+  deleteServiceConnection(
+    serviceId: string,
+    connId: string
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request(`/api/services/${encodeURIComponent(serviceId)}/connections/delete`, {
+      method: 'POST',
+      body: JSON.stringify({ conn_id: connId }),
     });
   }
 

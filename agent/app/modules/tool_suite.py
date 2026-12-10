@@ -89,6 +89,17 @@ def _arr_item_fields(item: dict[str, Any]) -> list[dict[str, Any]]:
     for key, val in item.items():
         if key in skip or isinstance(val, (dict, list)):
             continue
+        if key == "minimumAvailability":
+            fields.append(
+                {
+                    "key": key,
+                    "label": "Minimum Availability",
+                    "type": "select",
+                    "value": val if val is not None else "released",
+                    "options": ["announced", "inCinemas", "released", "preDB"],
+                }
+            )
+            continue
         fields.append(
             {
                 "key": key,
@@ -371,6 +382,47 @@ _ARR_COLLECTION_PATHS: dict[str, str] = {
     "tag": "/tag",
 }
 
+_ARR_MIN_AVAIL_OPTIONS: list[str] = ["announced", "inCinemas", "released"]
+
+_ARR_SCHEMA_SECTIONS: set[str] = {
+    "indexer",
+    "indexerproxy",
+    "applications",
+    "downloadclient",
+    "importlist",
+    "notification",
+    "qualityprofile",
+}
+
+_ARR_CREATE_FIELDS: dict[str, list[dict[str, Any]]] = {
+    "tag": [{"key": "label", "label": "Tag Name", "type": "text", "value": ""}],
+    "rootfolder": [{"key": "path", "label": "Folder Path", "type": "text", "value": ""}],
+    "delayprofile": [
+        {"key": "preferredProtocol", "label": "Preferred Protocol", "type": "select", "value": "usenet", "options": ["usenet", "torrent"]},
+        {"key": "enableUsenet", "label": "Enable Usenet", "type": "boolean", "value": True},
+        {"key": "enableTorrent", "label": "Enable Torrent", "type": "boolean", "value": True},
+        {"key": "usenetDelay", "label": "Usenet Delay (minutes)", "type": "number", "value": 0},
+        {"key": "torrentDelay", "label": "Torrent Delay (minutes)", "type": "number", "value": 0},
+        {"key": "bypassIfHighestQuality", "label": "Bypass If Highest Quality", "type": "boolean", "value": False},
+        {"key": "bypassIfAboveCustomFormatScore", "label": "Bypass Above Custom Format Score", "type": "boolean", "value": False},
+        {"key": "minimumCustomFormatScore", "label": "Minimum Custom Format Score", "type": "number", "value": 0},
+    ],
+    "releaseprofile": [
+        {"key": "name", "label": "Name", "type": "text", "value": ""},
+        {"key": "enabled", "label": "Enabled", "type": "boolean", "value": True},
+        {"key": "required", "label": "Must Contain (comma-separated)", "type": "text", "value": ""},
+        {"key": "ignored", "label": "Must Not Contain (comma-separated)", "type": "text", "value": ""},
+    ],
+    "customformat": [
+        {"key": "name", "label": "Name", "type": "text", "value": ""},
+        {"key": "includeCustomFormatWhenRenaming", "label": "Include Custom Format When Renaming", "type": "boolean", "value": False},
+    ],
+    "qualityprofile": [
+        {"key": "name", "label": "Name", "type": "text", "value": ""},
+        {"key": "upgradeAllowed", "label": "Upgrades Allowed", "type": "boolean", "value": True},
+    ],
+}
+
 
 def _arr_ver(kind: str) -> str:
     return "v1" if kind in ("prowlarr", "lidarr", "readarr") else "v3"
@@ -590,10 +642,70 @@ async def _arr_settings(kind: str, base: str, key: str) -> dict[str, Any]:
         if kind == "sonarr":
             plan.insert(5, ("releaseprofile", "Release Profiles", "collection", "/releaseprofile"))
 
+    schema_targets = [
+        (sec_id, f"{path}/schema")
+        for sec_id, _, s_kind, path in plan
+        if s_kind == "collection" and sec_id in _ARR_SCHEMA_SECTIONS
+    ]
+
     sections: list[dict[str, Any]] = []
     async with httpx.AsyncClient(timeout=10.0) as client:
-        results = await asyncio.gather(
-            *[_arr_get(client, base, ver, headers, path) for _, _, _, path in plan]
+        plan_coros = [_arr_get(client, base, ver, headers, path) for _, _, _, path in plan]
+        schema_coros = [_arr_get(client, base, ver, headers, spath) for _, spath in schema_targets]
+        movie_coro = [_arr_get(client, base, ver, headers, "/movie")] if kind == "radarr" else []
+        all_results = await asyncio.gather(*plan_coros, *schema_coros, *movie_coro)
+
+    results = all_results[: len(plan)]
+    schema_results = all_results[len(plan) : len(plan) + len(schema_targets)]
+    movies_payload = all_results[-1] if kind == "radarr" else None
+    schemas_by_sec: dict[str, list[dict[str, Any]]] = {}
+    for (sec_id, _), spayload in zip(schema_targets, schema_results):
+        if isinstance(spayload, list):
+            schemas_by_sec[sec_id] = [x for x in spayload if isinstance(x, dict)]
+        elif isinstance(spayload, dict):
+            schemas_by_sec[sec_id] = [spayload]
+
+    if kind == "radarr":
+        cur_min_avail = _radarr_majority_min_availability(movies_payload)
+        opts = list(_ARR_MIN_AVAIL_OPTIONS)
+        if cur_min_avail not in opts:
+            opts.append(cur_min_avail)
+        sections.append(
+            {
+                "id": "minimum_availability",
+                "label": "Minimum Availability",
+                "kind": "form",
+                "description": "Control which release stage triggers movie downloads in Radarr (Announced, In Cinemas, or Released).",
+                "fields": [
+                    {
+                        "key": "minimumAvailability",
+                        "label": "Minimum Availability",
+                        "type": "select",
+                        "value": cur_min_avail,
+                        "options": opts,
+                        "help": "Release stage required before Radarr searches and grabs a movie.",
+                    },
+                    {
+                        "key": "applyToExisting",
+                        "label": "Apply to Existing Monitored Movies",
+                        "type": "boolean",
+                        "value": True,
+                        "help": "Bulk-update monitored movies in Radarr to this release stage.",
+                    },
+                    {
+                        "key": "syncSeerr",
+                        "label": "Sync Default to Seerr",
+                        "type": "boolean",
+                        "value": True,
+                        "help": "Also update Seerr's Radarr server default Minimum Availability for new requests.",
+                    },
+                ],
+                "raw": {
+                    "minimumAvailability": cur_min_avail,
+                    "applyToExisting": True,
+                    "syncSeerr": True,
+                },
+            }
         )
 
     for (sec_id, label, s_kind, _), payload in zip(plan, results):
@@ -612,27 +724,119 @@ async def _arr_settings(kind: str, base: str, key: str) -> dict[str, Any]:
         elif s_kind == "collection" and isinstance(payload, list):
             can_test = sec_id in ("indexer", "indexerproxy", "downloadclient", "importlist", "notification", "applications")
             can_toggle = sec_id in ("indexer", "downloadclient", "importlist", "notification", "metadata")
-            can_create = sec_id in ("tag", "rootfolder")
+            can_create = sec_id not in ("qualitydefinition", "metadata")
             can_delete = sec_id not in ("qualitydefinition", "metadata")
-            sections.append(
-                {
-                    "id": sec_id,
-                    "label": label,
-                    "kind": "collection",
-                    "canCreate": can_create,
-                    "canDelete": can_delete,
-                    "canTest": can_test,
-                    "canToggle": can_toggle,
-                    "items": [_arr_format_collection_item(sec_id, item) for item in payload if isinstance(item, dict)],
-                }
-            )
+            sec_obj: dict[str, Any] = {
+                "id": sec_id,
+                "label": label,
+                "kind": "collection",
+                "canCreate": can_create,
+                "canDelete": can_delete,
+                "canTest": can_test,
+                "canToggle": can_toggle,
+                "items": [_arr_format_collection_item(sec_id, item) for item in payload if isinstance(item, dict)],
+            }
+            if can_create:
+                if sec_id in schemas_by_sec and schemas_by_sec[sec_id]:
+                    sec_obj["createTemplates"] = [
+                        _arr_format_collection_item(sec_id, tpl) for tpl in schemas_by_sec[sec_id]
+                    ]
+                elif sec_id in _ARR_CREATE_FIELDS:
+                    sec_obj["createFields"] = _ARR_CREATE_FIELDS[sec_id]
+            sections.append(sec_obj)
 
     return {"adapter": kind, "service_id": kind, "sections": sections}
+
+
+def _radarr_majority_min_availability(movies_payload: Any) -> str:
+    if not isinstance(movies_payload, list) or not movies_payload:
+        return "released"
+    counts: dict[str, int] = {}
+    monitored = [m for m in movies_payload if isinstance(m, dict) and m.get("monitored")]
+    pool = monitored or [m for m in movies_payload if isinstance(m, dict)]
+    for m in pool:
+        val = str(m.get("minimumAvailability") or "").strip()
+        if val:
+            counts[val] = counts.get(val, 0) + 1
+    if not counts:
+        return "released"
+    return max(counts, key=lambda k: counts[k])
+
+
+async def apply_radarr_minimum_availability(
+    base: str,
+    key: str,
+    min_avail: str,
+    *,
+    apply_to_existing: bool = True,
+    sync_seerr: bool = True,
+) -> dict[str, Any]:
+    headers = _arr_headers(key)
+    updated_movies = 0
+    synced_seerr = False
+
+    async with httpx.AsyncClient(timeout=12.0) as client:
+        if apply_to_existing:
+            m_r = await client.get(f"{base}/api/v3/movie", headers=headers)
+            if m_r.status_code != 200:
+                return {"ok": False, "message": f"Failed to load Radarr movies (HTTP {m_r.status_code})"}
+            movies = m_r.json() if isinstance(m_r.json(), list) else []
+            monitored_ids = [
+                m["id"] for m in movies
+                if isinstance(m, dict) and m.get("id") and m.get("monitored") and m.get("minimumAvailability") != min_avail
+            ]
+            target_ids = monitored_ids or [
+                m["id"] for m in movies
+                if isinstance(m, dict) and m.get("id") and m.get("minimumAvailability") != min_avail
+            ]
+            if target_ids:
+                ed_r = await client.put(
+                    f"{base}/api/v3/movie/editor",
+                    headers=headers,
+                    json={"movieIds": target_ids, "minimumAvailability": min_avail},
+                )
+                if ed_r.status_code not in (200, 202):
+                    return {"ok": False, "message": f"Radarr movie update failed (HTTP {ed_r.status_code}): {ed_r.text[:200]}"}
+                updated_movies = len(target_ids)
+
+        if sync_seerr:
+            seerr_base = _base_url({"id": "seerr"})
+            seerr_key = _api_key({"id": "seerr"})
+            if seerr_base and seerr_key:
+                try:
+                    sr = await client.get(f"{seerr_base}/api/v1/settings/radarr", headers={"X-Api-Key": seerr_key})
+                    if sr.status_code == 200 and isinstance(sr.json(), list):
+                        for srv in sr.json():
+                            if isinstance(srv, dict) and srv.get("id") is not None:
+                                srv_copy = {**srv, "minimumAvailability": min_avail}
+                                ur = await client.put(
+                                    f"{seerr_base}/api/v1/settings/radarr/{srv['id']}",
+                                    headers={"X-Api-Key": seerr_key},
+                                    json=srv_copy,
+                                )
+                                if ur.status_code == 200:
+                                    synced_seerr = True
+                except Exception:
+                    pass
+
+    parts = [f"Minimum Availability set to '{min_avail}'"]
+    if apply_to_existing:
+        parts.append(f"updated {updated_movies} movie(s)")
+    if synced_seerr:
+        parts.append("synced Seerr Radarr default")
+    return {"ok": True, "message": " — ".join(parts)}
 
 
 async def _arr_save_section(
     kind: str, base: str, key: str, section_id: str, values: dict[str, Any]
 ) -> dict[str, Any]:
+    if kind == "radarr" and section_id == "minimum_availability":
+        min_avail = str(values.get("minimumAvailability") or "released")
+        apply_existing = bool(values.get("applyToExisting", True))
+        sync_seerr = bool(values.get("syncSeerr", True))
+        return await apply_radarr_minimum_availability(
+            base, key, min_avail, apply_to_existing=apply_existing, sync_seerr=sync_seerr
+        )
     path = _ARR_FORM_PATHS.get(section_id)
     if not path:
         return {"ok": False, "message": f"Unknown form section '{section_id}'"}
@@ -668,7 +872,27 @@ async def _arr_mutate_item(
     headers = _arr_headers(key)
     async with httpx.AsyncClient(timeout=12.0) as client:
         if op == "create":
-            r = await client.post(f"{base}/api/{ver}{path}", headers=headers, json=payload)
+            req_payload = dict(payload)
+            if isinstance(req_payload.get("raw"), dict):
+                body = dict(req_payload["raw"])
+            else:
+                base_obj = req_payload.pop("__base__", None)
+                if isinstance(base_obj, dict):
+                    body = _apply_arr_item_updates(base_obj, req_payload)
+                else:
+                    body = req_payload
+            if body.get("id") in (0, "", None):
+                body.pop("id", None)
+            if section_id == "releaseprofile":
+                for list_k in ("required", "ignored"):
+                    v = body.get(list_k)
+                    if isinstance(v, str):
+                        body[list_k] = [p.strip() for p in v.split(",") if p.strip()]
+            elif section_id == "customformat":
+                body.setdefault("specifications", [])
+            elif section_id == "delayprofile":
+                body.setdefault("tags", [])
+            r = await client.post(f"{base}/api/{ver}{path}", headers=headers, json=body)
             if r.status_code in (200, 201):
                 return {"ok": True, "message": f"Created item in {section_id}", "item": r.json()}
             return {"ok": False, "message": f"Create failed (HTTP {r.status_code}): {r.text[:200]}"}
@@ -1287,7 +1511,15 @@ async def _seerr_settings(base: str, key: str) -> dict[str, Any]:
                             "id": str(s.get("id")),
                             "title": str(s.get("name", f"Server #{s.get('id')}")),
                             "subtitle": f"{s.get('hostname')}:{s.get('port')} · {s.get('activeProfileName', '')}",
-                            "fields": _dict_to_fields(s, exclude={"id"}),
+                            "fields": _dict_to_fields(
+                                s,
+                                specs=[
+                                    ("minimumAvailability", "Minimum Availability", "select", _ARR_MIN_AVAIL_OPTIONS),
+                                ]
+                                if sec_id == "seerr_radarr"
+                                else None,
+                                exclude={"id"},
+                            ),
                             "raw": s,
                         }
                         for s in (arr if isinstance(arr, list) else [])
@@ -1787,7 +2019,7 @@ async def _flaresolverr_system(sid: str, base: str) -> dict[str, Any]:
 
 
 def _find_docker_container(sid: str):
-    from app.config import Settings
+    from app.core.config import Settings
     from app.modules.docker_mod import DockerModule
 
     dm = DockerModule(Settings())

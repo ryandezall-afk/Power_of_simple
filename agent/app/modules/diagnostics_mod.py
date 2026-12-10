@@ -10,9 +10,10 @@ from urllib.parse import urlparse
 import docker
 import httpx
 
-from app.config import Settings, load_custom_services
-from app.models import ActionResult, CapabilityItem, DiagnosticCheck
+from app.core.config import Settings, create_docker_client, load_custom_services, save_custom_services
+from app.core.models import ActionResult, CapabilityItem, DiagnosticCheck
 from app.modules.base import AgentModule
+from app.modules.connections_mod import KNOWN_ENDPOINTS
 
 TAILSCALE_SOCK = "/var/run/tailscale/tailscaled.sock"
 
@@ -41,12 +42,7 @@ class DiagnosticsModule(AgentModule):
         )
 
     def _docker_client(self) -> docker.DockerClient | None:
-        try:
-            sock = self.settings.docker_socket
-            base_url = sock if sock.startswith(("unix://", "tcp://")) else f"unix://{sock}"
-            return docker.DockerClient(base_url=base_url, timeout=5)
-        except Exception:
-            return None
+        return create_docker_client(self.settings, timeout=5)
 
     def _collect_targets(self) -> list[tuple[str, str]]:
         targets: list[tuple[str, str]] = []
@@ -240,7 +236,7 @@ class DiagnosticsModule(AgentModule):
                         self_login,
                         {"login_name": self_login, "display_name": self_owner or self_login, "devices": []},
                     )
-                    self_host_label = self_node.get("HostName") or "nighthawk"
+                    self_host_label = self_node.get("HostName") or "my-server"
                     if self_host_label not in entry["devices"]:
                         entry["devices"].insert(0, self_host_label)
                 if self_node:
@@ -649,11 +645,13 @@ class DiagnosticsModule(AgentModule):
                     if clear_all:
                         r = await client.post("/localapi/v0/serve-config", json={})
                         ok = r.status_code < 400
+                        updated_ids = self._sync_service_urls_for_https(0, 0, None, enabled=False, clear_all=True) if ok else []
                         return ActionResult(
                             ok=ok,
                             module=self.id,
                             action=action,
                             message="All Tailscale HTTPS Serve routes cleared." if ok else f"Tailscale serve error (HTTP {r.status_code}): {r.text[:200]}",
+                            data={"updated_service_ids": updated_ids},
                         )
 
                     st_r = await client.get("/localapi/v0/status")
@@ -688,6 +686,11 @@ class DiagnosticsModule(AgentModule):
                     r = await client.post("/localapi/v0/serve-config", json=new_cfg)
                     ok = r.status_code < 400
                     url = f"https://{dns_clean}" if https_port == 443 else f"https://{dns_clean}:{https_port}"
+                    updated_ids = (
+                        self._sync_service_urls_for_https(target_port, https_port, url, enabled=enabled)
+                        if ok
+                        else []
+                    )
                     return ActionResult(
                         ok=ok,
                         module=self.id,
@@ -697,6 +700,7 @@ class DiagnosticsModule(AgentModule):
                             if ok
                             else f"Tailscale serve error (HTTP {r.status_code}): {r.text[:200]}"
                         ),
+                        data={"https_url": url if enabled else None, "updated_service_ids": updated_ids},
                     )
             except Exception as exc:
                 return ActionResult(ok=False, module=self.id, action=action, message=f"Tailscale serve failed: {exc}")
@@ -796,3 +800,133 @@ class DiagnosticsModule(AgentModule):
             action=action,
             message=f"Unsupported security action: {action}",
         )
+
+    def _sync_service_urls_for_https(
+        self,
+        target_port: int,
+        https_port: int,
+        https_url: str | None,
+        enabled: bool,
+        clear_all: bool = False,
+    ) -> list[str]:
+        """Automatically update/populate custom_services.yaml external URLs when Tailscale HTTPS is toggled."""
+        services = load_custom_services(self.settings.custom_services_path)
+        updated_ids: list[str] = []
+        changed = False
+
+        def _url_port(raw_url: str | None) -> int | None:
+            raw = str(raw_url or "").strip()
+            if not raw:
+                return None
+            try:
+                p = urlparse(raw)
+                if p.port:
+                    return int(p.port)
+                if p.scheme == "https":
+                    return 443
+                if p.scheme == "http":
+                    return 80
+            except Exception:
+                pass
+            return None
+
+        if clear_all:
+            for svc in services:
+                ext = str(svc.get("url") or "").strip()
+                if ext.lower().startswith("https://") and ".ts.net" in ext.lower():
+                    svc["url"] = ""
+                    updated_ids.append(str(svc.get("id", "")))
+                    changed = True
+            if changed:
+                save_custom_services(services, self.settings.custom_services_path)
+            return updated_ids
+
+        if target_port == self.settings.port:
+            return []
+
+        if not enabled:
+            for svc in services:
+                ext = str(svc.get("url") or "").strip()
+                if not ext:
+                    continue
+                if ".ts.net" in ext.lower() and (_url_port(ext) == https_port or (https_url and ext == https_url)):
+                    svc["url"] = ""
+                    updated_ids.append(str(svc.get("id", "")))
+                    changed = True
+            if changed:
+                save_custom_services(services, self.settings.custom_services_path)
+            return updated_ids
+
+        if not https_url:
+            return []
+
+        matched = False
+        for svc in services:
+            sid = str(svc.get("id") or "").lower()
+            ep = KNOWN_ENDPOINTS.get(sid)
+            ext_port = _url_port(svc.get("url"))
+            int_port = _url_port(svc.get("internal_url"))
+            ep_port = int(ep["port"]) if ep and ep.get("port") else None
+            if target_port in (ext_port, int_port, ep_port):
+                matched = True
+                svc["url"] = https_url
+                cur_internal = str(svc.get("internal_url") or "").strip()
+                if (not cur_internal or ".ts.net" in cur_internal.lower()) and ep:
+                    svc["internal_url"] = f"{ep['scheme']}://{ep['host']}:{ep['port']}"
+                updated_ids.append(str(svc.get("id", sid)))
+                changed = True
+
+        if not matched:
+            ep_match = next(
+                ((k, v) for k, v in KNOWN_ENDPOINTS.items() if int(v.get("port", 0)) == target_port),
+                None,
+            )
+            if ep_match:
+                sid, ep = ep_match
+                services.append({
+                    "id": sid,
+                    "name": ep["name"],
+                    "category": "Container",
+                    "url": https_url,
+                    "internal_url": f"{ep['scheme']}://{ep['host']}:{ep['port']}",
+                })
+                updated_ids.append(sid)
+                changed = True
+            else:
+                client = self._docker_client()
+                if client is not None:
+                    try:
+                        for c in client.containers.list(all=True):
+                            ports_map = (c.attrs.get("NetworkSettings") or {}).get("Ports") or {}
+                            for cport_key, bindings in ports_map.items():
+                                if not bindings:
+                                    continue
+                                for b in bindings:
+                                    if str(b.get("HostPort") or "") == str(target_port):
+                                        cport = str(cport_key).split("/")[0]
+                                        cname = c.name
+                                        services.append({
+                                            "id": cname.lower(),
+                                            "name": cname,
+                                            "category": "Container",
+                                            "url": https_url,
+                                            "internal_url": f"http://{cname}:{cport}",
+                                        })
+                                        updated_ids.append(cname.lower())
+                                        changed = True
+                                        break
+                                if changed:
+                                    break
+                            if changed:
+                                break
+                    except Exception:
+                        pass
+                    finally:
+                        try:
+                            client.close()
+                        except Exception:
+                            pass
+
+        if changed:
+            save_custom_services(services, self.settings.custom_services_path)
+        return updated_ids

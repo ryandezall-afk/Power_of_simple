@@ -1,12 +1,20 @@
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
+import {
+  detectDeviceOS,
+  isNativeTauriApp,
+  platformFeatures,
+  type DeviceOS,
+} from './platform';
+
+export { isNativeTauriApp };
 
 export const GITHUB_REPO = 'ryandezall-afk/Power_of_simple';
 export const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
 export const CURRENT_APP_VERSION: string =
   typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.22';
 
-export type DevicePlatform = 'windows' | 'macos' | 'android' | 'ios' | 'other';
+export type DevicePlatform = DeviceOS;
 
 export interface AppUpdateInfo {
   currentVersion: string;
@@ -22,29 +30,8 @@ export interface AppUpdateInfo {
   platformLabel: string;
 }
 
-export function isNativeTauriApp(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    ('__TAURI_INTERNALS__' in window ||
-      window.location.protocol === 'tauri:' ||
-      window.location.hostname === 'tauri.localhost')
-  );
-}
-
 export function detectPlatform(): DevicePlatform {
-  const ua = (navigator.userAgent || '').toLowerCase();
-  if (ua.includes('android')) return 'android';
-  if (
-    ua.includes('iphone') ||
-    ua.includes('ipad') ||
-    ua.includes('ipod') ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-  ) {
-    return 'ios';
-  }
-  if (ua.includes('win')) return 'windows';
-  if (ua.includes('mac')) return 'macos';
-  return 'other';
+  return detectDeviceOS();
 }
 
 export function platformDisplayName(platform: DevicePlatform): string {
@@ -53,6 +40,8 @@ export function platformDisplayName(platform: DevicePlatform): string {
       return 'Windows PC';
     case 'macos':
       return 'Mac';
+    case 'linux':
+      return 'Linux';
     case 'android':
       return 'Android';
     case 'ios':
@@ -104,11 +93,19 @@ function pickAssetForPlatform(
   if (platform === 'macos') {
     return assets.find((a) => lower(a.name).endsWith('.dmg')) ?? null;
   }
+  if (platform === 'linux') {
+    return (
+      assets.find((a) => lower(a.name).endsWith('.appimage')) ??
+      assets.find((a) => lower(a.name).endsWith('.deb')) ??
+      null
+    );
+  }
   if (platform === 'android') {
+    if (!platformFeatures.supportsApkSelfUpdater()) return null;
     return assets.find((a) => lower(a.name).endsWith('.apk')) ?? null;
   }
   if (platform === 'ios') {
-    return assets.find((a) => lower(a.name).endsWith('.ipa')) ?? null;
+    return null;
   }
   return null;
 }
@@ -142,6 +139,9 @@ export async function checkForAppUpdate(): Promise<{
   info: AppUpdateInfo | null;
   error?: string;
 }> {
+  if (!platformFeatures.supportsSelfUpdateUI()) {
+    return { info: null };
+  }
   try {
     const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
       headers: { Accept: 'application/vnd.github+json' },
@@ -170,6 +170,18 @@ export async function installUpdateInApp(info: AppUpdateInfo): Promise<{
   ok: boolean;
   message: string;
 }> {
+  if (!platformFeatures.supportsSelfUpdateUI()) {
+    return {
+      ok: false,
+      message: 'App updates on this distribution channel are managed through your app store.',
+    };
+  }
+  if (info.platform === 'android' && !platformFeatures.supportsApkSelfUpdater()) {
+    return {
+      ok: false,
+      message: 'Android APK handoff is only enabled on GitHub distribution builds.',
+    };
+  }
   const filename = info.assetName || `PowerOfSimple-v${info.latestVersion}`;
 
   // On Desktop Tauri (Windows / macOS), download directly into temp and launch the installer natively

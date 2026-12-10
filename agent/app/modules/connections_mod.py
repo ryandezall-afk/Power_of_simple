@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from app.config import load_custom_services, save_custom_services
+from app.config import get_settings, load_custom_services, save_custom_services
 from app.modules.docker_mod import DockerModule
 
 HOST_CONFIGS_DIR = Path("/host_server/configs")
@@ -80,7 +80,7 @@ def read_service_api_key(service_id: str) -> dict[str, Any]:
                 pass
 
     # 3. Fallback to custom_services.yaml
-    services = load_custom_services()
+    services = load_custom_services(get_settings().custom_services_path)
     svc = next((s for s in services if str(s.get("id", "")).lower() == sid), None)
     if svc and svc.get("api_key"):
         return {
@@ -124,14 +124,15 @@ def regenerate_service_api_key(
         return {"ok": False, "message": f"API key regeneration is not supported for '{service_id}'."}
 
     # Sync custom_services.yaml so Power of Simple stays authenticated
-    services = load_custom_services()
+    cfg_path = get_settings().custom_services_path
+    services = load_custom_services(cfg_path)
     changed = False
     for s in services:
         if str(s.get("id", "")).lower() == sid:
             s["api_key"] = new_key
             changed = True
     if changed:
-        save_custom_services(services)
+        save_custom_services(services, cfg_path)
 
     # Restart container so it picks up the new API key
     restart_res = docker_mod.container_action(sid, "restart")

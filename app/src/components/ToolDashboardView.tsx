@@ -83,6 +83,7 @@ export function ToolDashboardView({
   // Connections & API Key state
   const [connData, setConnData] = useState<ServiceConnectionsResponse | null>(null);
   const [connLoading, setConnLoading] = useState(false);
+  const [connError, setConnError] = useState<string | null>(null);
   const [showApiKey, setShowApiKey] = useState(false);
   const [copiedKey, setCopiedKey] = useState(false);
   const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
@@ -129,14 +130,16 @@ export function ToolDashboardView({
 
   const loadConnections = async () => {
     setConnLoading(true);
+    setConnError(null);
     try {
       const res = await client.serviceConnections(service.id);
       setConnData(res);
       setSelectedTargets(
         res.available_targets.filter((t) => t.connected || t.installed).map((t) => t.id)
       );
-    } catch {
+    } catch (err) {
       setConnData(null);
+      setConnError(err instanceof Error ? err.message : `Failed to load ${service.name} connections.`);
     } finally {
       setConnLoading(false);
     }
@@ -734,6 +737,13 @@ export function ToolDashboardView({
               </div>
             )}
           </div>
+        ) : connError ? (
+          <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl border-[#FF2A85]/40 p-5 text-xs text-[#FF2A85]">
+            <span>{connError}</span>
+            <button onClick={loadConnections} className="btn-glass rounded-xl px-3 py-1.5 text-xs font-semibold">
+              Retry
+            </button>
+          </div>
         ) : null
       )}
 
@@ -972,6 +982,13 @@ export function ToolDashboardView({
                 </div>
               )}
             </div>
+          </div>
+        ) : connError ? (
+          <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl border-[#FF2A85]/40 p-5 text-xs text-[#FF2A85]">
+            <span>{connError}</span>
+            <button onClick={loadConnections} className="btn-glass rounded-xl px-3 py-1.5 text-xs font-semibold">
+              Retry
+            </button>
           </div>
         ) : null
       )}

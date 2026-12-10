@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Box,
   ExternalLink,
+  Eye,
+  EyeOff,
   Pencil,
   Play,
   Plus,
@@ -93,6 +95,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
   const [toolInternalUrl, setToolInternalUrl] = useState('');
   const [toolAdapter, setToolAdapter] = useState('auto');
   const [toolApiKey, setToolApiKey] = useState('');
+  const [showToolApiKey, setShowToolApiKey] = useState(false);
 
   // Deploy New Container Wizard
   const [deployOpen, setDeployOpen] = useState(false);
@@ -1472,7 +1475,23 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
                     </button>
                   )}
                 </div>
-                <input type="password" value={toolApiKey} onChange={(e) => setToolApiKey(e.target.value)} placeholder="Auto-detected or paste service API key" className="glass-input w-full rounded-xl px-3 py-2 text-xs" />
+                <div className="relative">
+                  <input
+                    type={showToolApiKey ? 'text' : 'password'}
+                    value={toolApiKey}
+                    onChange={(e) => setToolApiKey(e.target.value)}
+                    placeholder="Auto-detected or paste service API key"
+                    className="glass-input w-full rounded-xl py-2 pl-3 pr-10 font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowToolApiKey((prev) => !prev)}
+                    aria-label={showToolApiKey ? 'Hide API key' : 'Show API key'}
+                    className="absolute inset-y-0 right-2 flex items-center px-1 text-ng-muted hover:text-ng-primary"
+                  >
+                    {showToolApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-ng-secondary">Description</label>

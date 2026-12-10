@@ -146,6 +146,7 @@ export function ToolSettingsSuite({
     const isTag = activeSection.id === 'tag';
     const isRoot = activeSection.id === 'rootfolder';
     const isQbitCat = activeSection.id === 'qbit_categories';
+    const isDockerEnv = activeSection.id === 'docker_env';
     const fields: ToolSettingField[] = isTag
       ? [{ key: 'label', label: 'Tag Name', type: 'text', value: '' }]
       : isRoot
@@ -155,7 +156,12 @@ export function ToolSettingsSuite({
               { key: 'category', label: 'Category Name', type: 'text', value: '' },
               { key: 'savePath', label: 'Save Path', type: 'text', value: '' },
             ]
-          : [{ key: 'name', label: 'Name', type: 'text', value: '' }];
+          : isDockerEnv
+            ? [
+                { key: 'key', label: 'Variable Name', type: 'text', value: '' },
+                { key: 'value', label: 'Value', type: 'text', value: '' },
+              ]
+            : [{ key: 'name', label: 'Name', type: 'text', value: '' }];
     const blank: ToolCollectionItem = {
       id: '',
       title: `New ${activeSection.label}`,
@@ -350,6 +356,12 @@ export function ToolSettingsSuite({
   );
 
   return (
+    <div className="space-y-4">
+      {suite.message && (
+        <div className="glass-panel rounded-2xl border-amber-500/35 px-4 py-3 text-xs text-amber-700 dark:text-amber-200">
+          {suite.message}
+        </div>
+      )}
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
       {/* Left Section Navigator */}
       <div className="glass-panel rounded-2xl p-3 lg:col-span-3">
@@ -664,6 +676,7 @@ export function ToolSettingsSuite({
           </div>
         </div>
       )}
+    </div>
     </div>
   );
 }

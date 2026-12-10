@@ -23,6 +23,36 @@ def _is_lan_or_local(url: str) -> bool:
     return bool(re.match(r"^192\.168\.\d+\.\d+$", host) or re.match(r"^10\.\d+\.\d+\.\d+$", host))
 
 
+def _docker_gateway_ip() -> str:
+    """Resolve the Docker host gateway IP from /proc/net/route without hardcoding."""
+    try:
+        with open("/proc/net/route", encoding="utf-8") as fh:
+            for line in fh.readlines()[1:]:
+                parts = line.strip().split()
+                if len(parts) >= 3 and parts[1] == "00000000":
+                    gw_hex = parts[2]
+                    octets = [str(int(gw_hex[i : i + 2], 16)) for i in (6, 4, 2, 0)]
+                    return ".".join(octets)
+    except Exception:
+        pass
+    return "172.17.0.1"
+
+
+def _rewrite_loopback_for_docker(url: str) -> str:
+    if not url:
+        return url
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if host in ("127.0.0.1", "localhost"):
+            gw = _docker_gateway_ip()
+            netloc = f"{gw}:{parsed.port}" if parsed.port else gw
+            return parsed._replace(netloc=netloc).geturl()
+    except Exception:
+        pass
+    return url
+
+
 def _base_url(svc: dict[str, Any], default: str = "") -> str:
     sid = str(svc.get("id", "")).lower()
     internal = str(svc.get("internal_url") or "").strip()
@@ -34,7 +64,8 @@ def _base_url(svc: dict[str, Any], default: str = "") -> str:
     ext = str(svc.get("url") or "").strip()
     if ext and not _is_lan_or_local(ext):
         return ext.rstrip("/")
-    return (internal or ext or default).rstrip("/")
+    chosen = (internal or ext or default).rstrip("/")
+    return _rewrite_loopback_for_docker(chosen).rstrip("/")
 
 
 def _api_key(svc: dict[str, Any]) -> str:
@@ -54,13 +85,13 @@ def _resolve_adapter(svc: dict[str, Any]) -> str:
     if explicit and explicit != "auto":
         return explicit
     haystack = f"{svc.get('id', '')} {svc.get('name', '')} {svc.get('internal_url', '')} {svc.get('url', '')}".lower()
-    for candidate in ("jellyfin", "sonarr", "radarr", "prowlarr", "qbittorrent", "deemix", "seerr", "homeassistant"):
-        if candidate in haystack:
-            return candidate
     if "gluetun:8080" in haystack:
         return "qbittorrent"
     if "overseerr" in haystack or "jellyseerr" in haystack:
         return "seerr"
+    for candidate in ("jellyfin", "sonarr", "radarr", "prowlarr", "qbittorrent", "deemix", "seerr", "homeassistant", "gluetun", "portainer", "flaresolverr"):
+        if candidate in haystack:
+            return candidate
     return "generic"
 
 

@@ -165,21 +165,38 @@ async def get_tool_settings(svc: dict[str, Any]) -> dict[str, Any]:
     base = _base_url(svc)
     key = _api_key(svc)
 
+    res: dict[str, Any]
     if adapter in ("sonarr", "radarr", "prowlarr", "arr"):
         kind = sid if sid in ("sonarr", "radarr", "prowlarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr") else "radarr")
-        return await _arr_settings(kind, base, key)
-    if adapter == "qbittorrent":
-        return await _qbit_settings(base)
-    if adapter == "jellyfin":
-        return await _jellyfin_settings(base, key)
-    if adapter == "seerr":
-        return await _seerr_settings(base, key)
-    if adapter == "deemix":
-        return await _deemix_settings(base)
-    if adapter == "homeassistant":
-        return await _ha_settings(base, key)
+        res = await _arr_settings(kind, base, key)
+    elif adapter == "qbittorrent":
+        res = await _qbit_settings(base)
+    elif adapter == "jellyfin":
+        res = await _jellyfin_settings(base, key)
+    elif adapter == "seerr":
+        res = await _seerr_settings(base, key)
+    elif adapter == "deemix":
+        res = await _deemix_settings(base)
+    elif adapter == "homeassistant":
+        res = await _ha_settings(base, key)
+    elif adapter == "gluetun":
+        res = await _gluetun_settings(svc, base)
+    elif adapter == "portainer":
+        res = await _portainer_settings(base, key)
+    elif adapter == "flaresolverr":
+        res = await _flaresolverr_settings(base)
+    else:
+        res = {"adapter": adapter, "service_id": sid, "sections": []}
 
-    return {"adapter": adapter, "service_id": sid, "sections": []}
+    # Always append universal Docker container sections (Runtime, Env, Mounts & Ports)
+    # so every current and future container has full editable settings out of the box.
+    docker_secs = _docker_container_sections(sid)
+    if docker_secs:
+        existing_ids = {s.get("id") for s in res.get("sections", [])}
+        for ds in docker_secs:
+            if ds["id"] not in existing_ids:
+                res.setdefault("sections", []).append(ds)
+    return res
 
 
 async def save_tool_setting_section(
@@ -190,6 +207,8 @@ async def save_tool_setting_section(
     base = _base_url(svc)
     key = _api_key(svc)
 
+    if section_id in ("docker_runtime", "docker_env"):
+        return await _docker_save_section(sid, section_id, values)
     if adapter in ("sonarr", "radarr", "prowlarr", "arr"):
         kind = sid if sid in ("sonarr", "radarr", "prowlarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr") else "radarr")
         return await _arr_save_section(kind, base, key, section_id, values)
@@ -201,6 +220,8 @@ async def save_tool_setting_section(
         return await _seerr_save_section(base, key, section_id, values)
     if adapter == "deemix":
         return await _deemix_save_section(base, values)
+    if adapter == "gluetun":
+        return await _gluetun_save_section(svc, base, section_id, values)
 
     return {"ok": False, "message": f"Saving section '{section_id}' is not supported for {adapter}"}
 
@@ -218,6 +239,8 @@ async def mutate_tool_setting_item(
     key = _api_key(svc)
     data = payload or {}
 
+    if section_id == "docker_env":
+        return await _docker_mutate_env_item(sid, op, item_id, data)
     if adapter in ("sonarr", "radarr", "prowlarr", "arr"):
         kind = sid if sid in ("sonarr", "radarr", "prowlarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr") else "radarr")
         return await _arr_mutate_item(kind, base, key, section_id, op, item_id, data)
@@ -243,15 +266,27 @@ async def get_tool_system(svc: dict[str, Any]) -> dict[str, Any]:
     if adapter == "qbittorrent":
         return await _qbit_system(base)
     if adapter == "jellyfin":
-        return await _jellyfin_system(base, key)
+        res = await _jellyfin_system(base, key)
+        if not res.get("status"):
+            return _docker_container_system(sid, adapter)
+        return res
     if adapter == "seerr":
         return await _seerr_system(base, key)
     if adapter == "deemix":
         return await _deemix_system(base)
     if adapter == "homeassistant":
-        return await _ha_system(base, key)
+        res = await _ha_system(base, key)
+        if not res.get("status"):
+            return _docker_container_system(sid, adapter)
+        return res
+    if adapter == "gluetun":
+        return await _gluetun_system(svc, base)
+    if adapter == "portainer":
+        return await _portainer_system(sid, base)
+    if adapter == "flaresolverr":
+        return await _flaresolverr_system(sid, base)
 
-    return {"adapter": adapter, "service_id": sid, "status": {}, "health": [], "disks": [], "tasks": [], "backups": [], "updates": [], "events": [], "actions": []}
+    return _docker_container_system(sid, adapter)
 
 
 async def run_tool_system_action(
@@ -262,6 +297,8 @@ async def run_tool_system_action(
     base = _base_url(svc)
     key = _api_key(svc)
 
+    if action in ("docker_restart", "docker_start", "docker_stop"):
+        return await _docker_system_action(sid, action)
     if adapter in ("sonarr", "radarr", "prowlarr", "arr"):
         kind = sid if sid in ("sonarr", "radarr", "prowlarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr") else "radarr")
         return await _arr_system_action(kind, base, key, action, payload)
@@ -273,6 +310,8 @@ async def run_tool_system_action(
         return await _seerr_system_action(base, key, action, payload)
     if adapter == "homeassistant":
         return await _ha_system_action(base, key, action)
+    if adapter == "gluetun":
+        return await _gluetun_system_action(svc, base, action)
 
     return {"ok": False, "message": f"Unknown system action '{action}' for {adapter}"}
 
@@ -1336,9 +1375,21 @@ async def _deemix_system(base: str) -> dict[str, Any]:
 
 
 async def _ha_settings(base: str, key: str) -> dict[str, Any]:
+    if not key:
+        return {
+            "adapter": "homeassistant",
+            "service_id": "homeassistant",
+            "message": "Home Assistant requires a Long-Lived Access Token (Profile → Security → Long-Lived Access Tokens) in Service Config.",
+            "sections": [],
+        }
     headers = {"Authorization": f"Bearer {key}"}
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        r = await client.get(f"{base}/api/config", headers=headers)
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(f"{base}/api/config", headers=headers)
+    except Exception as exc:
+        return {"adapter": "homeassistant", "service_id": "homeassistant", "message": f"Home Assistant unreachable at {base}: {exc}", "sections": []}
+    if r.status_code in (401, 403):
+        return {"adapter": "homeassistant", "service_id": "homeassistant", "message": "Home Assistant rejected the token (HTTP 401). Update the Long-Lived Access Token in Service Config.", "sections": []}
     cfg = r.json() if r.status_code == 200 else {}
     comps = cfg.get("components") or []
     sections = [
@@ -1367,10 +1418,17 @@ async def _ha_settings(base: str, key: str) -> dict[str, Any]:
 
 
 async def _ha_system(base: str, key: str) -> dict[str, Any]:
+    if not key:
+        return {"adapter": "homeassistant", "service_id": "homeassistant", "status": {}, "health": [], "disks": [], "tasks": [], "backups": [], "updates": [], "events": [], "actions": []}
     headers = {"Authorization": f"Bearer {key}"}
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        cfg_r = await client.get(f"{base}/api/config", headers=headers)
-    cfg = cfg_r.json() if cfg_r.status_code == 200 else {}
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            cfg_r = await client.get(f"{base}/api/config", headers=headers)
+        cfg = cfg_r.json() if cfg_r.status_code == 200 else {}
+    except Exception:
+        cfg = {}
+    if not cfg:
+        return {"adapter": "homeassistant", "service_id": "homeassistant", "status": {}, "health": [], "disks": [], "tasks": [], "backups": [], "updates": [], "events": [], "actions": []}
     return {
         "adapter": "homeassistant",
         "service_id": "homeassistant",
@@ -1406,3 +1464,402 @@ async def _ha_system_action(base: str, key: str, action: str) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=10.0) as client:
         r = await client.post(f"{base}{ep}", headers=headers, json={})
     return {"ok": r.status_code in (200, 201), "message": f"Executed {action} (HTTP {r.status_code})"}
+
+
+
+# ---------------- GLUETUN VPN SUITE ----------------
+
+
+def _gluetun_control_url(svc: dict[str, Any], base: str) -> str:
+    import os
+
+    env_url = (os.getenv("POS_GLUETUN_URL") or "").strip().rstrip("/")
+    if env_url:
+        return env_url
+    if base and (":8050" in base or ":8000" in base):
+        return base
+    return "http://gluetun:8000"
+
+
+async def _gluetun_settings(svc: dict[str, Any], base: str) -> dict[str, Any]:
+    ctrl = _gluetun_control_url(svc, base)
+    sections: list[dict[str, Any]] = []
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        vpn_r, ip_r, pf_r = await asyncio.gather(
+            client.get(f"{ctrl}/v1/vpn/status"),
+            client.get(f"{ctrl}/v1/publicip/ip"),
+            client.get(f"{ctrl}/v1/openvpn/portforwarded"),
+            return_exceptions=True,
+        )
+    vpn_data = vpn_r.json() if isinstance(vpn_r, httpx.Response) and vpn_r.status_code == 200 else {}
+    ip_data = ip_r.json() if isinstance(ip_r, httpx.Response) and ip_r.status_code == 200 else {}
+    pf_data = pf_r.json() if isinstance(pf_r, httpx.Response) and pf_r.status_code == 200 else {}
+
+    if vpn_data:
+        sections.append(
+            {
+                "id": "gluetun_vpn",
+                "label": "VPN Tunnel",
+                "kind": "form",
+                "fields": [
+                    {
+                        "key": "status",
+                        "label": "VPN Tunnel Status",
+                        "type": "select",
+                        "value": str(vpn_data.get("status", "running")),
+                        "options": ["running", "stopped"],
+                    }
+                ],
+                "raw": vpn_data,
+            }
+        )
+    if ip_data or pf_data:
+        merged = {**(ip_data if isinstance(ip_data, dict) else {}), **(pf_data if isinstance(pf_data, dict) else {})}
+        sections.append(
+            {
+                "id": "gluetun_network",
+                "label": "Public IP & Port Forward",
+                "kind": "form",
+                "fields": _dict_to_fields(merged),
+                "raw": merged,
+            }
+        )
+    return {"adapter": "gluetun", "service_id": "gluetun", "sections": sections}
+
+
+async def _gluetun_save_section(svc: dict[str, Any], base: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    if section_id != "gluetun_vpn":
+        return {"ok": False, "message": "Only VPN Tunnel status is writable via Gluetun API."}
+    ctrl = _gluetun_control_url(svc, base)
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        r = await client.put(f"{ctrl}/v1/vpn/status", json={"status": values.get("status", "running")})
+    return {"ok": r.status_code == 200, "message": f"VPN status set to {values.get('status')}" if r.status_code == 200 else f"HTTP {r.status_code}"}
+
+
+async def _gluetun_system(svc: dict[str, Any], base: str) -> dict[str, Any]:
+    ctrl = _gluetun_control_url(svc, base)
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        vpn_r, ip_r, pf_r = await asyncio.gather(
+            client.get(f"{ctrl}/v1/vpn/status"),
+            client.get(f"{ctrl}/v1/publicip/ip"),
+            client.get(f"{ctrl}/v1/openvpn/portforwarded"),
+            return_exceptions=True,
+        )
+    vpn_data = vpn_r.json() if isinstance(vpn_r, httpx.Response) and vpn_r.status_code == 200 else {}
+    ip_data = ip_r.json() if isinstance(ip_r, httpx.Response) and ip_r.status_code == 200 else {}
+    pf_data = pf_r.json() if isinstance(pf_r, httpx.Response) and pf_r.status_code == 200 else {}
+    base_sys = _docker_container_system("gluetun", "gluetun")
+    base_sys["status"] = {
+        **base_sys.get("status", {}),
+        "vpnStatus": vpn_data.get("status"),
+        "publicIp": ip_data.get("public_ip"),
+        "country": ip_data.get("country"),
+        "city": ip_data.get("city"),
+        "forwardedPort": pf_data.get("port"),
+    }
+    base_sys["actions"] = [
+        {"id": "gluetun_restart_vpn", "label": "Restart VPN Tunnel"},
+        *base_sys.get("actions", []),
+    ]
+    return base_sys
+
+
+async def _gluetun_system_action(svc: dict[str, Any], base: str, action: str) -> dict[str, Any]:
+    if action == "gluetun_restart_vpn":
+        ctrl = _gluetun_control_url(svc, base)
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            await client.put(f"{ctrl}/v1/vpn/status", json={"status": "stopped"})
+            r = await client.put(f"{ctrl}/v1/vpn/status", json={"status": "running"})
+        return {"ok": r.status_code == 200, "message": "VPN tunnel restarted" if r.status_code == 200 else f"HTTP {r.status_code}"}
+    return {"ok": False, "message": f"Unknown action {action}"}
+
+
+# ---------------- PORTAINER & FLARESOLVERR SUITES ----------------
+
+
+async def _portainer_settings(base: str, key: str) -> dict[str, Any]:
+    sections: list[dict[str, Any]] = []
+    headers = {"X-API-Key": key} if key else {}
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            st_r = await client.get(f"{base}/api/status", headers=headers)
+            if st_r.status_code == 200:
+                st = st_r.json()
+                sections.append({"id": "portainer_status", "label": "Portainer Info", "kind": "form", "fields": _dict_to_fields(st), "raw": st})
+            if key:
+                ep_r = await client.get(f"{base}/api/endpoints", headers=headers)
+                if ep_r.status_code == 200 and isinstance(ep_r.json(), list):
+                    sections.append(
+                        {
+                            "id": "portainer_endpoints",
+                            "label": "Environments",
+                            "kind": "collection",
+                            "canCreate": False,
+                            "canDelete": False,
+                            "canTest": False,
+                            "canToggle": False,
+                            "items": [
+                                {"id": str(e.get("Id")), "title": str(e.get("Name")), "subtitle": str(e.get("URL", "")), "fields": _dict_to_fields(e), "raw": e}
+                                for e in ep_r.json()
+                            ],
+                        }
+                    )
+    except Exception:
+        pass
+    return {"adapter": "portainer", "service_id": "portainer", "sections": sections}
+
+
+async def _portainer_system(sid: str, base: str) -> dict[str, Any]:
+    sys_data = _docker_container_system(sid, "portainer")
+    try:
+        async with httpx.AsyncClient(timeout=4.0) as client:
+            r = await client.get(f"{base}/api/status")
+            if r.status_code == 200:
+                st = r.json()
+                sys_data["status"].update({"portainerVersion": st.get("Version"), "instanceId": st.get("InstanceID")})
+    except Exception:
+        pass
+    return sys_data
+
+
+async def _flaresolverr_settings(base: str) -> dict[str, Any]:
+    sections: list[dict[str, Any]] = []
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            r = await client.get(f"{base}/")
+            if r.status_code == 200:
+                info = r.json()
+                sections.append({"id": "flaresolverr_info", "label": "FlareSolverr Info", "kind": "form", "fields": _dict_to_fields(info), "raw": info})
+    except Exception:
+        pass
+    return {"adapter": "flaresolverr", "service_id": "flaresolverr", "sections": sections}
+
+
+async def _flaresolverr_system(sid: str, base: str) -> dict[str, Any]:
+    sys_data = _docker_container_system(sid, "flaresolverr")
+    try:
+        async with httpx.AsyncClient(timeout=4.0) as client:
+            r = await client.get(f"{base}/")
+            if r.status_code == 200:
+                info = r.json()
+                sys_data["status"].update({"flaresolverrVersion": info.get("version"), "userAgent": info.get("userAgent")})
+    except Exception:
+        pass
+    return sys_data
+
+
+# ---------------- UNIVERSAL DOCKER CONTAINER SUITE (FOR ALL CONTAINERS) ----------------
+
+
+def _find_docker_container(sid: str):
+    from app.config import Settings
+    from app.modules.docker_mod import DockerModule
+
+    dm = DockerModule(Settings())
+    containers = dm.list_containers(include_stats=False)
+    sl = sid.lower()
+    match = next((c for c in containers if c.name.lower() == sl or c.id == sid), None)
+    if not match:
+        match = next((c for c in containers if sl in c.name.lower()), None)
+    return dm, match
+
+
+def _docker_container_sections(sid: str) -> list[dict[str, Any]]:
+    try:
+        _, c = _find_docker_container(sid)
+    except Exception:
+        return []
+    if not c:
+        return []
+
+    runtime_raw = {
+        "restart_policy": c.restart_policy or "unless-stopped",
+        "cpu_limit": c.cpu_limit or 0,
+        "memory_cap_mb": c.memory_cap_mb or 0,
+    }
+    runtime_sec = {
+        "id": "docker_runtime",
+        "label": "Container Runtime",
+        "kind": "form",
+        "description": "Docker restart policy and resource limits.",
+        "fields": [
+            {
+                "key": "restart_policy",
+                "label": "Restart Policy",
+                "type": "select",
+                "value": runtime_raw["restart_policy"],
+                "options": ["unless-stopped", "always", "on-failure", "no"],
+            },
+            {"key": "cpu_limit", "label": "CPU Limit (cores, 0 = unlimited)", "type": "number", "value": runtime_raw["cpu_limit"]},
+            {"key": "memory_cap_mb", "label": "Memory Cap (MB, 0 = unlimited)", "type": "number", "value": runtime_raw["memory_cap_mb"]},
+        ],
+        "raw": runtime_raw,
+    }
+
+    env_items = []
+    for line in c.env or []:
+        if "=" in line:
+            k, v = line.split("=", 1)
+        else:
+            k, v = line, ""
+        env_items.append(
+            {
+                "id": k,
+                "title": k,
+                "subtitle": "••••••••" if any(s in k.lower() for s in _SECRET_KEYS) else v,
+                "fields": [
+                    {"key": "key", "label": "Variable Name", "type": "text", "value": k},
+                    {"key": "value", "label": "Value", "type": _infer_field_type(k, v), "value": v},
+                ],
+                "raw": {"key": k, "value": v},
+            }
+        )
+    env_sec = {
+        "id": "docker_env",
+        "label": "Environment Variables",
+        "kind": "collection",
+        "description": "Saving or adding environment variables recreates the container.",
+        "canCreate": True,
+        "canDelete": True,
+        "canTest": False,
+        "canToggle": False,
+        "items": env_items,
+    }
+
+    mount_items = [
+        {
+            "id": f"mount-{i}",
+            "title": str(m.get("destination") or m.get("source") or ""),
+            "subtitle": f"{m.get('source', '')} → {m.get('destination', '')} ({'rw' if m.get('rw', True) else 'ro'})",
+            "fields": [],
+            "raw": {"source": m.get("source", ""), "destination": m.get("destination", ""), "rw": bool(m.get("rw", True))},
+        }
+        for i, m in enumerate(c.mounts or [])
+        if isinstance(m, dict)
+    ]
+    for p in c.ports or []:
+        mount_items.append(
+            {
+                "id": f"port-{p}",
+                "title": f"Port {p}",
+                "subtitle": "Published Docker port mapping",
+                "fields": [],
+                "raw": {"port": p},
+            }
+        )
+    mounts_sec = {
+        "id": "docker_mounts",
+        "label": "Volumes & Ports",
+        "kind": "collection",
+        "canCreate": False,
+        "canDelete": False,
+        "canTest": False,
+        "canToggle": False,
+        "items": mount_items,
+    }
+
+    return [runtime_sec, env_sec, mounts_sec]
+
+
+async def _docker_save_section(sid: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    dm, c = _find_docker_container(sid)
+    if not c:
+        return {"ok": False, "message": f"Docker container for '{sid}' not found"}
+    if section_id == "docker_runtime":
+        res = await dm.perform_action(
+            "update_resources",
+            {
+                "container_id": c.id,
+                "restart_policy": values.get("restart_policy") or "unless-stopped",
+                "cpu_limit": float(values.get("cpu_limit") or 0),
+                "memory_cap_mb": int(values.get("memory_cap_mb") or 0),
+            },
+        )
+        return {"ok": res.ok, "message": res.message}
+    return {"ok": False, "message": f"Unsupported Docker section '{section_id}'"}
+
+
+async def _docker_mutate_env_item(sid: str, op: str, item_id: str | None, payload: dict[str, Any]) -> dict[str, Any]:
+    dm, c = _find_docker_container(sid)
+    if not c:
+        return {"ok": False, "message": f"Docker container for '{sid}' not found"}
+
+    env_map: dict[str, str] = {}
+    order: list[str] = []
+    for line in c.env or []:
+        k, v = line.split("=", 1) if "=" in line else (line, "")
+        env_map[k] = v
+        order.append(k)
+
+    if op == "create":
+        k = str(payload.get("key") or payload.get("name") or "").strip()
+        if not k:
+            return {"ok": False, "message": "Environment variable name is required"}
+        if k not in env_map:
+            order.append(k)
+        env_map[k] = str(payload.get("value") or "")
+    elif op == "update" and item_id:
+        new_k = str(payload.get("key") or item_id).strip()
+        if item_id in env_map and new_k != item_id:
+            del env_map[item_id]
+            order = [new_k if x == item_id else x for x in order]
+        if new_k not in order:
+            order.append(new_k)
+        env_map[new_k] = str(payload.get("value") or "")
+    elif op == "delete" and item_id:
+        env_map.pop(item_id, None)
+        order = [x for x in order if x != item_id]
+    else:
+        return {"ok": False, "message": f"Unsupported env operation '{op}'"}
+
+    new_env = [f"{k}={env_map[k]}" for k in order if k in env_map]
+    res = await dm.perform_action("update_env", {"container_id": c.id, "env": new_env})
+    return {"ok": res.ok, "message": res.message}
+
+
+def _docker_container_system(sid: str, adapter: str) -> dict[str, Any]:
+    try:
+        dm, c = _find_docker_container(sid)
+    except Exception:
+        return {"adapter": adapter, "service_id": sid, "status": {}, "health": [], "disks": [], "tasks": [], "backups": [], "updates": [], "events": [], "actions": []}
+    if not c:
+        return {"adapter": adapter, "service_id": sid, "status": {}, "health": [], "disks": [], "tasks": [], "backups": [], "updates": [], "events": [], "actions": []}
+
+    logs_raw = dm.get_logs(c.id, tail=25)
+    events = [
+        {"time": "", "level": "log", "logger": c.name, "message": line}
+        for line in logs_raw.splitlines()[-25:]
+        if line.strip()
+    ]
+    return {
+        "adapter": adapter,
+        "service_id": sid,
+        "status": {
+            "container": c.name,
+            "state": c.state,
+            "status": c.status,
+            "image": c.image,
+            "uptime": c.uptime or "",
+            "restartPolicy": c.restart_policy or "",
+            "vpnRouted": bool(c.vpn_routed),
+        },
+        "health": [],
+        "disks": [],
+        "tasks": [],
+        "backups": [],
+        "updates": [],
+        "events": list(reversed(events)),
+        "actions": [
+            {"id": "docker_restart", "label": "Restart Container"},
+            {"id": "docker_stop" if c.state == "running" else "docker_start", "label": "Stop Container" if c.state == "running" else "Start Container"},
+        ],
+    }
+
+
+async def _docker_system_action(sid: str, action: str) -> dict[str, Any]:
+    dm, c = _find_docker_container(sid)
+    if not c:
+        return {"ok": False, "message": f"Container '{sid}' not found"}
+    act = action.replace("docker_", "")
+    res = await dm.perform_action(act, {"container_id": c.id})
+    return {"ok": res.ok, "message": res.message}

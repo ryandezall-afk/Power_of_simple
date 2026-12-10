@@ -158,7 +158,7 @@ class TestSecurityAudit(unittest.TestCase):
         from starlette.requests import Request
         from starlette.responses import Response
 
-        http_req = Request({"type": "http", "scheme": "http", "headers": []})
+        http_req = Request({"type": "http", "scheme": "http", "path": "/", "headers": []})
         http_resp = Response()
         agent_main._set_session_cookie(http_resp, http_req, "tok-http")
         http_cookie = http_resp.headers.get("set-cookie", "").lower()
@@ -169,6 +169,7 @@ class TestSecurityAudit(unittest.TestCase):
             {
                 "type": "http",
                 "scheme": "http",
+                "path": "/",
                 "headers": [(b"x-forwarded-proto", b"https")],
             }
         )

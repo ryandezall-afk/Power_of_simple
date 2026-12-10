@@ -56,7 +56,8 @@ class TestScannerEndpoints(unittest.TestCase):
             self.assertEqual(resp.status_code, 401, f"Expected 401 for unauthenticated {route}")
 
     def test_storage_duplicates_preview_detects_identical_files(self) -> None:
-        payload = b"power-of-simple-duplicate-content" * 100
+        # Duplicate scanner intentionally ignores files smaller than 1 MiB
+        payload = b"power-of-simple-duplicate-content" * 35000
         (self.media_dir / "movie_a.mkv").write_bytes(payload)
         (self.media_dir / "movie_b.mkv").write_bytes(payload)
         (self.media_dir / "unique.mkv").write_bytes(b"unique-content-only")

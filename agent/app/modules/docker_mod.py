@@ -237,6 +237,10 @@ class DockerModule(AgentModule):
                 mapped = (HOST_SERVER_DIR / rel).resolve()
                 if str(mapped).startswith(str(HOST_SERVER_DIR.resolve())):
                     mapped.mkdir(parents=True, exist_ok=True)
+                    try:
+                        os.chmod(mapped, 0o777)
+                    except OSError:
+                        pass
 
     def _append_to_compose(
         self,

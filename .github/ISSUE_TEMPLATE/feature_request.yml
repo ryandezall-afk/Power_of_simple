@@ -1,0 +1,17 @@
+name: Feature Request
+description: Suggest a new integration, dashboard, or improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Summary
+      description: What would you like Power of Simple to support?
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use Case
+      description: How would this help your server or homelab workflow?

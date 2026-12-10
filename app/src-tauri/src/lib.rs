@@ -49,10 +49,14 @@ async fn download_and_install_update(app: tauri::AppHandle, url: String, filenam
         }
 
         let pid = std::process::id();
+        let current_exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
         let launch_script = format!(
-            "Wait-Process -Id {} -Timeout 15 -ErrorAction SilentlyContinue; for ($i=0; $i -lt 15; $i++) {{ Remove-Item -Recurse -Force \"$env:LOCALAPPDATA\\Power of Simple\" -ErrorAction SilentlyContinue; if (-not (Test-Path \"$env:LOCALAPPDATA\\Power of Simple\")) {{ break }}; Start-Sleep -Milliseconds 300 }}; Remove-Item \"HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Power of Simple\" -Force -ErrorAction SilentlyContinue; Start-Process -FilePath '{}' -ArgumentList '/S' -Wait; Start-Process -FilePath \"$env:LOCALAPPDATA\\Power of Simple\\power-of-simple.exe\"",
+            "Wait-Process -Id {} -Timeout 15 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 400; Start-Process -FilePath '{}' -Wait; $exe = @(\"$env:LOCALAPPDATA\\Power of Simple\\*.exe\", \"$env:ProgramFiles\\Power of Simple\\*.exe\") | ForEach-Object {{ Get-Item $_ -ErrorAction SilentlyContinue }} | Where-Object {{ $_.Name -notlike '*uninstall*' }} | Select-Object -First 1 -ExpandProperty FullName; if (-not $exe) {{ $exe = '{}' }}; if ($exe -and (Test-Path $exe)) {{ Start-Process -FilePath $exe }}",
             pid,
-            dest_str.replace('\'', "''")
+            dest_str.replace('\'', "''"),
+            current_exe.replace('\'', "''")
         );
 
         Command::new("powershell")

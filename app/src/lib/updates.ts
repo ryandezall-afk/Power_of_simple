@@ -1,9 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
+import { openUrl } from '@tauri-apps/plugin-opener';
 
 export const GITHUB_REPO = 'ryandezall-afk/Power_of_simple';
 export const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
 export const CURRENT_APP_VERSION: string =
-  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.14';
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.15';
 
 export type DevicePlatform = 'windows' | 'macos' | 'android' | 'ios' | 'other';
 
@@ -187,19 +188,34 @@ export async function installUpdateInApp(info: AppUpdateInfo): Promise<{
     }
   }
 
-  // On Android / iOS / Web, trigger direct installer download immediately (without opening GitHub UI)
-  const link = document.createElement('a');
-  link.href = info.downloadUrl;
-  link.download = filename;
-  link.rel = 'noopener noreferrer';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  // On Android / iOS native Tauri apps, hand off to system browser / download manager via plugin-opener
+  if (isNativeTauriApp()) {
+    try {
+      await openUrl(info.downloadUrl);
+      return {
+        ok: true,
+        message: info.assetName
+          ? `Downloading ${info.assetName} in your browser — tap the notification to install.`
+          : `Opening latest release v${info.latestVersion}...`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : `Failed to open download link for ${filename}.`,
+      };
+    }
+  }
+
+  // On Web, open the direct installer download in a new tab (browsers ignore <a download> cross-origin)
+  const opened = window.open(info.downloadUrl, '_blank', 'noopener,noreferrer');
+  if (!opened) {
+    window.location.assign(info.downloadUrl);
+  }
 
   return {
     ok: true,
     message: info.assetName
-      ? `Downloading ${info.assetName} — tap the downloaded file to install.`
+      ? `Downloading ${info.assetName} — run the downloaded file to install.`
       : `Opening latest release v${info.latestVersion}...`,
   };
 }

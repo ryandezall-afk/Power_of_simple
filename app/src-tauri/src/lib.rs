@@ -1,5 +1,5 @@
 #[tauri::command]
-async fn download_and_install_update(url: String, filename: String) -> Result<String, String> {
+async fn download_and_install_update(app: tauri::AppHandle, url: String, filename: String) -> Result<String, String> {
     let safe_name: String = filename
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' '))
@@ -17,23 +17,40 @@ async fn download_and_install_update(url: String, filename: String) -> Result<St
 
         let dest = std::env::temp_dir().join(&final_name);
         let dest_str = dest.to_string_lossy().to_string();
-        let ps_script = format!(
-            "$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing; Start-Process -FilePath '{}'",
+        let download_script = format!(
+            "$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing",
             url.replace('\'', "''"),
-            dest_str.replace('\'', "''"),
             dest_str.replace('\'', "''")
         );
 
         let status = Command::new("powershell")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_script])
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &download_script])
             .creation_flags(0x08000000) // CREATE_NO_WINDOW
             .status()
-            .map_err(|e| format!("Failed to launch Windows updater: {e}"))?;
+            .map_err(|e| format!("Failed to download Windows update: {e}"))?;
 
-        if !status.success() {
-            return Err("Failed to download or launch Windows installer.".to_string());
+        if !status.success() || !dest.exists() {
+            return Err("Failed to download Windows installer.".to_string());
         }
-        return Ok(format!("Launched installer: {final_name}"));
+
+        Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &format!("Start-Process -FilePath '{}'", dest_str.replace('\'', "''")),
+            ])
+            .creation_flags(0x08000000)
+            .spawn()
+            .map_err(|e| format!("Failed to launch Windows installer: {e}"))?;
+
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            app.exit(0);
+        });
+
+        return Ok(format!("Closing app and launching installer: {final_name}"));
     }
 
     #[cfg(target_os = "macos")]
@@ -59,7 +76,7 @@ async fn download_and_install_update(url: String, filename: String) -> Result<St
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        let _ = (url, final_name);
+        let _ = (app, url, final_name);
         Err("DIRECT_DOWNLOAD_FALLBACK".to_string())
     }
 }
@@ -67,6 +84,7 @@ async fn download_and_install_update(url: String, filename: String) -> Result<St
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![download_and_install_update])
         .run(tauri::generate_context!())
         .expect("error while running Power of Simple");

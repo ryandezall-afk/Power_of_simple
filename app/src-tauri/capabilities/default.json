@@ -4,5 +4,5 @@
   "description": "Default capability for Power of Simple across desktop and mobile",
   "platforms": ["linux", "macOS", "windows", "iOS", "android"],
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "opener:default"]
 }

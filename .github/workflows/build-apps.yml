@@ -47,7 +47,7 @@ jobs:
           Get-ChildItem app/windows-out/
 
       - name: Upload Windows installers
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: power-of-simple-windows
           path: app/windows-out/*
@@ -83,7 +83,7 @@ jobs:
         run: npm run tauri -- build --bundles dmg
 
       - name: Upload macOS DMG
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: power-of-simple-macos
           path: app/src-tauri/target/release/bundle/dmg/*.dmg
@@ -160,7 +160,7 @@ jobs:
           fi
 
       - name: Upload Android APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: power-of-simple-android
           path: app/PowerOfSimple-android-arm64.apk
@@ -242,7 +242,7 @@ jobs:
           zip -r -y ../../../PowerOfSimple-iOS-iPadOS-unsigned.ipa Payload
 
       - name: Upload iPhone & iPad IPA
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: power-of-simple-ios-ipados
           path: app/PowerOfSimple-iOS-iPadOS-unsigned.ipa

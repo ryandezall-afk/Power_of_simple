@@ -99,10 +99,10 @@ class MainActivity : TauriActivity() {
     val js = """
       (function(){
         var r = document.documentElement.style;
-        r.setProperty('--native-sat', '${lastTopDp}px');
-        r.setProperty('--native-sab', '${lastBottomDp}px');
-        r.setProperty('--native-sal', '${lastLeftDp}px');
-        r.setProperty('--native-sar', '${lastRightDp}px');
+        r.setProperty('--native-sat', '\${lastTopDp}px');
+        r.setProperty('--native-sab', '\${lastBottomDp}px');
+        r.setProperty('--native-sal', '\${lastLeftDp}px');
+        r.setProperty('--native-sar', '\${lastRightDp}px');
       })();
     """.trimIndent()
     wv.post { wv.evaluateJavascript(js, null) }

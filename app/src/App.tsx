@@ -12,6 +12,7 @@ import {
   Plus,
   QrCode,
   Server,
+  Settings,
   Shield,
   Sparkles,
   Trash2,
@@ -47,7 +48,7 @@ import type {
 } from './types';
 import { PairingModal } from './components/PairingModal';
 import { QrScannerModal } from './components/QrScannerModal';
-import { SettingsModal, type SettingsTab } from './components/SettingsModal';
+import { SettingsView, type SettingsSection } from './components/SettingsView';
 import { LoginView } from './components/LoginView';
 import { DashboardView } from './components/DashboardView';
 import { AppsView } from './components/AppsView';
@@ -68,6 +69,7 @@ const MODULE_SHORT_LABELS: Record<string, string> = {
   storage: 'Storage',
   downloads: 'Queue',
   diagnostics: 'Security',
+  settings: 'Settings',
 };
 
 export function App() {
@@ -82,8 +84,7 @@ export function App() {
 
   const [pairingOpen, setPairingOpen] = useState(false);
   const [welcomeScannerOpen, setWelcomeScannerOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('general');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
   const [editingServer, setEditingServer] = useState<ServerProfile | null>(null);
   const [mobileServerMenuOpen, setMobileServerMenuOpen] = useState(false);
   const [authState, setAuthState] = useState<AuthStatusResponse | null>(null);
@@ -103,9 +104,9 @@ export function App() {
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
-  const openSettings = (initial: SettingsTab = 'general') => {
-    setSettingsInitialTab(initial);
-    setSettingsOpen(true);
+  const openSettings = (initial: SettingsSection = 'general') => {
+    setSettingsSection(initial);
+    setActiveTab('settings');
   };
 
   useEffect(() => {
@@ -196,7 +197,7 @@ export function App() {
         if (cancelled) return;
         setCaps(res);
         const enabled = res.modules.filter((m) => m.enabled && m.configured);
-        if (activeTab !== 'overview' && enabled.length > 0 && !enabled.some((m) => m.id === activeTab)) {
+        if (activeTab !== 'overview' && activeTab !== 'settings' && enabled.length > 0 && !enabled.some((m) => m.id === activeTab)) {
           setActiveTab('overview');
         }
       })
@@ -386,6 +387,7 @@ export function App() {
         name: mod.name,
         icon: MODULE_ICONS[mod.id] ?? Box,
       })),
+      { id: 'settings', name: 'Settings', icon: Settings },
     ],
     [visibleModules]
   );
@@ -397,8 +399,8 @@ export function App() {
         <header className="glass-nav safe-top-header flex items-center justify-between gap-2 border-b pb-3">
           <button
             type="button"
-            onClick={() => openSettings('general')}
-            title="Open App Settings"
+            onClick={() => setActiveTab('overview')}
+            title="Dashboard"
             className="flex min-w-0 items-center gap-2.5 text-left transition active:scale-[0.98]"
           >
             <div className="relative h-9 w-9 shrink-0">
@@ -540,8 +542,8 @@ export function App() {
         <div className="mb-5 flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => openSettings('general')}
-            title="Open App Settings"
+            onClick={() => setActiveTab('overview')}
+            title="Dashboard"
             className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl p-1 text-left transition hover:bg-[#8B5CF6]/8"
           >
             <div className="relative h-9 w-9 shrink-0">
@@ -772,7 +774,38 @@ export function App() {
               </div>
             </div>
           )}
-          {!activeServer ? (
+          {activeTab === 'settings' ? (
+            <SettingsView
+              initialSection={settingsSection}
+              themePreference={themePreference}
+              resolvedTheme={resolvedTheme}
+              onSelectTheme={setThemePreference}
+              servers={servers}
+              activeServerId={activeId}
+              wsConnected={wsConnected}
+              onSelectServer={setActiveId}
+              onPairNewServer={() => {
+                setEditingServer(null);
+                setPairingOpen(true);
+              }}
+              onEditServer={(s) => {
+                setEditingServer(s);
+                setPairingOpen(true);
+              }}
+              onDeleteServer={handleDeleteServer}
+              authUser={authState?.authenticated ? authState.user : null}
+              client={isDemo ? null : (client as AgentClient | null)}
+              onSignOut={async () => {
+                if (client) await client.authLogout().catch(() => {});
+                setAuthState((prev) => (prev ? { ...prev, authenticated: false, user: null } : null));
+              }}
+              updateInfo={updateInfo}
+              updateError={updateError}
+              checkingUpdate={checkingUpdate}
+              onCheckUpdates={handleManualUpdateCheck}
+              onActionResult={showToast}
+            />
+          ) : !activeServer ? (
             <div className="glass-panel flex flex-col items-center justify-center rounded-3xl p-10 text-center sm:p-14">
               <div className="mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-[#8B5CF6]/25 to-[#00F0FF]/20 text-[#8B5CF6] shadow-[0_0_24px_rgba(139,92,246,0.3)] dark:text-[#00F0FF]">
                 <Server className="h-8 w-8" />
@@ -934,39 +967,6 @@ export function App() {
             });
           }
         }}
-      />
-
-      <SettingsModal
-        open={settingsOpen}
-        initialTab={settingsInitialTab}
-        onClose={() => setSettingsOpen(false)}
-        themePreference={themePreference}
-        resolvedTheme={resolvedTheme}
-        onSelectTheme={setThemePreference}
-        servers={servers}
-        activeServerId={activeId}
-        wsConnected={wsConnected}
-        onSelectServer={setActiveId}
-        onPairNewServer={() => {
-          setEditingServer(null);
-          setPairingOpen(true);
-        }}
-        onEditServer={(s) => {
-          setEditingServer(s);
-          setPairingOpen(true);
-        }}
-        onDeleteServer={handleDeleteServer}
-        authUser={authState?.authenticated ? authState.user : null}
-        client={isDemo ? null : (client as AgentClient | null)}
-        onSignOut={async () => {
-          if (client) await client.authLogout().catch(() => {});
-          setAuthState((prev) => (prev ? { ...prev, authenticated: false, user: null } : null));
-        }}
-        updateInfo={updateInfo}
-        updateError={updateError}
-        checkingUpdate={checkingUpdate}
-        onCheckUpdates={handleManualUpdateCheck}
-        onActionResult={showToast}
       />
     </div>
   );

@@ -9,8 +9,10 @@ from typing import Any
 
 import httpx
 
+from app.config import load_custom_services
 from app.models import ActionResult, CapabilityItem, DownloadItem
 from app.modules.base import AgentModule
+from app.modules.connections_mod import read_service_api_key
 
 _LIBRARY_DIRS = (
     "/mnt/media/Media/Movies",
@@ -84,12 +86,26 @@ class DownloadsModule(AgentModule):
     name = "Active Downloads"
     description = "Live speeds, progress, ETA, request details, and cleanup for qBittorrent, Sonarr, and Radarr."
 
+    def _resolve_endpoint(self, kind: str) -> tuple[str, str]:
+        if kind == "sonarr" and self.settings.sonarr_url and self.settings.sonarr_api_key:
+            return self.settings.sonarr_url.rstrip("/"), self.settings.sonarr_api_key
+        if kind == "radarr" and self.settings.radarr_url and self.settings.radarr_api_key:
+            return self.settings.radarr_url.rstrip("/"), self.settings.radarr_api_key
+        try:
+            svcs = load_custom_services(self.settings.custom_services_path)
+            svc = next((s for s in svcs if str(s.get("id", "")).lower() == kind), None)
+            if svc:
+                url = str(svc.get("internal_url") or svc.get("url") or "").strip().rstrip("/")
+                key = str(svc.get("api_key") or "").strip() or str(read_service_api_key(kind).get("api_key") or "")
+                return url, key
+        except Exception:
+            pass
+        return "", ""
+
     def _is_configured(self) -> bool:
-        return bool(
-            self.settings.qbittorrent_url
-            or (self.settings.sonarr_url and self.settings.sonarr_api_key)
-            or (self.settings.radarr_url and self.settings.radarr_api_key)
-        )
+        son_u, son_k = self._resolve_endpoint("sonarr")
+        rad_u, rad_k = self._resolve_endpoint("radarr")
+        return bool(self.settings.qbittorrent_url or (son_u and son_k) or (rad_u and rad_k))
 
     async def capability(self) -> CapabilityItem:
         sources = []
@@ -156,7 +172,7 @@ class DownloadsModule(AgentModule):
                                 or (progress >= 99.9 and in_lib)
                             )
 
-                            # Build human-readable "Why" explanation
+                            # Build human-readable "Why" explanation + actionable diagnosis
                             reasons: list[str] = []
                             if category:
                                 reasons.append(f"Category: {category}")
@@ -165,14 +181,47 @@ class DownloadsModule(AgentModule):
                             else:
                                 reasons.append("Manual qBittorrent download")
 
+                            diagnosis: str | None = None
+                            fix_action: dict[str, Any] | None = None
+                            bucket: str = "downloading"
+
                             if state_l == "missingfiles":
+                                bucket = "queued"
                                 reasons.append("Files missing on disk (phantom)")
+                                diagnosis = "Torrent files are missing on disk (likely moved or deleted outside qBittorrent)."
+                                fix_action = {"action": "delete", "label": "Remove Phantom", "source": "qbittorrent", "payload": {"hashes": t.get("hash", ""), "delete_files": False}}
                             elif state_l == "error":
+                                bucket = "queued"
                                 reasons.append("Torrent error")
+                                diagnosis = "qBittorrent reported a disk or tracker error for this torrent."
+                                fix_action = {"action": "recheck", "label": "Force Recheck", "source": "qbittorrent", "payload": {"hashes": t.get("hash", "")}}
                             elif state_l in ("stalleddl", "metadl") and dlspeed == 0:
+                                bucket = "queued"
                                 reasons.append("Stalled — waiting for metadata/seeds")
+                                diagnosis = (
+                                    "0 seeds available right now — no peers have the full file."
+                                    if seeds == 0
+                                    else f"Connected to {seeds} seed(s) but 0 B/s — try Force Resume or check VPN/port."
+                                )
+                                fix_action = {"action": "force_resume", "label": "Force Resume", "source": "qbittorrent", "payload": {"hashes": t.get("hash", "")}}
+                            elif state_l in ("pauseddl", "stoppeddl"):
+                                bucket = "queued"
+                                reasons.append("Paused")
+                                diagnosis = "Download is paused in qBittorrent."
+                                fix_action = {"action": "resume", "label": "Resume", "source": "qbittorrent", "payload": {"hashes": t.get("hash", "")}}
+                            elif state_l in ("queueddl", "checkingdl", "checkingresumedata", "allocating"):
+                                bucket = "queued"
+                                reasons.append("In queue / checking")
+                                diagnosis = "Waiting in qBittorrent's active download queue or verifying chunks."
+                                fix_action = {"action": "force_resume", "label": "Force Start", "source": "qbittorrent", "payload": {"hashes": t.get("hash", "")}}
                             elif progress >= 99.9 and in_lib:
                                 reasons.append("Completed & already copied into library")
+                                diagnosis = "Already imported into your media library; still in qBittorrent for seeding."
+                            elif progress >= 99.9 and not in_lib:
+                                reasons.append("Completed — not matched in library yet")
+                                diagnosis = "Download finished, but no matching file was found in your library folders yet (waiting on Radarr/Sonarr import or manual download)."
+                                if category in ("radarr", "sonarr"):
+                                    fix_action = {"action": "arr_rescan", "label": f"Rescan {category.capitalize()}", "source": category, "payload": {}}
                             elif in_lib:
                                 reasons.append("Matching title already in library")
 
@@ -191,6 +240,9 @@ class DownloadsModule(AgentModule):
                                     category=category,
                                     media_label=None,
                                     reason=" · ".join(reasons),
+                                    diagnosis=diagnosis,
+                                    bucket=bucket,  # type: ignore[arg-type]
+                                    fix_action=fix_action,
                                     added_at=added_on,
                                     in_library=in_lib,
                                     is_phantom=is_phantom,
@@ -201,10 +253,8 @@ class DownloadsModule(AgentModule):
                 except Exception:
                     pass
 
-            for source, url, api_key in [
-                ("sonarr", self.settings.sonarr_url, self.settings.sonarr_api_key),
-                ("radarr", self.settings.radarr_url, self.settings.radarr_api_key),
-            ]:
+            for source in ("sonarr", "radarr"):
+                url, api_key = self._resolve_endpoint(source)
                 if not url or not api_key:
                     continue
                 try:
@@ -218,7 +268,7 @@ class DownloadsModule(AgentModule):
 
                     resp = await client.get(
                         f"{base}/api/v3/queue",
-                        headers={"X-Api-Key": api_key},
+                        headers={"X-Api-Key": api_key, "Host": "localhost"},
                         params=params,
                     )
                     if resp.status_code == 200:
@@ -274,6 +324,19 @@ class DownloadsModule(AgentModule):
                                 or bool(error_msg)
                                 or tracked_state in ("importfailed", "importblocked", "ignored")
                             )
+                            q_status_l = str(r.get("status", "queued")).lower()
+                            arr_bucket = "downloading" if q_status_l == "downloading" and not is_phantom else "queued"
+                            arr_diagnosis = error_msg or ("; ".join(msg_parts) if msg_parts else None)
+                            if not arr_diagnosis and arr_bucket == "queued":
+                                arr_diagnosis = f"Queued in {source.capitalize()} ({tracked_state or q_status_l})."
+                            arr_fix: dict[str, Any] | None = None
+                            if is_phantom:
+                                arr_fix = {
+                                    "action": "delete",
+                                    "label": "Remove & Blocklist",
+                                    "source": source,
+                                    "payload": {"id": str(r.get("id", "")), "delete_files": True, "blocklist": True},
+                                }
 
                             items.append(
                                 DownloadItem(
@@ -289,9 +352,84 @@ class DownloadsModule(AgentModule):
                                     category=source,
                                     media_label=media_label,
                                     reason=" · ".join(reason_parts),
+                                    diagnosis=arr_diagnosis,
+                                    bucket=arr_bucket,  # type: ignore[arg-type]
+                                    fix_action=arr_fix,
                                     added_at=added_ts,
                                     in_library=in_lib,
                                     is_phantom=is_phantom,
+                                )
+                            )
+                except Exception:
+                    pass
+
+            # 3. Seerr Requested Media (Requested bucket)
+            seerr_url, seerr_key = self._resolve_endpoint("seerr")
+            if seerr_url and seerr_key:
+                try:
+                    req_r = await client.get(
+                        f"{seerr_url}/api/v1/request",
+                        headers={"X-Api-Key": seerr_key},
+                        params={"take": 25, "sort": "added"},
+                    )
+                    if req_r.status_code == 200:
+                        for req in req_r.json().get("results", []):
+                            media = req.get("media") or {}
+                            mtype = str(req.get("type") or media.get("mediaType") or "movie").lower()
+                            tmdb_id = media.get("tmdbId")
+                            req_status = int(req.get("status") or 1)
+                            media_status = int(media.get("status") or 1)
+                            # Seerr request status: 1=Pending, 2=Approved, 3=Declined, 4=Failed
+                            # Media status: 1=Unknown, 2=Pending, 3=Processing, 4=Partial, 5=Available
+                            if media_status == 5:
+                                continue  # Already in library/available
+                            title = f"{mtype.capitalize()} #{tmdb_id or req.get('id')}"
+                            if tmdb_id:
+                                try:
+                                    det_r = await client.get(
+                                        f"{seerr_url}/api/v1/{'tv' if mtype == 'tv' else 'movie'}/{tmdb_id}",
+                                        headers={"X-Api-Key": seerr_key},
+                                    )
+                                    if det_r.status_code == 200:
+                                        det = det_r.json()
+                                        title = det.get("title") or det.get("name") or title
+                                except Exception:
+                                    pass
+                            req_by = (req.get("requestedBy") or {}).get("displayName") or "User"
+                            status_label = {1: "pending", 2: "approved", 3: "declined", 4: "failed"}.get(req_status, "pending")
+                            if req_status == 1:
+                                diag = "Waiting for admin approval in Seerr before Radarr/Sonarr searches for it."
+                                fix = {"action": "seerr_approve", "label": "Approve Request", "source": "seerr", "payload": {"id": str(req.get("id", ""))}}
+                            elif req_status == 3:
+                                diag = "Request was declined in Seerr."
+                                fix = None
+                            elif req_status == 4:
+                                diag = "Request failed to send to Radarr/Sonarr — check Connections & API."
+                                fix = None
+                            else:
+                                target_arr = "sonarr" if mtype == "tv" else "radarr"
+                                diag = f"Approved in Seerr — waiting for {target_arr.capitalize()} to grab a release."
+                                fix = {"action": "arr_search", "label": f"Search in {target_arr.capitalize()}", "source": target_arr, "payload": {}}
+
+                            items.append(
+                                DownloadItem(
+                                    id=str(req.get("id", "")),
+                                    source="seerr",
+                                    title=title,
+                                    status=status_label,
+                                    progress=0.0,
+                                    size_bytes=0,
+                                    downloaded_bytes=0,
+                                    download_speed_bps=0,
+                                    category=mtype,
+                                    media_label=f"Requested by {req_by}",
+                                    reason=f"Seerr {status_label} · {mtype.upper()}",
+                                    diagnosis=diag,
+                                    bucket="requested",
+                                    fix_action=fix,
+                                    added_at=_parse_iso_to_epoch(req.get("createdAt")),
+                                    in_library=False,
+                                    is_phantom=False,
                                 )
                             )
                 except Exception:
@@ -316,32 +454,54 @@ class DownloadsModule(AgentModule):
         source = str(payload.get("source") or "qbittorrent").lower()
         item_id = str(payload.get("hashes") or payload.get("id") or "")
 
-        # 1. Sonarr / Radarr queue removal
-        if source in ("sonarr", "radarr") and action in ("delete", "remove"):
-            url = self.settings.sonarr_url if source == "sonarr" else self.settings.radarr_url
-            api_key = self.settings.sonarr_api_key if source == "sonarr" else self.settings.radarr_api_key
-            if not url or not api_key or not item_id:
-                return ActionResult(
-                    ok=False,
-                    module=self.id,
-                    action=action,
-                    message=f"{source.capitalize()} is not configured or missing queue item id.",
-                )
-            remove_from_client = "true" if payload.get("delete_files", True) else "false"
-            blocklist = "true" if payload.get("blocklist", False) else "false"
+        # 1. Seerr request approval
+        if source == "seerr" and action == "seerr_approve":
+            seerr_url, seerr_key = self._resolve_endpoint("seerr")
+            if not seerr_url or not seerr_key or not item_id:
+                return ActionResult(ok=False, module=self.id, action=action, message="Seerr is not configured.")
             async with httpx.AsyncClient(timeout=8.0) as client:
-                resp = await client.delete(
-                    f"{url.rstrip('/')}/api/v3/queue/{item_id}",
-                    headers={"X-Api-Key": api_key},
-                    params={"removeFromClient": remove_from_client, "blocklist": blocklist},
+                resp = await client.post(
+                    f"{seerr_url}/api/v1/request/{item_id}/approve",
+                    headers={"X-Api-Key": seerr_key},
                 )
-                ok = resp.status_code in (200, 204)
+                ok = resp.status_code == 200
                 return ActionResult(
                     ok=ok,
                     module=self.id,
                     action=action,
-                    message=f"Removed item from {source.capitalize()} queue." if ok else f"Failed ({resp.status_code}).",
+                    message="Request approved in Seerr." if ok else f"Seerr approve failed ({resp.status_code}).",
                 )
+
+        # 1b. Sonarr / Radarr queue removal, rescan, or missing search
+        if source in ("sonarr", "radarr"):
+            url, api_key = self._resolve_endpoint(source)
+            if not url or not api_key:
+                return ActionResult(ok=False, module=self.id, action=action, message=f"{source.capitalize()} is not configured.")
+            headers = {"X-Api-Key": api_key, "Host": "localhost"}
+            if action in ("arr_rescan", "arr_search"):
+                cmd = "DownloadedMoviesScan" if (source == "radarr" and action == "arr_rescan") else "DownloadedEpisodesScan" if action == "arr_rescan" else ("MoviesSearch" if source == "radarr" else "MissingEpisodeSearch")
+                if action == "arr_search" and source == "radarr":
+                    cmd = "MissingMoviesSearch"
+                async with httpx.AsyncClient(timeout=8.0) as client:
+                    resp = await client.post(f"{url}/api/v3/command", headers=headers, json={"name": cmd})
+                    ok = resp.status_code in (200, 201, 202)
+                    return ActionResult(ok=ok, module=self.id, action=action, message=f"Triggered {cmd} in {source.capitalize()}." if ok else f"Failed ({resp.status_code}).")
+            if action in ("delete", "remove") and item_id:
+                remove_from_client = "true" if payload.get("delete_files", True) else "false"
+                blocklist = "true" if payload.get("blocklist", False) else "false"
+                async with httpx.AsyncClient(timeout=8.0) as client:
+                    resp = await client.delete(
+                        f"{url}/api/v3/queue/{item_id}",
+                        headers=headers,
+                        params={"removeFromClient": remove_from_client, "blocklist": blocklist},
+                    )
+                    ok = resp.status_code in (200, 204)
+                    return ActionResult(
+                        ok=ok,
+                        module=self.id,
+                        action=action,
+                        message=f"Removed item from {source.capitalize()} queue." if ok else f"Failed ({resp.status_code}).",
+                    )
 
         # 2. Bulk cleanup of phantom / already-in-library downloads
         if action == "cleanup_stale":
@@ -429,6 +589,31 @@ class DownloadsModule(AgentModule):
                     module=self.id,
                     action=action,
                     message="Torrent resumed." if ok else f"Failed to resume torrent: {code}",
+                )
+            if action == "force_resume":
+                await self._post_qbit(client, ["/api/v2/torrents/start", "/api/v2/torrents/resume"], {"hashes": hashes})
+                ok, code = await self._post_qbit(
+                    client,
+                    ["/api/v2/torrents/setForceStart"],
+                    {"hashes": hashes, "value": "true"},
+                )
+                return ActionResult(
+                    ok=ok,
+                    module=self.id,
+                    action=action,
+                    message="Force-started torrent." if ok else f"Failed to force start: {code}",
+                )
+            if action == "recheck":
+                ok, code = await self._post_qbit(
+                    client,
+                    ["/api/v2/torrents/recheck"],
+                    {"hashes": hashes},
+                )
+                return ActionResult(
+                    ok=ok,
+                    module=self.id,
+                    action=action,
+                    message="Started torrent recheck." if ok else f"Failed to recheck: {code}",
                 )
             if action in ("delete", "remove"):
                 delete_files = bool(payload.get("delete_files", False))

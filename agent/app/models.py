@@ -78,7 +78,7 @@ class FileEntry(BaseModel):
 
 class DownloadItem(BaseModel):
     id: str
-    source: Literal["qbittorrent", "sonarr", "radarr"]
+    source: Literal["qbittorrent", "sonarr", "radarr", "seerr"]
     title: str
     status: str
     progress: float
@@ -90,6 +90,9 @@ class DownloadItem(BaseModel):
     category: str | None = None
     media_label: str | None = None
     reason: str | None = None
+    diagnosis: str | None = None
+    bucket: Literal["downloading", "queued", "requested"] = "downloading"
+    fix_action: dict[str, Any] | None = None
     added_at: int | None = None
     in_library: bool = False
     is_phantom: bool = False

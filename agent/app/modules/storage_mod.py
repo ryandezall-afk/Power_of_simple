@@ -381,6 +381,7 @@ class StorageModule(AgentModule):
                 continue
 
         safe_items: list[dict[str, Any]] = []
+        unmatched_items: list[dict[str, Any]] = []
         skipped_count = 0
         total_reclaimable = 0
         total_matched = 0
@@ -428,18 +429,158 @@ class StorageModule(AgentModule):
                                     )
                                 else:
                                     skipped_count += 1
+                                    if st.st_size >= 1024 * 1024 or entry.name.lower().endswith((".!qb", ".part", ".tmp")):
+                                        lname = entry.name.lower()
+                                        if lname.endswith((".!qb", ".part", ".tmp")):
+                                            why = "Incomplete download (still downloading or stalled in qBittorrent)."
+                                        elif "sample" in lname:
+                                            why = "Sample clip from torrent — not imported into library."
+                                        elif lname.endswith((".mkv", ".mp4", ".avi", ".mov", ".m4v", ".flac", ".mp3")):
+                                            why = "Not in library yet — either still seeding/waiting, unmatched title, or import blocked in Radarr/Sonarr."
+                                        else:
+                                            why = "Supporting torrent file — not matched in library."
+                                        unmatched_items.append(
+                                            {
+                                                "name": entry.name,
+                                                "path": str(p),
+                                                "size_bytes": st.st_size,
+                                                "reason": why,
+                                            }
+                                        )
                         except OSError:
                             continue
             except OSError:
                 continue
 
         safe_items.sort(key=lambda x: x["size_bytes"], reverse=True)
+        unmatched_items.sort(key=lambda x: x["size_bytes"], reverse=True)
         return {
             "downloads_path": str(dl_dir),
             "safe_items": safe_items,
+            "unmatched_items": unmatched_items[:100],
             "total_reclaimable_bytes": total_reclaimable,
             "total_matched_bytes": total_matched,
             "skipped_count": skipped_count,
+        }
+
+    def scan_duplicate_files(self, scan_path: str | None = None, max_files: int = 35_000) -> dict[str, Any]:
+        roots = [self.resolve_file_path(scan_path)] if scan_path else self._allowed_roots()
+        root_label = str(roots[0]) if roots else ""
+
+        by_size: dict[int, list[tuple[Path, int, tuple[int, int]]]] = {}
+        junk_files: list[dict[str, Any]] = []
+        scanned = 0
+
+        for root in roots:
+            if not root.exists():
+                continue
+            stack = [root]
+            while stack and scanned < max_files:
+                cur = stack.pop()
+                try:
+                    with os.scandir(cur) as it:
+                        for entry in it:
+                            if scanned >= max_files:
+                                break
+                            try:
+                                if entry.is_symlink():
+                                    continue
+                                p = Path(entry.path).resolve()
+                                if entry.is_dir(follow_symlinks=False):
+                                    if entry.name.startswith("."):
+                                        continue
+                                    stack.append(p)
+                                elif entry.is_file(follow_symlinks=False):
+                                    scanned += 1
+                                    st = entry.stat(follow_symlinks=False)
+                                    lname = entry.name.lower()
+                                    if lname.endswith((".!qb", ".part", ".tmp")) or (
+                                        "sample" in lname and lname.endswith((".mkv", ".mp4", ".avi")) and st.st_size < 150 * 1024 * 1024
+                                    ):
+                                        junk_files.append(
+                                            {
+                                                "path": str(p),
+                                                "name": entry.name,
+                                                "folder": str(p.parent),
+                                                "size_bytes": st.st_size,
+                                                "recommended_keep": False,
+                                            }
+                                        )
+                                    if st.st_size >= 1 * 1024 * 1024:
+                                        by_size.setdefault(st.st_size, []).append((p, st.st_size, (st.st_dev, st.st_ino)))
+                            except OSError:
+                                continue
+                except OSError:
+                    continue
+
+        groups: list[dict[str, Any]] = []
+        total_reclaimable = 0
+
+        for size_bytes, entries in by_size.items():
+            if len(entries) < 2:
+                continue
+            # Only group true duplicates (distinct inodes) — hardlinks share 0 extra bytes
+            unique_inodes = {ino for _, _, ino in entries}
+            if len(unique_inodes) < 2:
+                continue
+            fp_buckets: dict[str, list[Path]] = {}
+            seen_inodes: set[tuple[int, int]] = set()
+            for p, _, ino in entries:
+                if ino in seen_inodes:
+                    continue
+                seen_inodes.add(ino)
+                fp = _quick_fingerprint(p)
+                if fp:
+                    fp_buckets.setdefault(fp, []).append(p)
+            for fp, paths in fp_buckets.items():
+                if len(paths) < 2:
+                    continue
+                # Prefer keeping library copy over Downloads copy, or shortest clean path
+                paths_sorted = sorted(
+                    paths,
+                    key=lambda x: (1 if "download" in str(x).lower() else 0, len(str(x))),
+                )
+                reclaim = size_bytes * (len(paths_sorted) - 1)
+                total_reclaimable += reclaim
+                groups.append(
+                    {
+                        "id": f"dup-{fp[:12]}",
+                        "title": paths_sorted[0].name,
+                        "kind": "exact_duplicate",
+                        "reclaimable_bytes": reclaim,
+                        "files": [
+                            {
+                                "path": str(p),
+                                "name": p.name,
+                                "folder": str(p.parent),
+                                "size_bytes": size_bytes,
+                                "recommended_keep": idx == 0,
+                            }
+                            for idx, p in enumerate(paths_sorted)
+                        ],
+                    }
+                )
+
+        if junk_files:
+            junk_bytes = sum(j["size_bytes"] for j in junk_files)
+            total_reclaimable += junk_bytes
+            groups.append(
+                {
+                    "id": "junk-samples",
+                    "title": f"Sample & Incomplete Files ({len(junk_files)})",
+                    "kind": "sample_junk",
+                    "reclaimable_bytes": junk_bytes,
+                    "files": junk_files[:100],
+                }
+            )
+
+        groups.sort(key=lambda g: g["reclaimable_bytes"], reverse=True)
+        return {
+            "scan_root": root_label,
+            "scanned_files": scanned,
+            "groups": groups,
+            "duplicate_count": sum(max(0, len(g["files"]) - (0 if g["kind"] == "sample_junk" else 1)) for g in groups),
+            "total_reclaimable_bytes": total_reclaimable,
         }
 
     def execute_downloads_cleanup(self, downloads_path: str | None = None) -> dict[str, Any]:
@@ -636,6 +777,35 @@ class StorageModule(AgentModule):
                 action=action,
                 message=f"Listed {len(data['entries'])} items in {data['path']}",
                 data=data,
+            )
+        if action == "delete_files":
+            raw_paths = payload.get("paths") or []
+            if not isinstance(raw_paths, list) or not raw_paths:
+                return ActionResult(ok=False, module=self.id, action=action, message="No files selected to delete.")
+            deleted = 0
+            freed = 0
+            resolved_targets: list[Path] = []
+            for rp in raw_paths:
+                try:
+                    resolved_targets.append(self.resolve_file_path(str(rp)))
+                except Exception:
+                    continue
+            self._release_qbit_torrents_for_paths(resolved_targets)
+            for t in resolved_targets:
+                try:
+                    if t.is_file():
+                        sz = t.stat(follow_symlinks=False).st_size
+                        t.unlink()
+                        deleted += 1
+                        freed += sz
+                except OSError:
+                    continue
+            return ActionResult(
+                ok=deleted > 0,
+                module=self.id,
+                action=action,
+                message=f"Deleted {deleted} file(s), freed {round(freed / (1024**2), 1)} MB.",
+                data={"deleted_count": deleted, "freed_bytes": freed},
             )
         if action == "mkdir":
             parent_path = str(payload.get("parent_path") or payload.get("path") or "")

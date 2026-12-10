@@ -9,6 +9,7 @@ import type {
   DiagnosticCheck,
   DownloadItem,
   DownloadsCleanupPreview,
+  DuplicatesPreviewResponse,
   DriveInfo,
   FileListResponse,
   FilePreviewResponse,
@@ -202,6 +203,11 @@ export class AgentClient {
   downloadsCleanupPreview(path?: string): Promise<DownloadsCleanupPreview> {
     const qs = path ? `?path=${encodeURIComponent(path)}` : '';
     return this.request(`/api/storage/downloads-cleanup-preview${qs}`);
+  }
+
+  storageDuplicatesPreview(path?: string): Promise<DuplicatesPreviewResponse> {
+    const qs = path ? `?path=${encodeURIComponent(path)}` : '';
+    return this.request(`/api/storage/duplicates-preview${qs}`);
   }
 
   async downloads(): Promise<DownloadItem[]> {

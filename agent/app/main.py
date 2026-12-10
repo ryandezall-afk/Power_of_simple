@@ -590,6 +590,11 @@ async def storage_downloads_cleanup_preview(path: str | None = Query(default=Non
     return await asyncio.to_thread(storage_mod.scan_downloads_cleanup, path)
 
 
+@app.get("/api/storage/duplicates-preview", dependencies=[Depends(require_auth)])
+async def storage_duplicates_preview(path: str | None = Query(default=None)) -> dict[str, Any]:
+    return await asyncio.to_thread(storage_mod.scan_duplicate_files, path)
+
+
 @app.get("/api/downloads", dependencies=[Depends(require_auth)])
 async def downloads_list() -> dict[str, Any]:
     items = await downloads_mod.list_downloads()

@@ -113,18 +113,50 @@ export interface DownloadsCleanupItem {
   is_hardlink: boolean;
 }
 
+export interface DownloadsCleanupUnmatchedItem {
+  name: string;
+  path: string;
+  size_bytes: number;
+  reason: string;
+}
+
 export interface DownloadsCleanupPreview {
   downloads_path: string | null;
   safe_items: DownloadsCleanupItem[];
+  unmatched_items?: DownloadsCleanupUnmatchedItem[];
   total_reclaimable_bytes: number;
   total_matched_bytes: number;
   skipped_count: number;
   message?: string;
 }
 
+export interface DuplicateFileEntry {
+  path: string;
+  name: string;
+  folder: string;
+  size_bytes: number;
+  recommended_keep: boolean;
+}
+
+export interface DuplicateGroup {
+  id: string;
+  title: string;
+  kind: 'exact_duplicate' | 'sample_junk' | string;
+  reclaimable_bytes: number;
+  files: DuplicateFileEntry[];
+}
+
+export interface DuplicatesPreviewResponse {
+  scan_root: string;
+  scanned_files: number;
+  groups: DuplicateGroup[];
+  duplicate_count: number;
+  total_reclaimable_bytes: number;
+}
+
 export interface DownloadItem {
   id: string;
-  source: 'qbittorrent' | 'sonarr' | 'radarr';
+  source: 'qbittorrent' | 'sonarr' | 'radarr' | 'seerr';
   title: string;
   status: string;
   progress: number;
@@ -136,6 +168,14 @@ export interface DownloadItem {
   category?: string | null;
   media_label?: string | null;
   reason?: string | null;
+  diagnosis?: string | null;
+  bucket?: 'downloading' | 'queued' | 'requested';
+  fix_action?: {
+    action: string;
+    label: string;
+    source: string;
+    payload?: Record<string, unknown>;
+  } | null;
   added_at?: number | null;
   in_library?: boolean;
   is_phantom?: boolean;

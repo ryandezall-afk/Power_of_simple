@@ -23,8 +23,8 @@ import type { AgentClient } from '../lib/api';
 import { formatBytes } from '../lib/format';
 import type {
   ActionResult,
-  DownloadsCleanupPreview,
   DriveInfo,
+  DuplicatesPreviewResponse,
   FileEntry,
   FileListResponse,
   FilePreviewResponse,
@@ -80,7 +80,8 @@ export function StorageView({ client, onActionResult }: StorageViewProps) {
   const [cleanupModalOpen, setCleanupModalOpen] = useState(false);
   const [cleanupLoading, setCleanupLoading] = useState(false);
   const [cleanupRunning, setCleanupRunning] = useState(false);
-  const [cleanupPreview, setCleanupPreview] = useState<DownloadsCleanupPreview | null>(null);
+  const [cleanupPreview, setCleanupPreview] = useState<DuplicatesPreviewResponse | null>(null);
+  const [selectedDupPaths, setSelectedDupPaths] = useState<string[]>([]);
 
   useEffect(() => {
     localStorage.setItem(FAVORITES_KEY, JSON.stringify(favorites));
@@ -211,25 +212,33 @@ export function StorageView({ client, onActionResult }: StorageViewProps) {
     setCleanupModalOpen(true);
     setCleanupLoading(true);
     setCleanupPreview(null);
+    setSelectedDupPaths([]);
     try {
-      const target = fileList?.path.toLowerCase().includes('downloads') ? fileList.path : undefined;
-      setCleanupPreview(await client.downloadsCleanupPreview(target));
+      const res = await client.storageDuplicatesPreview();
+      setCleanupPreview(res);
+      const preselected: string[] = [];
+      for (const g of res.groups) {
+        for (const f of g.files) {
+          if (!f.recommended_keep) preselected.push(f.path);
+        }
+      }
+      setSelectedDupPaths(preselected);
     } finally {
       setCleanupLoading(false);
     }
   };
 
   const handleRunCleanup = async () => {
+    if (selectedDupPaths.length === 0) return;
     setCleanupRunning(true);
-    const paths = (cleanupPreview?.safe_items ?? []).map((i) => i.path);
     setDeletingPaths((prev) => {
       const next = new Set(prev);
-      paths.forEach((p) => next.add(p));
+      selectedDupPaths.forEach((p) => next.add(p));
       return next;
     });
     try {
-      const res = await client.dispatchAction('storage', 'cleanup_downloads', {
-        path: cleanupPreview?.downloads_path || undefined,
+      const res = await client.dispatchAction('storage', 'delete_files', {
+        paths: selectedDupPaths,
       });
       onActionResult(res);
       if (res.ok) {
@@ -239,11 +248,7 @@ export function StorageView({ client, onActionResult }: StorageViewProps) {
       }
     } finally {
       setCleanupRunning(false);
-      setDeletingPaths((prev) => {
-        const next = new Set(prev);
-        paths.forEach((p) => next.delete(p));
-        return next;
-      });
+      setDeletingPaths(new Set());
     }
   };
 
@@ -425,7 +430,7 @@ export function StorageView({ client, onActionResult }: StorageViewProps) {
             className="btn-neon-magenta inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            Clean Up Downloads
+            Clean Up Files
           </button>
           <button
             onClick={() => loadAll(fileList?.path)}
@@ -884,7 +889,7 @@ export function StorageView({ client, onActionResult }: StorageViewProps) {
         </div>
       )}
 
-      {/* Safe Downloads Cleanup Modal */}
+      {/* Clean Up Files & Duplicate Detector Modal */}
       {cleanupModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-md">
           <div className="glass-modal flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl">
@@ -892,9 +897,9 @@ export function StorageView({ client, onActionResult }: StorageViewProps) {
               <div className="flex items-center gap-2.5">
                 <Sparkles className="h-5 w-5 text-[#FF2A85]" />
                 <div>
-                  <h3 className="text-base font-bold text-ng-primary">Clean Up Downloads (Safe Mode)</h3>
+                  <h3 className="text-base font-bold text-ng-primary">Clean Up Files (Duplicate & Junk Finder)</h3>
                   <p className="text-xs text-ng-secondary">
-                    Only removes files in Downloads that are verified safely copied into your media library
+                    Detects exact duplicate files (ignoring zero-space hardlinks) and sample/incomplete leftovers across your storage
                   </p>
                 </div>
               </div>
@@ -909,15 +914,15 @@ export function StorageView({ client, onActionResult }: StorageViewProps) {
             <div className="flex-1 overflow-y-auto p-5">
               {cleanupLoading ? (
                 <div className="py-12 text-center text-xs text-ng-muted">
-                  Scanning Downloads against Movies, TV, Anime, and Music libraries...
+                  Scanning storage drives for duplicate files and leftover junk...
                 </div>
               ) : cleanupPreview ? (
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <div className="glass-well rounded-xl p-3">
-                      <span className="block text-[11px] text-ng-muted">Safe to Delete</span>
+                      <span className="block text-[11px] text-ng-muted">Duplicates / Junk Found</span>
                       <span className="mt-0.5 block text-lg font-bold text-ng-primary">
-                        {cleanupPreview.safe_items.length} file(s)
+                        {cleanupPreview.duplicate_count} file(s)
                       </span>
                     </div>
                     <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3">
@@ -927,38 +932,76 @@ export function StorageView({ client, onActionResult }: StorageViewProps) {
                       </span>
                     </div>
                     <div className="glass-well rounded-xl p-3">
-                      <span className="block text-[11px] text-ng-muted">Unique Files Kept Safe</span>
+                      <span className="block text-[11px] text-ng-muted">Files Scanned</span>
                       <span className="mt-0.5 block text-lg font-bold text-ng-primary">
-                        {cleanupPreview.skipped_count}
+                        {cleanupPreview.scanned_files.toLocaleString()}
                       </span>
                     </div>
                   </div>
 
-                  {cleanupPreview.safe_items.length === 0 ? (
+                  {cleanupPreview.groups.length === 0 ? (
                     <div className="flex items-center justify-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-6 text-xs text-emerald-700 dark:text-emerald-200">
                       <CheckCircle2 className="h-4 w-4" />
-                      Downloads is already clean — no verified duplicates found.
+                      No duplicate files or leftover junk found across your storage!
                     </div>
                   ) : (
-                    <div className="glass-well divide-y divide-ng overflow-hidden rounded-xl">
-                      {cleanupPreview.safe_items.slice(0, 100).map((item) => (
-                        <div key={item.path} className="px-3.5 py-2.5 text-xs">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="truncate font-semibold text-ng-primary">{item.name}</span>
-                            <div className="flex shrink-0 items-center gap-2">
-                              {item.is_hardlink && (
-                                <span className="rounded bg-[#8B5CF6]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#8B5CF6] dark:text-violet-300">
-                                  Hardlink
-                                </span>
-                              )}
-                              <span className="font-mono text-ng-secondary">
-                                {formatBytes(item.size_bytes)}
+                    <div className="space-y-3">
+                      {cleanupPreview.groups.map((grp) => (
+                        <div key={grp.id} className="glass-well overflow-hidden rounded-xl p-3.5 text-xs">
+                          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-ng-primary">{grp.title}</span>
+                              <span className="rounded-md bg-[#8B5CF6]/15 px-1.5 py-0.5 font-mono text-[10px] text-[#8B5CF6] dark:text-violet-300">
+                                {grp.kind === 'sample_junk' ? 'Sample / Incomplete' : 'Exact Duplicate'}
                               </span>
                             </div>
+                            <span className="font-mono text-[11px] font-semibold text-emerald-400">
+                              +{formatBytes(grp.reclaimable_bytes)} reclaimable
+                            </span>
                           </div>
-                          <p className="mt-0.5 truncate font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
-                            Safe copy: {item.matched_path}
-                          </p>
+                          <div className="space-y-1.5">
+                            {grp.files.map((f) => {
+                              const checked = selectedDupPaths.includes(f.path);
+                              return (
+                                <label
+                                  key={f.path}
+                                  className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-ng-subtle bg-black/15 px-2.5 py-2 hover:border-[#8B5CF6]/40"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      setSelectedDupPaths((prev) =>
+                                        checked ? prev.filter((p) => p !== f.path) : [...prev, f.path]
+                                      )
+                                    }
+                                    className="mt-0.5 accent-[#FF2A85]"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="truncate font-mono text-[11px] font-semibold text-ng-primary">
+                                        {f.path}
+                                      </span>
+                                      <div className="flex shrink-0 items-center gap-1.5">
+                                        {f.recommended_keep ? (
+                                          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400">
+                                            Keep
+                                          </span>
+                                        ) : (
+                                          <span className="rounded bg-[#FF2A85]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#FF2A85]">
+                                            Duplicate
+                                          </span>
+                                        )}
+                                        <span className="font-mono text-[10px] text-ng-muted">
+                                          {formatBytes(f.size_bytes)}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                </label>
+                              );
+                            })}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -976,7 +1019,7 @@ export function StorageView({ client, onActionResult }: StorageViewProps) {
               >
                 Cancel
               </button>
-              {cleanupPreview && cleanupPreview.safe_items.length > 0 && (
+              {selectedDupPaths.length > 0 && (
                 <button
                   type="button"
                   disabled={cleanupRunning}
@@ -984,8 +1027,8 @@ export function StorageView({ client, onActionResult }: StorageViewProps) {
                   className="btn-neon-magenta rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50"
                 >
                   {cleanupRunning
-                    ? 'Cleaning...'
-                    : `Confirm Clean Up (${cleanupPreview.safe_items.length} files)`}
+                    ? 'Deleting...'
+                    : `Delete Selected (${selectedDupPaths.length} files)`}
                 </button>
               )}
             </div>

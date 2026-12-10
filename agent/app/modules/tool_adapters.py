@@ -270,7 +270,7 @@ async def _arr_dashboard(svc: dict[str, Any], sid: str, base: str, key: str) -> 
             "items": [],
             "settings": [],
         }
-    headers = {"X-Api-Key": key}
+    headers = {"X-Api-Key": key, "Host": "localhost"}
     ver = "v1" if sid == "prowlarr" else "v3"
     async with httpx.AsyncClient(timeout=5.0) as client:
         host_r = await client.get(f"{base}/api/{ver}/config/host", headers=headers)
@@ -364,7 +364,7 @@ async def _arr_action(
 ) -> ActionResult | None:
     if not key:
         return ActionResult(ok=False, module="custom", action=action, message=f"{svc['name']} API key is required.")
-    headers = {"X-Api-Key": key}
+    headers = {"X-Api-Key": key, "Host": "localhost"}
     ver = "v1" if sid == "prowlarr" else "v3"
     async with httpx.AsyncClient(timeout=8.0) as client:
         if action == "update_settings":

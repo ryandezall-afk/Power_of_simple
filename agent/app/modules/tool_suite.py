@@ -387,9 +387,15 @@ def _arr_format_collection_item(sec_id: str, item: dict[str, Any]) -> dict[str, 
     }
 
 
+def _arr_headers(key: str) -> dict[str, str]:
+    # ASP.NET Core HostFilteringMiddleware in Arr apps rejects Docker hostnames (e.g. prowlarr:9696)
+    # with HTTP 400 unless Host is localhost or explicitly whitelisted.
+    return {"X-Api-Key": key, "Host": "localhost"}
+
+
 async def _arr_settings(kind: str, base: str, key: str) -> dict[str, Any]:
     ver = _arr_ver(kind)
-    headers = {"X-Api-Key": key}
+    headers = _arr_headers(key)
     if not key or not base:
         return {"adapter": kind, "service_id": kind, "sections": [], "message": "Missing URL or API key"}
 
@@ -475,7 +481,7 @@ async def _arr_save_section(
     if not path:
         return {"ok": False, "message": f"Unknown form section '{section_id}'"}
     ver = _arr_ver(kind)
-    headers = {"X-Api-Key": key}
+    headers = _arr_headers(key)
     async with httpx.AsyncClient(timeout=10.0) as client:
         cur_r = await client.get(f"{base}/api/{ver}{path}", headers=headers)
         if cur_r.status_code != 200:
@@ -503,7 +509,7 @@ async def _arr_mutate_item(
     if not path:
         return {"ok": False, "message": f"Unknown collection section '{section_id}'"}
     ver = _arr_ver(kind)
-    headers = {"X-Api-Key": key}
+    headers = _arr_headers(key)
     async with httpx.AsyncClient(timeout=12.0) as client:
         if op == "create":
             r = await client.post(f"{base}/api/{ver}{path}", headers=headers, json=payload)
@@ -544,7 +550,7 @@ async def _arr_mutate_item(
 
 async def _arr_system(kind: str, base: str, key: str) -> dict[str, Any]:
     ver = _arr_ver(kind)
-    headers = {"X-Api-Key": key}
+    headers = _arr_headers(key)
     if not key or not base:
         return {"adapter": kind, "service_id": kind, "status": {}, "health": [], "disks": [], "tasks": [], "backups": [], "updates": [], "events": [], "actions": []}
 
@@ -594,7 +600,7 @@ async def _arr_system_action(
     kind: str, base: str, key: str, action: str, payload: dict[str, Any]
 ) -> dict[str, Any]:
     ver = _arr_ver(kind)
-    headers = {"X-Api-Key": key}
+    headers = _arr_headers(key)
     async with httpx.AsyncClient(timeout=10.0) as client:
         if action == "restart_app":
             r = await client.post(f"{base}/api/{ver}/system/restart", headers=headers)

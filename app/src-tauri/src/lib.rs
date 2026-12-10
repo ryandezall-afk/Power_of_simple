@@ -35,7 +35,7 @@ async fn download_and_install_update(app: tauri::AppHandle, url: String, filenam
 
         let pid = std::process::id();
         let launch_script = format!(
-            "Wait-Process -Id {} -Timeout 15 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 600; Remove-Item -Recurse -Force \"$env:LOCALAPPDATA\\Power of Simple\" -ErrorAction SilentlyContinue; Remove-Item \"HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Power of Simple\" -Force -ErrorAction SilentlyContinue; Start-Process -FilePath '{}'",
+            "Wait-Process -Id {} -Timeout 15 -ErrorAction SilentlyContinue; for ($i=0; $i -lt 15; $i++) {{ Remove-Item -Recurse -Force \"$env:LOCALAPPDATA\\Power of Simple\" -ErrorAction SilentlyContinue; if (-not (Test-Path \"$env:LOCALAPPDATA\\Power of Simple\")) {{ break }}; Start-Sleep -Milliseconds 300 }}; Remove-Item \"HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Power of Simple\" -Force -ErrorAction SilentlyContinue; Start-Process -FilePath '{}' -ArgumentList '/S' -Wait; Start-Process -FilePath \"$env:LOCALAPPDATA\\Power of Simple\\power-of-simple.exe\"",
             pid,
             dest_str.replace('\'', "''")
         );
@@ -45,10 +45,12 @@ async fn download_and_install_update(app: tauri::AppHandle, url: String, filenam
                 "-NoProfile",
                 "-ExecutionPolicy",
                 "Bypass",
+                "-WindowStyle",
+                "Hidden",
                 "-Command",
                 &launch_script,
             ])
-            .creation_flags(0x08000000)
+            .creation_flags(0x00000200 | 0x00000008 | 0x08000000) // CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | CREATE_NO_WINDOW
             .spawn()
             .map_err(|e| format!("Failed to launch Windows installer: {e}"))?;
 

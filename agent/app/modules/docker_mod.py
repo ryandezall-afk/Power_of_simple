@@ -509,6 +509,37 @@ class DockerModule(AgentModule):
                     message=f"Recreated '{cname}' with updated environment.",
                     data={"id": new_c.short_id, "name": cname},
                 )
+            elif action == "remove_container":
+                if container.name == "power-of-simple-agent":
+                    return ActionResult(
+                        ok=False,
+                        module=self.id,
+                        action=action,
+                        message="Cannot delete the active Power of Simple agent container.",
+                    )
+                cname = container.name
+                container.remove(force=True)
+                if payload.get("remove_service", True):
+                    try:
+                        from app.config import load_custom_services, save_custom_services
+
+                        svcs = load_custom_services(self.settings.custom_services_path)
+                        filtered = [
+                            s for s in svcs
+                            if str(s.get("id", "")).lower() != cname.lower()
+                            and str(s.get("id", "")).lower() != str(payload.get("service_id", "")).lower()
+                        ]
+                        if len(filtered) != len(svcs):
+                            save_custom_services(self.settings.custom_services_path, filtered)
+                    except Exception:
+                        pass
+                return ActionResult(
+                    ok=True,
+                    module=self.id,
+                    action=action,
+                    message=f"Deleted container '{cname}'.",
+                    data={"name": cname},
+                )
             else:
                 return ActionResult(
                     ok=False,

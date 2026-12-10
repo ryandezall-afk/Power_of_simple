@@ -24,6 +24,7 @@ import {
   Sparkles,
   Square,
   Terminal,
+  Trash2,
   Zap,
 } from 'lucide-react';
 import type { AgentClient } from '../lib/api';
@@ -188,6 +189,32 @@ export function ToolDashboardView({
     }
   };
 
+  const handleDeleteContainer = async () => {
+    if (!container) return;
+    if (
+      !window.confirm(
+        `Delete container "${container.name}"? This stops and removes the Docker container (your host config/media folders are kept).`
+      )
+    ) {
+      return;
+    }
+    setBusyAction('docker:remove_container');
+    try {
+      const res = await client.dispatchAction('docker', 'remove_container', {
+        container_id: container.id,
+        service_id: service.id,
+        remove_service: true,
+      });
+      onActionResult(res);
+      if (res.ok) {
+        await onRefreshParent();
+        onBack();
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingSettings(true);
@@ -336,6 +363,16 @@ export function ToolDashboardView({
                   </button>
                 </>
               )
+            )}
+            {container && container.name !== 'power-of-simple-agent' && (
+              <button
+                disabled={busyAction !== null}
+                onClick={handleDeleteContainer}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/12 px-3 py-1.5 text-xs font-semibold text-rose-500 transition hover:bg-rose-500/20 disabled:opacity-50"
+                title="Delete Container"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Delete
+              </button>
             )}
           </div>
 

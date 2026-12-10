@@ -270,6 +270,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           name: Power of Simple ${{ github.ref_name }}
+          generate_release_notes: true
           body: |
             ## Download for Your Device
 

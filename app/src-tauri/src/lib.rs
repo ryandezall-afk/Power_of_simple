@@ -33,20 +33,27 @@ async fn download_and_install_update(app: tauri::AppHandle, url: String, filenam
             return Err("Failed to download Windows installer.".to_string());
         }
 
+        let pid = std::process::id();
+        let launch_script = format!(
+            "Wait-Process -Id {} -Timeout 15 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 600; Start-Process -FilePath '{}'",
+            pid,
+            dest_str.replace('\'', "''")
+        );
+
         Command::new("powershell")
             .args([
                 "-NoProfile",
                 "-ExecutionPolicy",
                 "Bypass",
                 "-Command",
-                &format!("Start-Process -FilePath '{}'", dest_str.replace('\'', "''")),
+                &launch_script,
             ])
             .creation_flags(0x08000000)
             .spawn()
             .map_err(|e| format!("Failed to launch Windows installer: {e}"))?;
 
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(400));
+            std::thread::sleep(std::time::Duration::from_millis(150));
             app.exit(0);
         });
 

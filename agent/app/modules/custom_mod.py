@@ -132,6 +132,35 @@ class CustomServicesModule(AgentModule):
                 data={"services": updated},
             )
 
+        if action == "set_service_api_key":
+            service_id = str(payload.get("service_id") or "").strip()
+            api_key = str(payload.get("api_key") or "").strip()
+            if not service_id or not api_key:
+                return ActionResult(
+                    ok=False,
+                    module=self.id,
+                    action=action,
+                    message="Both service_id and api_key are required.",
+                )
+            updated: list[dict[str, Any]] = []
+            found = False
+            for s in services:
+                if s.get("id") == service_id:
+                    updated.append({**s, "api_key": api_key})
+                    found = True
+                else:
+                    updated.append(s)
+            if not found:
+                updated.append({"id": service_id, "name": service_id.title(), "api_key": api_key})
+            save_custom_services(updated)
+            return ActionResult(
+                ok=True,
+                module=self.id,
+                action=action,
+                message=f"Saved API key for '{service_id}'.",
+                data={"services": updated},
+            )
+
         if action == "delete_service":
             service_id = payload.get("service_id")
             updated = [s for s in services if s.get("id") != service_id]

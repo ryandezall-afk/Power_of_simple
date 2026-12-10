@@ -4,6 +4,7 @@ import {
   Code2,
   Eye,
   EyeOff,
+  KeyRound,
   Pencil,
   Plus,
   RefreshCw,
@@ -49,6 +50,8 @@ export function ToolSettingsSuite({
   const [rawText, setRawText] = useState('');
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
   const [busyItem, setBusyItem] = useState<string | null>(null);
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [savingApiKey, setSavingApiKey] = useState(false);
 
   // Item Editor Modal state
   const [editingItem, setEditingItem] = useState<{
@@ -355,8 +358,64 @@ export function ToolSettingsSuite({
     (it) => !q || it.title.toLowerCase().includes(q) || it.subtitle.toLowerCase().includes(q)
   );
 
+  const handleSaveApiPrompt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const key = apiKeyInput.trim();
+    if (!key) return;
+    setSavingApiKey(true);
+    try {
+      const res = await client.dispatchAction('custom', 'set_service_api_key', {
+        service_id: serviceId,
+        api_key: key,
+      });
+      onActionResult(res);
+      if (res.ok) {
+        setApiKeyInput('');
+        await loadSettings(false);
+      }
+    } finally {
+      setSavingApiKey(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
+      {suite.api_prompt && (
+        <form
+          onSubmit={handleSaveApiPrompt}
+          className="glass-panel rounded-2xl border-amber-500/40 p-4"
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-500">
+                <KeyRound className="h-4 w-4" />
+              </div>
+              <div>
+                <h4 className="text-xs font-bold text-ng-primary">
+                  Connect {suite.api_prompt.label} for Full Settings
+                </h4>
+                <p className="mt-0.5 text-[11px] text-ng-secondary">{suite.api_prompt.hint}</p>
+              </div>
+            </div>
+            <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto">
+              <input
+                type="password"
+                value={apiKeyInput}
+                onChange={(e) => setApiKeyInput(e.target.value)}
+                placeholder={suite.api_prompt.placeholder || 'Paste API key or token...'}
+                className="glass-input w-full min-w-[210px] rounded-xl px-3 py-1.5 font-mono text-xs sm:w-56"
+              />
+              <button
+                type="submit"
+                disabled={savingApiKey || !apiKeyInput.trim()}
+                className="btn-neon shrink-0 rounded-xl px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
+              >
+                {savingApiKey ? 'Connecting...' : 'Connect'}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
       {suite.message && (
         <div className="glass-panel rounded-2xl border-amber-500/35 px-4 py-3 text-xs text-amber-700 dark:text-amber-200">
           {suite.message}

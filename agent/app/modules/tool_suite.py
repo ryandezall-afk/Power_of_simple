@@ -432,11 +432,62 @@ def _arr_headers(key: str) -> dict[str, str]:
     return {"X-Api-Key": key, "Host": "localhost"}
 
 
+_API_PROMPT_META: dict[str, tuple[str, str, str]] = {
+    "jellyfin": (
+        "Jellyfin API Key",
+        "Connect an API key from Jellyfin Dashboard → API Keys to unlock General, Playback & Transcoding, Libraries, Users, and Plugins.",
+        "Paste Jellyfin API key...",
+    ),
+    "homeassistant": (
+        "Home Assistant Long-Lived Access Token",
+        "Create a token in Home Assistant → Profile → Security → Long-Lived Access Tokens to unlock Core Config and Integrations.",
+        "Paste Long-Lived Access Token...",
+    ),
+    "portainer": (
+        "Portainer API Key",
+        "Create an access token in Portainer → My Account → Access Tokens to unlock Environments and Stack management.",
+        "Paste Portainer API key...",
+    ),
+    "radarr": (
+        "Radarr API Key",
+        "Connect your Radarr API key (Settings → General → API Key) to unlock all 17 Radarr settings sections.",
+        "Paste Radarr API key...",
+    ),
+    "sonarr": (
+        "Sonarr API Key",
+        "Connect your Sonarr API key (Settings → General → API Key) to unlock all 18 Sonarr settings sections.",
+        "Paste Sonarr API key...",
+    ),
+    "prowlarr": (
+        "Prowlarr API Key",
+        "Connect your Prowlarr API key (Settings → General → API Key) to unlock Indexers, Proxies, Apps, and Download Clients.",
+        "Paste Prowlarr API key...",
+    ),
+    "seerr": (
+        "Seerr API Key",
+        "Connect your Seerr API key (Settings → General → API Key) to unlock General, Radarr/Sonarr Servers, and Users.",
+        "Paste Seerr API key...",
+    ),
+}
+
+
+def _build_api_prompt(adapter: str, error_note: str | None = None) -> dict[str, str] | None:
+    meta = _API_PROMPT_META.get(adapter)
+    if not meta:
+        return None
+    label, hint, placeholder = meta
+    return {
+        "label": label,
+        "hint": f"{error_note} {hint}".strip() if error_note else hint,
+        "placeholder": placeholder,
+    }
+
+
 async def _arr_settings(kind: str, base: str, key: str) -> dict[str, Any]:
     ver = _arr_ver(kind)
     headers = _arr_headers(key)
     if not key or not base:
-        return {"adapter": kind, "service_id": kind, "sections": [], "message": "Missing URL or API key"}
+        return {"adapter": kind, "service_id": kind, "sections": [], "api_prompt": _build_api_prompt(kind)}
 
     if kind == "prowlarr":
         plan: list[tuple[str, str, str, str]] = [
@@ -884,7 +935,7 @@ async def _qbit_system_action(base: str, action: str) -> dict[str, Any]:
 async def _jellyfin_settings(base: str, key: str) -> dict[str, Any]:
     headers = {"Authorization": f'MediaBrowser Token="{key}"'}
     if not key or not base:
-        return {"adapter": "jellyfin", "service_id": "jellyfin", "sections": []}
+        return {"adapter": "jellyfin", "service_id": "jellyfin", "sections": [], "api_prompt": _build_api_prompt("jellyfin")}
 
     async with httpx.AsyncClient(timeout=10.0) as client:
         cfg_r, enc_r, lib_r, usr_r, plg_r = await asyncio.gather(
@@ -894,6 +945,14 @@ async def _jellyfin_settings(base: str, key: str) -> dict[str, Any]:
             client.get(f"{base}/Users", headers=headers),
             client.get(f"{base}/Plugins", headers=headers),
         )
+
+    if cfg_r.status_code in (401, 403):
+        return {
+            "adapter": "jellyfin",
+            "service_id": "jellyfin",
+            "sections": [],
+            "api_prompt": _build_api_prompt("jellyfin", "Current key was rejected (HTTP 401)."),
+        }
 
     sections: list[dict[str, Any]] = []
     if cfg_r.status_code == 200:
@@ -1121,7 +1180,7 @@ async def _jellyfin_system_action(base: str, key: str, action: str, payload: dic
 async def _seerr_settings(base: str, key: str) -> dict[str, Any]:
     headers = {"X-Api-Key": key}
     if not key or not base:
-        return {"adapter": "seerr", "service_id": "seerr", "sections": []}
+        return {"adapter": "seerr", "service_id": "seerr", "sections": [], "api_prompt": _build_api_prompt("seerr")}
     async with httpx.AsyncClient(timeout=10.0) as client:
         main_r, rad_r, son_r, usr_r = await asyncio.gather(
             client.get(f"{base}/api/v1/settings/main", headers=headers),
@@ -1379,8 +1438,8 @@ async def _ha_settings(base: str, key: str) -> dict[str, Any]:
         return {
             "adapter": "homeassistant",
             "service_id": "homeassistant",
-            "message": "Home Assistant requires a Long-Lived Access Token (Profile → Security → Long-Lived Access Tokens) in Service Config.",
             "sections": [],
+            "api_prompt": _build_api_prompt("homeassistant"),
         }
     headers = {"Authorization": f"Bearer {key}"}
     try:
@@ -1389,7 +1448,12 @@ async def _ha_settings(base: str, key: str) -> dict[str, Any]:
     except Exception as exc:
         return {"adapter": "homeassistant", "service_id": "homeassistant", "message": f"Home Assistant unreachable at {base}: {exc}", "sections": []}
     if r.status_code in (401, 403):
-        return {"adapter": "homeassistant", "service_id": "homeassistant", "message": "Home Assistant rejected the token (HTTP 401). Update the Long-Lived Access Token in Service Config.", "sections": []}
+        return {
+            "adapter": "homeassistant",
+            "service_id": "homeassistant",
+            "sections": [],
+            "api_prompt": _build_api_prompt("homeassistant", "Current token was rejected (HTTP 401)."),
+        }
     cfg = r.json() if r.status_code == 200 else {}
     comps = cfg.get("components") or []
     sections = [
@@ -1606,7 +1670,12 @@ async def _portainer_settings(base: str, key: str) -> dict[str, Any]:
                     )
     except Exception:
         pass
-    return {"adapter": "portainer", "service_id": "portainer", "sections": sections}
+    return {
+        "adapter": "portainer",
+        "service_id": "portainer",
+        "sections": sections,
+        **({"api_prompt": _build_api_prompt("portainer")} if not key else {}),
+    }
 
 
 async def _portainer_system(sid: str, base: str) -> dict[str, Any]:

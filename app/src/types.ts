@@ -221,6 +221,11 @@ export interface ToolSettingsResponse {
   adapter: string;
   service_id: string;
   message?: string;
+  api_prompt?: {
+    label: string;
+    hint: string;
+    placeholder?: string;
+  };
   sections: ToolSettingsSection[];
 }
 

@@ -17,6 +17,7 @@ import {
   RotateCw,
   Save,
   Search,
+  Server,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
@@ -36,6 +37,8 @@ import type {
 } from '../types';
 import { AppIcon } from './AppIcon';
 import { BackButton } from './BackButton';
+import { ToolSettingsSuite } from './ToolSettingsSuite';
+import { ToolSystemSuite } from './ToolSystemSuite';
 
 interface ToolDashboardViewProps {
   client: AgentClient;
@@ -48,7 +51,7 @@ interface ToolDashboardViewProps {
   onActionResult: (res: ActionResult) => void;
 }
 
-type DetailTab = 'api' | 'connections' | 'resources' | 'env' | 'logs';
+type DetailTab = 'api' | 'settings' | 'system' | 'connections' | 'resources' | 'env' | 'logs';
 
 export function ToolDashboardView({
   client,
@@ -362,6 +365,8 @@ export function ToolDashboardView({
       <div className="glass-panel flex gap-1.5 overflow-x-auto rounded-2xl p-1.5">
         {[
           { id: 'api' as DetailTab, label: 'API & Controls', icon: Sparkles, show: true },
+          { id: 'settings' as DetailTab, label: 'App Settings', icon: Settings, show: true },
+          { id: 'system' as DetailTab, label: 'System', icon: Server, show: true },
           { id: 'connections' as DetailTab, label: 'Connections & API', icon: Link2, show: true },
           { id: 'resources' as DetailTab, label: 'Resources & Limits', icon: SlidersHorizontal, show: Boolean(container) },
           { id: 'env' as DetailTab, label: `Env & Volumes (${container?.mounts.length ?? 0})`, icon: HardDrive, show: Boolean(container) },
@@ -385,6 +390,26 @@ export function ToolDashboardView({
             );
           })}
       </div>
+
+      {/* TAB: Full App Settings Suite */}
+      {tab === 'settings' && (
+        <ToolSettingsSuite
+          client={client}
+          serviceId={service.id}
+          serviceName={service.name}
+          onActionResult={onActionResult}
+        />
+      )}
+
+      {/* TAB: Full System Suite */}
+      {tab === 'system' && (
+        <ToolSystemSuite
+          client={client}
+          serviceId={service.id}
+          serviceName={service.name}
+          onActionResult={onActionResult}
+        />
+      )}
 
       {/* TAB 1B: Connections & API Key */}
       {tab === 'connections' && (

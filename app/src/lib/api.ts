@@ -20,6 +20,8 @@ import type {
   ServerProfile,
   ServiceConnectionsResponse,
   ToolDashboardData,
+  ToolSettingsResponse,
+  ToolSystemResponse,
 } from '../types';
 
 export function normalizeAgentUrl(raw: string): string {
@@ -219,6 +221,96 @@ export class AgentClient {
 
   toolDashboard(serviceId: string): Promise<ToolDashboardData> {
     return this.request(`/api/tools/${encodeURIComponent(serviceId)}/dashboard`);
+  }
+
+  toolSettings(serviceId: string): Promise<ToolSettingsResponse> {
+    return this.request(`/api/tools/${encodeURIComponent(serviceId)}/settings`);
+  }
+
+  saveToolSettings(
+    serviceId: string,
+    sectionId: string,
+    values: Record<string, unknown>
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request(
+      `/api/tools/${encodeURIComponent(serviceId)}/settings/${encodeURIComponent(sectionId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(values),
+      }
+    );
+  }
+
+  createToolSettingItem(
+    serviceId: string,
+    sectionId: string,
+    payload: Record<string, unknown>
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request(
+      `/api/tools/${encodeURIComponent(serviceId)}/settings/${encodeURIComponent(sectionId)}/items`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  updateToolSettingItem(
+    serviceId: string,
+    sectionId: string,
+    itemId: string,
+    payload: Record<string, unknown>
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request(
+      `/api/tools/${encodeURIComponent(serviceId)}/settings/${encodeURIComponent(sectionId)}/items/${encodeURIComponent(itemId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  deleteToolSettingItem(
+    serviceId: string,
+    sectionId: string,
+    itemId: string
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request(
+      `/api/tools/${encodeURIComponent(serviceId)}/settings/${encodeURIComponent(sectionId)}/items/${encodeURIComponent(itemId)}`,
+      {
+        method: 'DELETE',
+      }
+    );
+  }
+
+  testToolSettingItem(
+    serviceId: string,
+    sectionId: string,
+    itemId: string,
+    payload?: Record<string, unknown>
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request(
+      `/api/tools/${encodeURIComponent(serviceId)}/settings/${encodeURIComponent(sectionId)}/items/${encodeURIComponent(itemId)}/test`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload ?? {}),
+      }
+    );
+  }
+
+  toolSystem(serviceId: string): Promise<ToolSystemResponse> {
+    return this.request(`/api/tools/${encodeURIComponent(serviceId)}/system`);
+  }
+
+  runToolSystemAction(
+    serviceId: string,
+    action: string,
+    payload?: Record<string, unknown>
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request(`/api/tools/${encodeURIComponent(serviceId)}/system/action`, {
+      method: 'POST',
+      body: JSON.stringify({ action, payload: payload ?? {} }),
+    });
   }
 
   serviceConnections(serviceId: string): Promise<ServiceConnectionsResponse> {

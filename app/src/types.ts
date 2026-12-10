@@ -187,9 +187,54 @@ export interface DeezerTrack {
 export interface ToolSettingField {
   key: string;
   label: string;
-  type: 'text' | 'number' | 'boolean' | 'select';
+  type: 'text' | 'number' | 'boolean' | 'select' | 'password';
   value: string | number | boolean;
   options?: string[];
+  help?: string;
+}
+
+export interface ToolCollectionItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  enabled?: boolean | null;
+  badges?: string[];
+  fields: ToolSettingField[];
+  raw: Record<string, unknown>;
+}
+
+export interface ToolSettingsSection {
+  id: string;
+  label: string;
+  kind: 'form' | 'collection';
+  description?: string;
+  fields?: ToolSettingField[];
+  raw?: Record<string, unknown>;
+  canCreate?: boolean;
+  canDelete?: boolean;
+  canTest?: boolean;
+  canToggle?: boolean;
+  items?: ToolCollectionItem[];
+}
+
+export interface ToolSettingsResponse {
+  adapter: string;
+  service_id: string;
+  message?: string;
+  sections: ToolSettingsSection[];
+}
+
+export interface ToolSystemResponse {
+  adapter: string;
+  service_id: string;
+  status: Record<string, unknown>;
+  health: Array<{ type?: string; message?: string; source?: string; wikiUrl?: string }>;
+  disks: Array<{ path?: string; label?: string; freeSpace?: number; totalSpace?: number }>;
+  tasks: Array<{ id?: string | number; name?: string; taskName?: string; state?: string; interval?: number; lastExecution?: string; nextExecution?: string; nextExecutionTime?: string }>;
+  backups: Array<{ id?: string | number; name?: string; time?: string; size?: number; type?: string }>;
+  updates: Array<{ version?: string; branch?: string; installed?: boolean; installable?: boolean; releaseDate?: string }>;
+  events: Array<{ time: string; level: string; logger: string; message: string }>;
+  actions: Array<{ id: string; label: string }>;
 }
 
 export interface ToolDashboardData {

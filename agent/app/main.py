@@ -597,6 +597,64 @@ async def tool_dashboard(service_id: str) -> dict[str, Any]:
     return dash
 
 
+@app.get("/api/tools/{service_id}/settings", dependencies=[Depends(require_admin)])
+async def tool_settings_get(service_id: str) -> dict[str, Any]:
+    res = await custom_mod.tool_settings(service_id)
+    if not res:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Tool '{service_id}' not found")
+    return res
+
+
+@app.put("/api/tools/{service_id}/settings/{section_id}", dependencies=[Depends(require_admin)])
+async def tool_settings_save(
+    service_id: str, section_id: str, body: dict[str, Any]
+) -> dict[str, Any]:
+    return await custom_mod.save_tool_settings(service_id, section_id, body)
+
+
+@app.post("/api/tools/{service_id}/settings/{section_id}/items", dependencies=[Depends(require_admin)])
+async def tool_settings_item_create(
+    service_id: str, section_id: str, body: dict[str, Any]
+) -> dict[str, Any]:
+    return await custom_mod.mutate_tool_item(service_id, section_id, "create", None, body)
+
+
+@app.put("/api/tools/{service_id}/settings/{section_id}/items/{item_id}", dependencies=[Depends(require_admin)])
+async def tool_settings_item_update(
+    service_id: str, section_id: str, item_id: str, body: dict[str, Any]
+) -> dict[str, Any]:
+    return await custom_mod.mutate_tool_item(service_id, section_id, "update", item_id, body)
+
+
+@app.delete("/api/tools/{service_id}/settings/{section_id}/items/{item_id}", dependencies=[Depends(require_admin)])
+async def tool_settings_item_delete(
+    service_id: str, section_id: str, item_id: str
+) -> dict[str, Any]:
+    return await custom_mod.mutate_tool_item(service_id, section_id, "delete", item_id)
+
+
+@app.post("/api/tools/{service_id}/settings/{section_id}/items/{item_id}/test", dependencies=[Depends(require_admin)])
+async def tool_settings_item_test(
+    service_id: str, section_id: str, item_id: str, body: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    return await custom_mod.mutate_tool_item(service_id, section_id, "test", item_id, body or {})
+
+
+@app.get("/api/tools/{service_id}/system", dependencies=[Depends(require_auth)])
+async def tool_system_get(service_id: str) -> dict[str, Any]:
+    res = await custom_mod.tool_system(service_id)
+    if not res:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Tool '{service_id}' not found")
+    return res
+
+
+@app.post("/api/tools/{service_id}/system/action", dependencies=[Depends(require_admin)])
+async def tool_system_action_post(service_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    action = str(body.get("action") or "")
+    payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
+    return await custom_mod.tool_system_action(service_id, action, payload)
+
+
 @app.get("/api/custom-services/deezer/search", dependencies=[Depends(require_auth)])
 async def deezer_search(q: str = Query(..., min_length=1)) -> dict[str, Any]:
     results = await custom_mod.search_deezer(q)

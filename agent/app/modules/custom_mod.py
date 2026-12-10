@@ -8,6 +8,13 @@ from app.config import load_custom_services, save_custom_services
 from app.models import ActionResult, CapabilityItem
 from app.modules.base import AgentModule
 from app.modules.tool_adapters import get_tool_dashboard, run_tool_adapter_action
+from app.modules.tool_suite import (
+    get_tool_settings,
+    get_tool_system,
+    mutate_tool_setting_item,
+    run_tool_system_action,
+    save_tool_setting_section,
+)
 
 
 class CustomServicesModule(AgentModule):
@@ -18,11 +25,53 @@ class CustomServicesModule(AgentModule):
     def list_services(self) -> list[dict[str, Any]]:
         return load_custom_services(self.settings.custom_services_path)
 
+    def _find_service(self, service_id: str) -> dict[str, Any] | None:
+        return next((s for s in self.list_services() if s.get("id") == service_id), None)
+
     async def tool_dashboard(self, service_id: str) -> dict[str, Any] | None:
-        svc = next((s for s in self.list_services() if s.get("id") == service_id), None)
+        svc = self._find_service(service_id)
         if not svc:
             return None
         return await get_tool_dashboard(svc)
+
+    async def tool_settings(self, service_id: str) -> dict[str, Any] | None:
+        svc = self._find_service(service_id)
+        if not svc:
+            return None
+        return await get_tool_settings(svc)
+
+    async def save_tool_settings(self, service_id: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
+        svc = self._find_service(service_id)
+        if not svc:
+            return {"ok": False, "message": f"Tool '{service_id}' not found"}
+        return await save_tool_setting_section(svc, section_id, values)
+
+    async def mutate_tool_item(
+        self,
+        service_id: str,
+        section_id: str,
+        op: str,
+        item_id: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        svc = self._find_service(service_id)
+        if not svc:
+            return {"ok": False, "message": f"Tool '{service_id}' not found"}
+        return await mutate_tool_setting_item(svc, section_id, op, item_id, payload)
+
+    async def tool_system(self, service_id: str) -> dict[str, Any] | None:
+        svc = self._find_service(service_id)
+        if not svc:
+            return None
+        return await get_tool_system(svc)
+
+    async def tool_system_action(
+        self, service_id: str, action: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        svc = self._find_service(service_id)
+        if not svc:
+            return {"ok": False, "message": f"Tool '{service_id}' not found"}
+        return await run_tool_system_action(svc, action, payload)
 
     async def capability(self) -> CapabilityItem:
         services = self.list_services()

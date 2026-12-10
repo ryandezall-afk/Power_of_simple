@@ -1,0 +1,1402 @@
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import httpx
+
+from app.modules.tool_adapters import _api_key, _base_url, _resolve_adapter
+
+
+# ---------------- FIELD EXTRACTION HELPERS ----------------
+
+_SECRET_KEYS = {"apikey", "api_key", "password", "pass", "token", "secret", "arl", "signingkey"}
+
+
+def _infer_field_type(key: str, val: Any) -> str:
+    if isinstance(val, bool):
+        return "boolean"
+    if isinstance(val, (int, float)):
+        return "number"
+    kl = key.lower()
+    if any(s in kl for s in _SECRET_KEYS):
+        return "password"
+    return "text"
+
+
+def _human_label(key: str) -> str:
+    # Convert camelCase or snake_case to Title Case
+    out: list[str] = []
+    for i, ch in enumerate(key.replace("_", " ")):
+        if i > 0 and ch.isupper() and key[i - 1].islower():
+            out.append(" ")
+        out.append(ch)
+    return "".join(out).strip().title()
+
+
+def _dict_to_fields(
+    data: dict[str, Any],
+    *,
+    specs: list[tuple[str, str, str, list[str] | None]] | None = None,
+    exclude: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Convert a flat/partially-nested dict into UI form fields.
+
+    If `specs` is given, those fields come first in order: (key, label, type, options).
+    Any remaining scalar keys in `data` (not in `exclude`) are appended automatically
+    so the user can edit every single setting exposed by the container.
+    """
+    skip = exclude or set()
+    fields: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    if specs:
+        for key, label, ftype, options in specs:
+            if key in skip or key not in data:
+                continue
+            seen.add(key)
+            val = data[key]
+            fields.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "type": ftype,
+                    "value": val if val is not None else "",
+                    **({"options": options} if options else {}),
+                }
+            )
+
+    for key, val in data.items():
+        if key in seen or key in skip:
+            continue
+        if isinstance(val, (dict, list)):
+            continue
+        fields.append(
+            {
+                "key": key,
+                "label": _human_label(key),
+                "type": _infer_field_type(key, val),
+                "value": val if val is not None else "",
+            }
+        )
+    return fields
+
+
+def _arr_item_fields(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract editable fields from an Arr collection item (including nested `fields` array)."""
+    fields: list[dict[str, Any]] = []
+    skip = {"id", "fields", "presets", "specifications", "formatItems", "items", "tags", "message", "implementation", "implementationName", "configContract", "infoLink"}
+    for key, val in item.items():
+        if key in skip or isinstance(val, (dict, list)):
+            continue
+        fields.append(
+            {
+                "key": key,
+                "label": _human_label(key),
+                "type": _infer_field_type(key, val),
+                "value": val if val is not None else "",
+            }
+        )
+
+    for sub in item.get("fields") or []:
+        if not isinstance(sub, dict) or "name" not in sub:
+            continue
+        name = str(sub["name"])
+        val = sub.get("value")
+        if isinstance(val, (dict, list)):
+            continue
+        raw_type = str(sub.get("type") or "").lower()
+        select_opts = sub.get("selectOptions")
+        options: list[str] | None = None
+        if isinstance(select_opts, list) and select_opts:
+            options = [str(o.get("value", o.get("name", ""))) for o in select_opts if isinstance(o, dict)]
+            ftype = "select"
+        elif raw_type in ("checkbox", "bool", "boolean") or isinstance(val, bool):
+            ftype = "boolean"
+        elif raw_type in ("number", "int") or isinstance(val, (int, float)):
+            ftype = "number"
+        elif raw_type == "password" or any(s in name.lower() for s in _SECRET_KEYS):
+            ftype = "password"
+        else:
+            ftype = "text"
+
+        fields.append(
+            {
+                "key": f"__field__.{name}",
+                "label": str(sub.get("label") or _human_label(name)),
+                "type": ftype,
+                "value": val if val is not None else (False if ftype == "boolean" else ""),
+                **({"options": options} if options else {}),
+                **({"help": str(sub["helpText"])} if sub.get("helpText") else {}),
+            }
+        )
+    return fields
+
+
+def _apply_arr_item_updates(item: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
+    """Merge flat + `__field__.<name>` updates back into an Arr item payload."""
+    merged = dict(item)
+    nested_updates: dict[str, Any] = {}
+    for k, v in updates.items():
+        if k.startswith("__field__."):
+            nested_updates[k[len("__field__."):]] = v
+        else:
+            merged[k] = v
+
+    if nested_updates and isinstance(merged.get("fields"), list):
+        new_fields = []
+        for sub in merged["fields"]:
+            if isinstance(sub, dict) and sub.get("name") in nested_updates:
+                sub_copy = dict(sub)
+                sub_copy["value"] = nested_updates[sub["name"]]
+                new_fields.append(sub_copy)
+            else:
+                new_fields.append(sub)
+        merged["fields"] = new_fields
+    return merged
+
+
+# ---------------- PUBLIC DISPATCHERS ----------------
+
+
+async def get_tool_settings(svc: dict[str, Any]) -> dict[str, Any]:
+    sid = str(svc.get("id", "")).lower()
+    adapter = _resolve_adapter(svc)
+    base = _base_url(svc)
+    key = _api_key(svc)
+
+    if adapter in ("sonarr", "radarr", "prowlarr", "arr"):
+        kind = sid if sid in ("sonarr", "radarr", "prowlarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr") else "radarr")
+        return await _arr_settings(kind, base, key)
+    if adapter == "qbittorrent":
+        return await _qbit_settings(base)
+    if adapter == "jellyfin":
+        return await _jellyfin_settings(base, key)
+    if adapter == "seerr":
+        return await _seerr_settings(base, key)
+    if adapter == "deemix":
+        return await _deemix_settings(base)
+    if adapter == "homeassistant":
+        return await _ha_settings(base, key)
+
+    return {"adapter": adapter, "service_id": sid, "sections": []}
+
+
+async def save_tool_setting_section(
+    svc: dict[str, Any], section_id: str, values: dict[str, Any]
+) -> dict[str, Any]:
+    sid = str(svc.get("id", "")).lower()
+    adapter = _resolve_adapter(svc)
+    base = _base_url(svc)
+    key = _api_key(svc)
+
+    if adapter in ("sonarr", "radarr", "prowlarr", "arr"):
+        kind = sid if sid in ("sonarr", "radarr", "prowlarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr") else "radarr")
+        return await _arr_save_section(kind, base, key, section_id, values)
+    if adapter == "qbittorrent":
+        return await _qbit_save_section(base, section_id, values)
+    if adapter == "jellyfin":
+        return await _jellyfin_save_section(base, key, section_id, values)
+    if adapter == "seerr":
+        return await _seerr_save_section(base, key, section_id, values)
+    if adapter == "deemix":
+        return await _deemix_save_section(base, values)
+
+    return {"ok": False, "message": f"Saving section '{section_id}' is not supported for {adapter}"}
+
+
+async def mutate_tool_setting_item(
+    svc: dict[str, Any],
+    section_id: str,
+    op: str,
+    item_id: str | None = None,
+    payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    sid = str(svc.get("id", "")).lower()
+    adapter = _resolve_adapter(svc)
+    base = _base_url(svc)
+    key = _api_key(svc)
+    data = payload or {}
+
+    if adapter in ("sonarr", "radarr", "prowlarr", "arr"):
+        kind = sid if sid in ("sonarr", "radarr", "prowlarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr") else "radarr")
+        return await _arr_mutate_item(kind, base, key, section_id, op, item_id, data)
+    if adapter == "qbittorrent":
+        return await _qbit_mutate_item(base, section_id, op, item_id, data)
+    if adapter == "jellyfin":
+        return await _jellyfin_mutate_item(base, key, section_id, op, item_id, data)
+    if adapter == "seerr":
+        return await _seerr_mutate_item(base, key, section_id, op, item_id, data)
+
+    return {"ok": False, "message": f"Item {op} not supported for {adapter}"}
+
+
+async def get_tool_system(svc: dict[str, Any]) -> dict[str, Any]:
+    sid = str(svc.get("id", "")).lower()
+    adapter = _resolve_adapter(svc)
+    base = _base_url(svc)
+    key = _api_key(svc)
+
+    if adapter in ("sonarr", "radarr", "prowlarr", "arr"):
+        kind = sid if sid in ("sonarr", "radarr", "prowlarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr") else "radarr")
+        return await _arr_system(kind, base, key)
+    if adapter == "qbittorrent":
+        return await _qbit_system(base)
+    if adapter == "jellyfin":
+        return await _jellyfin_system(base, key)
+    if adapter == "seerr":
+        return await _seerr_system(base, key)
+    if adapter == "deemix":
+        return await _deemix_system(base)
+    if adapter == "homeassistant":
+        return await _ha_system(base, key)
+
+    return {"adapter": adapter, "service_id": sid, "status": {}, "health": [], "disks": [], "tasks": [], "backups": [], "updates": [], "events": [], "actions": []}
+
+
+async def run_tool_system_action(
+    svc: dict[str, Any], action: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    sid = str(svc.get("id", "")).lower()
+    adapter = _resolve_adapter(svc)
+    base = _base_url(svc)
+    key = _api_key(svc)
+
+    if adapter in ("sonarr", "radarr", "prowlarr", "arr"):
+        kind = sid if sid in ("sonarr", "radarr", "prowlarr") else (adapter if adapter in ("sonarr", "radarr", "prowlarr") else "radarr")
+        return await _arr_system_action(kind, base, key, action, payload)
+    if adapter == "qbittorrent":
+        return await _qbit_system_action(base, action)
+    if adapter == "jellyfin":
+        return await _jellyfin_system_action(base, key, action, payload)
+    if adapter == "seerr":
+        return await _seerr_system_action(base, key, action, payload)
+    if adapter == "homeassistant":
+        return await _ha_system_action(base, key, action)
+
+    return {"ok": False, "message": f"Unknown system action '{action}' for {adapter}"}
+
+
+# ---------------- ARR SUITE (RADARR / SONARR / PROWLARR) ----------------
+
+_ARR_FORM_PATHS: dict[str, str] = {
+    "mediamanagement": "/config/mediamanagement",
+    "naming": "/config/naming",
+    "indexer_options": "/config/indexer",
+    "downloadclient_options": "/config/downloadclient",
+    "general": "/config/host",
+    "ui": "/config/ui",
+    "development": "/config/development",
+}
+
+_ARR_COLLECTION_PATHS: dict[str, str] = {
+    "rootfolder": "/rootfolder",
+    "qualityprofile": "/qualityprofile",
+    "delayprofile": "/delayprofile",
+    "releaseprofile": "/releaseprofile",
+    "qualitydefinition": "/qualitydefinition",
+    "customformat": "/customformat",
+    "indexer": "/indexer",
+    "indexerproxy": "/indexerproxy",
+    "downloadclient": "/downloadclient",
+    "importlist": "/importlist",
+    "applications": "/applications",
+    "notification": "/notification",
+    "metadata": "/metadata",
+    "tag": "/tag",
+}
+
+
+def _arr_ver(kind: str) -> str:
+    return "v1" if kind == "prowlarr" else "v3"
+
+
+async def _arr_get(client: httpx.AsyncClient, base: str, ver: str, headers: dict[str, str], path: str) -> Any:
+    try:
+        r = await client.get(f"{base}/api/{ver}{path}", headers=headers)
+        if r.status_code == 200:
+            return r.json()
+    except Exception:
+        pass
+    return None
+
+
+def _arr_format_collection_item(sec_id: str, item: dict[str, Any]) -> dict[str, Any]:
+    iid = str(item.get("id", ""))
+    title = (
+        item.get("name")
+        or item.get("title")
+        or item.get("label")
+        or item.get("path")
+        or f"Item #{iid}"
+    )
+    subtitle_parts: list[str] = []
+    if item.get("implementationName"):
+        subtitle_parts.append(str(item["implementationName"]))
+    elif item.get("protocol"):
+        subtitle_parts.append(str(item["protocol"]))
+    if sec_id == "qualitydefinition":
+        q = item.get("quality") or {}
+        if isinstance(q, dict) and q.get("name"):
+            title = str(q["name"])
+        subtitle_parts.append(
+            f"Min {item.get('minSize', 0)} · Pref {item.get('preferredSize', 0)} · Max {item.get('maxSize', 0)} MB/min"
+        )
+    elif sec_id == "rootfolder" and item.get("freeSpace") is not None:
+        gb = round(float(item["freeSpace"]) / (1024**3), 1)
+        subtitle_parts.append(f"{gb} GB free")
+    elif sec_id == "delayprofile":
+        title = f"Delay Profile #{iid}"
+        subtitle_parts.append(
+            f"Usenet {item.get('usenetDelay', 0)}m · Torrent {item.get('torrentDelay', 0)}m"
+        )
+    elif sec_id == "qualityprofile":
+        subtitle_parts.append(
+            "Upgrades allowed" if item.get("upgradeAllowed") else "No upgrades"
+        )
+    elif sec_id == "tag":
+        title = str(item.get("label") or title)
+
+    if item.get("priority") is not None:
+        subtitle_parts.append(f"Priority {item['priority']}")
+
+    enabled: bool | None = None
+    if "enable" in item:
+        enabled = bool(item["enable"])
+    elif "enabled" in item:
+        enabled = bool(item["enabled"])
+    elif "enableRss" in item:
+        enabled = bool(item["enableRss"])
+
+    badges: list[str] = []
+    if item.get("protocol"):
+        badges.append(str(item["protocol"]))
+    if item.get("enableRss"):
+        badges.append("RSS")
+    if item.get("enableAutomaticSearch"):
+        badges.append("Auto Search")
+
+    return {
+        "id": iid,
+        "title": str(title),
+        "subtitle": " · ".join(subtitle_parts),
+        "enabled": enabled,
+        "badges": badges,
+        "fields": _arr_item_fields(item),
+        "raw": item,
+    }
+
+
+async def _arr_settings(kind: str, base: str, key: str) -> dict[str, Any]:
+    ver = _arr_ver(kind)
+    headers = {"X-Api-Key": key}
+    if not key or not base:
+        return {"adapter": kind, "service_id": kind, "sections": [], "message": "Missing URL or API key"}
+
+    if kind == "prowlarr":
+        plan: list[tuple[str, str, str, str]] = [
+            ("indexer", "Indexers", "collection", "/indexer"),
+            ("indexerproxy", "Indexer Proxies (FlareSolverr)", "collection", "/indexerproxy"),
+            ("applications", "Apps", "collection", "/applications"),
+            ("downloadclient", "Download Clients", "collection", "/downloadclient"),
+            ("notification", "Connect (Notifications)", "collection", "/notification"),
+            ("tag", "Tags", "collection", "/tag"),
+            ("general", "General", "form", "/config/host"),
+            ("ui", "UI", "form", "/config/ui"),
+            ("development", "Development", "form", "/config/development"),
+        ]
+    else:
+        plan = [
+            ("mediamanagement", "Media Management", "form", "/config/mediamanagement"),
+            ("naming", "Naming", "form", "/config/naming"),
+            ("rootfolder", "Root Folders", "collection", "/rootfolder"),
+            ("qualityprofile", "Profiles", "collection", "/qualityprofile"),
+            ("delayprofile", "Delay Profiles", "collection", "/delayprofile"),
+            ("qualitydefinition", "Quality", "collection", "/qualitydefinition"),
+            ("customformat", "Custom Formats", "collection", "/customformat"),
+            ("indexer", "Indexers", "collection", "/indexer"),
+            ("indexer_options", "Indexer Options", "form", "/config/indexer"),
+            ("downloadclient", "Download Clients", "collection", "/downloadclient"),
+            ("downloadclient_options", "Download Client Options", "form", "/config/downloadclient"),
+            ("importlist", "Import Lists", "collection", "/importlist"),
+            ("notification", "Connect", "collection", "/notification"),
+            ("metadata", "Metadata", "collection", "/metadata"),
+            ("tag", "Tags", "collection", "/tag"),
+            ("general", "General", "form", "/config/host"),
+            ("ui", "UI", "form", "/config/ui"),
+        ]
+        if kind == "sonarr":
+            plan.insert(5, ("releaseprofile", "Release Profiles", "collection", "/releaseprofile"))
+
+    sections: list[dict[str, Any]] = []
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        results = await asyncio.gather(
+            *[_arr_get(client, base, ver, headers, path) for _, _, _, path in plan]
+        )
+
+    for (sec_id, label, s_kind, _), payload in zip(plan, results):
+        if payload is None:
+            continue
+        if s_kind == "form" and isinstance(payload, dict):
+            sections.append(
+                {
+                    "id": sec_id,
+                    "label": label,
+                    "kind": "form",
+                    "fields": _dict_to_fields(payload, exclude={"id"}),
+                    "raw": payload,
+                }
+            )
+        elif s_kind == "collection" and isinstance(payload, list):
+            can_test = sec_id in ("indexer", "indexerproxy", "downloadclient", "importlist", "notification", "applications")
+            can_toggle = sec_id in ("indexer", "downloadclient", "importlist", "notification", "metadata")
+            can_create = sec_id in ("tag", "rootfolder")
+            can_delete = sec_id not in ("qualitydefinition", "metadata")
+            sections.append(
+                {
+                    "id": sec_id,
+                    "label": label,
+                    "kind": "collection",
+                    "canCreate": can_create,
+                    "canDelete": can_delete,
+                    "canTest": can_test,
+                    "canToggle": can_toggle,
+                    "items": [_arr_format_collection_item(sec_id, item) for item in payload if isinstance(item, dict)],
+                }
+            )
+
+    return {"adapter": kind, "service_id": kind, "sections": sections}
+
+
+async def _arr_save_section(
+    kind: str, base: str, key: str, section_id: str, values: dict[str, Any]
+) -> dict[str, Any]:
+    path = _ARR_FORM_PATHS.get(section_id)
+    if not path:
+        return {"ok": False, "message": f"Unknown form section '{section_id}'"}
+    ver = _arr_ver(kind)
+    headers = {"X-Api-Key": key}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        cur_r = await client.get(f"{base}/api/{ver}{path}", headers=headers)
+        if cur_r.status_code != 200:
+            return {"ok": False, "message": f"Failed to load {section_id}: HTTP {cur_r.status_code}"}
+        current = cur_r.json()
+        merged = {**current, **values}
+        obj_id = merged.get("id")
+        put_url = f"{base}/api/{ver}{path}/{obj_id}" if obj_id is not None else f"{base}/api/{ver}{path}"
+        r = await client.put(put_url, headers=headers, json=merged)
+        if r.status_code in (200, 201, 202):
+            return {"ok": True, "message": f"Saved {section_id} settings"}
+        return {"ok": False, "message": f"Save failed (HTTP {r.status_code}): {r.text[:200]}"}
+
+
+async def _arr_mutate_item(
+    kind: str,
+    base: str,
+    key: str,
+    section_id: str,
+    op: str,
+    item_id: str | None,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    path = _ARR_COLLECTION_PATHS.get(section_id)
+    if not path:
+        return {"ok": False, "message": f"Unknown collection section '{section_id}'"}
+    ver = _arr_ver(kind)
+    headers = {"X-Api-Key": key}
+    async with httpx.AsyncClient(timeout=12.0) as client:
+        if op == "create":
+            r = await client.post(f"{base}/api/{ver}{path}", headers=headers, json=payload)
+            if r.status_code in (200, 201):
+                return {"ok": True, "message": f"Created item in {section_id}", "item": r.json()}
+            return {"ok": False, "message": f"Create failed (HTTP {r.status_code}): {r.text[:200]}"}
+
+        if not item_id:
+            return {"ok": False, "message": "Missing item_id"}
+
+        if op == "delete":
+            r = await client.delete(f"{base}/api/{ver}{path}/{item_id}", headers=headers)
+            if r.status_code in (200, 204):
+                return {"ok": True, "message": f"Deleted item #{item_id}"}
+            return {"ok": False, "message": f"Delete failed (HTTP {r.status_code}): {r.text[:200]}"}
+
+        # Load current item for update or test
+        cur_r = await client.get(f"{base}/api/{ver}{path}/{item_id}", headers=headers)
+        if cur_r.status_code != 200:
+            return {"ok": False, "message": f"Item #{item_id} not found (HTTP {cur_r.status_code})"}
+        current = cur_r.json()
+        merged = payload.get("raw") if isinstance(payload.get("raw"), dict) else _apply_arr_item_updates(current, payload)
+
+        if op == "test":
+            r = await client.post(f"{base}/api/{ver}{path}/test", headers=headers, json=merged)
+            if r.status_code in (200, 202):
+                return {"ok": True, "message": f"{merged.get('name') or item_id} test passed"}
+            return {"ok": False, "message": f"Test failed (HTTP {r.status_code}): {r.text[:240]}"}
+
+        if op == "update":
+            r = await client.put(f"{base}/api/{ver}{path}/{item_id}", headers=headers, json=merged)
+            if r.status_code in (200, 202):
+                return {"ok": True, "message": f"Updated {merged.get('name') or item_id}"}
+            return {"ok": False, "message": f"Update failed (HTTP {r.status_code}): {r.text[:240]}"}
+
+    return {"ok": False, "message": f"Unsupported operation '{op}'"}
+
+
+async def _arr_system(kind: str, base: str, key: str) -> dict[str, Any]:
+    ver = _arr_ver(kind)
+    headers = {"X-Api-Key": key}
+    if not key or not base:
+        return {"adapter": kind, "service_id": kind, "status": {}, "health": [], "disks": [], "tasks": [], "backups": [], "updates": [], "events": [], "actions": []}
+
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        status_d, health_d, disk_d, task_d, backup_d, update_d, log_d = await asyncio.gather(
+            _arr_get(client, base, ver, headers, "/system/status"),
+            _arr_get(client, base, ver, headers, "/health"),
+            _arr_get(client, base, ver, headers, "/diskspace"),
+            _arr_get(client, base, ver, headers, "/system/task"),
+            _arr_get(client, base, ver, headers, "/system/backup"),
+            _arr_get(client, base, ver, headers, "/update"),
+            _arr_get(client, base, ver, headers, "/log?page=1&pageSize=30&sortKey=time&sortDirection=descending"),
+        )
+
+    events = []
+    if isinstance(log_d, dict) and isinstance(log_d.get("records"), list):
+        events = [
+            {
+                "time": str(r.get("time", "")),
+                "level": str(r.get("level", "info")),
+                "logger": str(r.get("logger", "")),
+                "message": str(r.get("message", "")),
+            }
+            for r in log_d["records"]
+        ]
+
+    return {
+        "adapter": kind,
+        "service_id": kind,
+        "status": status_d if isinstance(status_d, dict) else {},
+        "health": health_d if isinstance(health_d, list) else [],
+        "disks": disk_d if isinstance(disk_d, list) else [],
+        "tasks": task_d if isinstance(task_d, list) else [],
+        "backups": backup_d if isinstance(backup_d, list) else [],
+        "updates": update_d if isinstance(update_d, list) else [],
+        "events": events,
+        "actions": [
+            {"id": "health_check", "label": "Run Health Check"},
+            {"id": "create_backup", "label": "Create Backup"},
+            {"id": "check_updates", "label": "Check for Updates"},
+            {"id": "restart_app", "label": "Restart App"},
+        ],
+    }
+
+
+async def _arr_system_action(
+    kind: str, base: str, key: str, action: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    ver = _arr_ver(kind)
+    headers = {"X-Api-Key": key}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        if action == "restart_app":
+            r = await client.post(f"{base}/api/{ver}/system/restart", headers=headers)
+            return {"ok": r.status_code in (200, 201, 202), "message": f"Restart triggered ({r.status_code})"}
+
+        cmd_map = {
+            "create_backup": "Backup",
+            "check_updates": "CheckForUpdate",
+            "health_check": "CheckHealth",
+        }
+        cmd_name = payload.get("taskName") if action == "run_task" else cmd_map.get(action)
+        if not cmd_name:
+            return {"ok": False, "message": f"Unknown system action '{action}'"}
+        r = await client.post(f"{base}/api/{ver}/command", headers=headers, json={"name": cmd_name})
+        return {"ok": r.status_code in (200, 201, 202), "message": f"Triggered {cmd_name} (HTTP {r.status_code})"}
+
+
+# ---------------- QBITTORRENT SUITE ----------------
+
+_QBIT_GROUPS: list[tuple[str, str, list[tuple[str, str, str, list[str] | None]]]] = [
+    (
+        "qbit_downloads",
+        "Downloads",
+        [
+            ("save_path", "Default Save Path", "text", None),
+            ("temp_path_enabled", "Use Incomplete Torrents Path", "boolean", None),
+            ("temp_path", "Incomplete Torrents Path", "text", None),
+            ("preallocate_all", "Pre-allocate Disk Space", "boolean", None),
+            ("incomplete_files_ext", "Append .!qB to Incomplete Files", "boolean", None),
+            ("auto_tmm_enabled", "Default Torrent Management Mode (Auto)", "boolean", None),
+            ("create_subfolder_enabled", "Create Subfolder for Torrents", "boolean", None),
+            ("start_paused_enabled", "Do Not Start Downloads Automatically", "boolean", None),
+        ],
+    ),
+    (
+        "qbit_connection",
+        "Connection",
+        [
+            ("listen_port", "Listening Port", "number", None),
+            ("random_port", "Use Random Port on Startup", "boolean", None),
+            ("upnp", "Use UPnP / NAT-PMP Port Forwarding", "boolean", None),
+            ("max_connec", "Global Maximum Connections", "number", None),
+            ("max_connec_per_torrent", "Max Connections Per Torrent", "number", None),
+            ("max_uploads", "Global Maximum Upload Slots", "number", None),
+            ("max_uploads_per_torrent", "Max Upload Slots Per Torrent", "number", None),
+        ],
+    ),
+    (
+        "qbit_speed",
+        "Speed",
+        [
+            ("dl_limit", "Global Download Limit (bytes/s, 0 = unlimited)", "number", None),
+            ("up_limit", "Global Upload Limit (bytes/s, 0 = unlimited)", "number", None),
+            ("alt_dl_limit", "Alternative Download Limit (bytes/s)", "number", None),
+            ("alt_up_limit", "Alternative Upload Limit (bytes/s)", "number", None),
+            ("limit_utp_rate", "Apply Rate Limit to uTP", "boolean", None),
+            ("limit_tcp_overhead", "Apply Rate Limit to Transport Overhead", "boolean", None),
+            ("limit_lan_peers", "Apply Rate Limit to Peers on LAN", "boolean", None),
+            ("scheduler_enabled", "Enable Bandwidth Scheduler", "boolean", None),
+        ],
+    ),
+    (
+        "qbit_bittorrent",
+        "BitTorrent",
+        [
+            ("dht", "Enable DHT (Decentralized Network)", "boolean", None),
+            ("pex", "Enable Peer Exchange (PeX)", "boolean", None),
+            ("lsd", "Enable Local Peer Discovery (LSD)", "boolean", None),
+            ("anonymous_mode", "Enable Anonymous Mode", "boolean", None),
+            ("queueing_enabled", "Torrent Queueing", "boolean", None),
+            ("max_active_downloads", "Max Active Downloads", "number", None),
+            ("max_active_uploads", "Max Active Uploads", "number", None),
+            ("max_active_torrents", "Max Active Torrents", "number", None),
+            ("max_ratio_enabled", "Enable Max Share Ratio", "boolean", None),
+            ("max_ratio", "Max Share Ratio", "number", None),
+            ("max_seeding_time_enabled", "Enable Max Seeding Time", "boolean", None),
+            ("max_seeding_time", "Max Seeding Time (minutes)", "number", None),
+        ],
+    ),
+    (
+        "qbit_webui",
+        "Web UI",
+        [
+            ("web_ui_port", "Web UI Port", "number", None),
+            ("web_ui_username", "Web UI Username", "text", None),
+            ("bypass_local_auth", "Bypass Auth for Localhost", "boolean", None),
+            ("bypass_auth_subnet_whitelist_enabled", "Bypass Auth for Whitelisted Subnets", "boolean", None),
+            ("bypass_auth_subnet_whitelist", "Whitelisted Subnets (comma-separated)", "text", None),
+            ("web_ui_csrf_protection_enabled", "Enable CSRF Protection", "boolean", None),
+            ("web_ui_host_header_validation_enabled", "Enable Host Header Validation", "boolean", None),
+        ],
+    ),
+]
+
+
+async def _qbit_settings(base: str) -> dict[str, Any]:
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        prefs_r, cats_r = await asyncio.gather(
+            client.get(f"{base}/api/v2/app/preferences"),
+            client.get(f"{base}/api/v2/torrents/categories"),
+        )
+    prefs = prefs_r.json() if prefs_r.status_code == 200 else {}
+    cats = cats_r.json() if cats_r.status_code == 200 else {}
+
+    sections: list[dict[str, Any]] = []
+    for sec_id, label, specs in _QBIT_GROUPS:
+        sections.append(
+            {
+                "id": sec_id,
+                "label": label,
+                "kind": "form",
+                "fields": _dict_to_fields(prefs, specs=specs) if prefs else [],
+                "raw": prefs,
+            }
+        )
+
+    # Categories collection
+    cat_items = []
+    if isinstance(cats, dict):
+        for name, c in cats.items():
+            save_path = c.get("savePath", "") if isinstance(c, dict) else ""
+            cat_items.append(
+                {
+                    "id": name,
+                    "title": name,
+                    "subtitle": save_path or "(default save path)",
+                    "fields": [
+                        {"key": "category", "label": "Category", "type": "text", "value": name},
+                        {"key": "savePath", "label": "Save Path", "type": "text", "value": save_path},
+                    ],
+                    "raw": {"category": name, "savePath": save_path},
+                }
+            )
+    sections.append(
+        {
+            "id": "qbit_categories",
+            "label": "Categories",
+            "kind": "collection",
+            "canCreate": True,
+            "canDelete": True,
+            "canTest": False,
+            "canToggle": False,
+            "items": cat_items,
+        }
+    )
+
+    return {"adapter": "qbittorrent", "service_id": "qbittorrent", "sections": sections}
+
+
+async def _qbit_save_section(base: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    import json
+
+    # Only send fields belonging to that section (or edited values)
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        r = await client.post(
+            f"{base}/api/v2/app/setPreferences",
+            data={"json": json.dumps(values)},
+        )
+    if r.status_code == 200:
+        return {"ok": True, "message": f"Saved {section_id} preferences"}
+    return {"ok": False, "message": f"Failed to save preferences (HTTP {r.status_code})"}
+
+
+async def _qbit_mutate_item(
+    base: str, section_id: str, op: str, item_id: str | None, payload: dict[str, Any]
+) -> dict[str, Any]:
+    if section_id != "qbit_categories":
+        return {"ok": False, "message": f"Unsupported section {section_id}"}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        if op == "create":
+            r = await client.post(
+                f"{base}/api/v2/torrents/createCategory",
+                data={"category": payload.get("category", ""), "savePath": payload.get("savePath", "")},
+            )
+            return {"ok": r.status_code == 200, "message": "Category created" if r.status_code == 200 else f"HTTP {r.status_code}"}
+        if op == "update":
+            r = await client.post(
+                f"{base}/api/v2/torrents/editCategory",
+                data={"category": payload.get("category") or item_id or "", "savePath": payload.get("savePath", "")},
+            )
+            return {"ok": r.status_code == 200, "message": "Category updated" if r.status_code == 200 else f"HTTP {r.status_code}"}
+        if op == "delete" and item_id:
+            r = await client.post(f"{base}/api/v2/torrents/removeCategories", data={"categories": item_id})
+            return {"ok": r.status_code == 200, "message": f"Removed category {item_id}" if r.status_code == 200 else f"HTTP {r.status_code}"}
+    return {"ok": False, "message": "Invalid category operation"}
+
+
+async def _qbit_system(base: str) -> dict[str, Any]:
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        ver_r, webver_r, xfer_r, log_r = await asyncio.gather(
+            client.get(f"{base}/api/v2/app/version"),
+            client.get(f"{base}/api/v2/app/webapiVersion"),
+            client.get(f"{base}/api/v2/transfer/info"),
+            client.get(f"{base}/api/v2/log/main?last_known_id=-1"),
+        )
+    xfer = xfer_r.json() if xfer_r.status_code == 200 else {}
+    logs = log_r.json() if log_r.status_code == 200 else []
+    events = [
+        {"time": str(l.get("timestamp", "")), "level": str(l.get("type", "info")), "logger": "qBittorrent", "message": str(l.get("message", ""))}
+        for l in (logs[-30:] if isinstance(logs, list) else [])
+    ]
+    return {
+        "adapter": "qbittorrent",
+        "service_id": "qbittorrent",
+        "status": {
+            "version": ver_r.text.strip() if ver_r.status_code == 200 else "unknown",
+            "webapiVersion": webver_r.text.strip() if webver_r.status_code == 200 else "unknown",
+            "connectionStatus": xfer.get("connection_status", "unknown"),
+            "dhtNodes": xfer.get("dht_nodes", 0),
+        },
+        "health": [],
+        "disks": [],
+        "tasks": [],
+        "backups": [],
+        "updates": [],
+        "events": list(reversed(events)),
+        "actions": [
+            {"id": "toggle_alt_speed", "label": "Toggle Alt Speed Limits"},
+            {"id": "pause_all", "label": "Pause All Torrents"},
+            {"id": "resume_all", "label": "Resume All Torrents"},
+        ],
+    }
+
+
+async def _qbit_system_action(base: str, action: str) -> dict[str, Any]:
+    ep = {
+        "toggle_alt_speed": "/api/v2/transfer/toggleSpeedLimitsMode",
+        "pause_all": "/api/v2/torrents/pause",
+        "resume_all": "/api/v2/torrents/resume",
+    }.get(action)
+    if not ep:
+        return {"ok": False, "message": f"Unknown action {action}"}
+    data = {"hashes": "all"} if action in ("pause_all", "resume_all") else None
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        r = await client.post(f"{base}{ep}", data=data)
+    return {"ok": r.status_code == 200, "message": f"Executed {action} (HTTP {r.status_code})"}
+
+
+# ---------------- JELLYFIN SUITE ----------------
+
+
+async def _jellyfin_settings(base: str, key: str) -> dict[str, Any]:
+    headers = {"X-Emby-Token": key}
+    if not key or not base:
+        return {"adapter": "jellyfin", "service_id": "jellyfin", "sections": []}
+
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        cfg_r, enc_r, lib_r, usr_r, plg_r = await asyncio.gather(
+            client.get(f"{base}/System/Configuration", headers=headers),
+            client.get(f"{base}/System/Configuration/Encoding", headers=headers),
+            client.get(f"{base}/Library/VirtualFolders", headers=headers),
+            client.get(f"{base}/Users", headers=headers),
+            client.get(f"{base}/Plugins", headers=headers),
+        )
+
+    sections: list[dict[str, Any]] = []
+    if cfg_r.status_code == 200:
+        cfg = cfg_r.json()
+        sections.append(
+            {
+                "id": "jf_general",
+                "label": "General & Server",
+                "kind": "form",
+                "fields": _dict_to_fields(
+                    cfg,
+                    specs=[
+                        ("ServerName", "Server Name", "text", None),
+                        ("UICulture", "UI Language", "text", None),
+                        ("PreferredMetadataLanguage", "Metadata Language", "text", None),
+                        ("MetadataCountryCode", "Metadata Country", "text", None),
+                        ("LibraryScanFanoutConcurrency", "Library Scan Parallelism", "number", None),
+                        ("ParallelImageEncodingLimit", "Parallel Image Encoding Limit", "number", None),
+                        ("EnableMetrics", "Enable Prometheus Metrics", "boolean", None),
+                        ("CachePath", "Cache Path", "text", None),
+                    ],
+                ),
+                "raw": cfg,
+            }
+        )
+
+    if enc_r.status_code == 200:
+        enc = enc_r.json()
+        sections.append(
+            {
+                "id": "jf_encoding",
+                "label": "Playback & Transcoding",
+                "kind": "form",
+                "fields": _dict_to_fields(
+                    enc,
+                    specs=[
+                        ("HardwareAccelerationType", "Hardware Acceleration", "select", ["none", "qsv", "vaapi", "nvenc", "amf", "videotoolbox"]),
+                        ("EnableHardwareEncoding", "Enable Hardware Encoding", "boolean", None),
+                        ("EnableTonemapping", "Enable HDR Tone Mapping", "boolean", None),
+                        ("EnableThrottling", "Throttle Transcodes", "boolean", None),
+                        ("ThrottleDelaySeconds", "Throttle Delay (s)", "number", None),
+                        ("TranscodingTempPath", "Transcode Temp Path", "text", None),
+                        ("H264Crf", "H.264 CRF", "number", None),
+                        ("H265Crf", "H.265 CRF", "number", None),
+                    ],
+                ),
+                "raw": enc,
+            }
+        )
+
+    if lib_r.status_code == 200:
+        libs = lib_r.json()
+        sections.append(
+            {
+                "id": "jf_libraries",
+                "label": "Libraries",
+                "kind": "collection",
+                "canCreate": False,
+                "canDelete": False,
+                "canTest": False,
+                "canToggle": False,
+                "items": [
+                    {
+                        "id": str(l.get("ItemId") or l.get("Name")),
+                        "title": str(l.get("Name", "Library")),
+                        "subtitle": f"{l.get('CollectionType', 'mixed')} · {', '.join(l.get('Locations') or [])}",
+                        "fields": _dict_to_fields(l),
+                        "raw": l,
+                    }
+                    for l in (libs if isinstance(libs, list) else [])
+                ],
+            }
+        )
+
+    if usr_r.status_code == 200:
+        users = usr_r.json()
+        sections.append(
+            {
+                "id": "jf_users",
+                "label": "Users",
+                "kind": "collection",
+                "canCreate": False,
+                "canDelete": False,
+                "canTest": False,
+                "canToggle": False,
+                "items": [
+                    {
+                        "id": str(u.get("Id")),
+                        "title": str(u.get("Name", "User")),
+                        "subtitle": "Administrator" if (u.get("Policy") or {}).get("IsAdministrator") else "Standard User",
+                        "enabled": not bool((u.get("Policy") or {}).get("IsDisabled")),
+                        "fields": _dict_to_fields(u.get("Policy") or {}),
+                        "raw": u,
+                    }
+                    for u in (users if isinstance(users, list) else [])
+                ],
+            }
+        )
+
+    if plg_r.status_code == 200:
+        plugins = plg_r.json()
+        sections.append(
+            {
+                "id": "jf_plugins",
+                "label": "Plugins",
+                "kind": "collection",
+                "canCreate": False,
+                "canDelete": False,
+                "canTest": False,
+                "canToggle": False,
+                "items": [
+                    {
+                        "id": str(p.get("Id")),
+                        "title": str(p.get("Name", "Plugin")),
+                        "subtitle": f"v{p.get('Version', '?')} · {p.get('Status', '')}",
+                        "fields": _dict_to_fields(p),
+                        "raw": p,
+                    }
+                    for p in (plugins if isinstance(plugins, list) else [])
+                ],
+            }
+        )
+
+    return {"adapter": "jellyfin", "service_id": "jellyfin", "sections": sections}
+
+
+async def _jellyfin_save_section(base: str, key: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    headers = {"X-Emby-Token": key}
+    ep = "/System/Configuration" if section_id == "jf_general" else "/System/Configuration/Encoding" if section_id == "jf_encoding" else None
+    if not ep:
+        return {"ok": False, "message": f"Unknown Jellyfin section {section_id}"}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        cur = await client.get(f"{base}{ep}", headers=headers)
+        if cur.status_code != 200:
+            return {"ok": False, "message": f"Failed to read config (HTTP {cur.status_code})"}
+        merged = {**cur.json(), **values}
+        r = await client.post(f"{base}{ep}", headers=headers, json=merged)
+        return {"ok": r.status_code in (200, 204), "message": f"Saved {section_id}" if r.status_code in (200, 204) else f"HTTP {r.status_code}"}
+
+
+async def _jellyfin_mutate_item(
+    base: str, key: str, section_id: str, op: str, item_id: str | None, payload: dict[str, Any]
+) -> dict[str, Any]:
+    if section_id == "jf_users" and op == "update" and item_id:
+        headers = {"X-Emby-Token": key}
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            cur = await client.get(f"{base}/Users/{item_id}", headers=headers)
+            if cur.status_code != 200:
+                return {"ok": False, "message": f"User not found (HTTP {cur.status_code})"}
+            policy = {**(cur.json().get("Policy") or {}), **payload}
+            r = await client.post(f"{base}/Users/{item_id}/Policy", headers=headers, json=policy)
+            return {"ok": r.status_code in (200, 204), "message": "Updated user policy" if r.status_code in (200, 204) else f"HTTP {r.status_code}"}
+    return {"ok": False, "message": f"Operation '{op}' not supported on {section_id}"}
+
+
+async def _jellyfin_system(base: str, key: str) -> dict[str, Any]:
+    headers = {"X-Emby-Token": key}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        info_r, tasks_r, act_r = await asyncio.gather(
+            client.get(f"{base}/System/Info", headers=headers),
+            client.get(f"{base}/ScheduledTasks", headers=headers),
+            client.get(f"{base}/System/ActivityLog/Entries?limit=30", headers=headers),
+        )
+    info = info_r.json() if info_r.status_code == 200 else {}
+    tasks = tasks_r.json() if tasks_r.status_code == 200 else []
+    act = act_r.json() if act_r.status_code == 200 else {}
+    events = [
+        {
+            "time": str(e.get("Date", "")),
+            "level": str(e.get("Severity", "Information")),
+            "logger": str(e.get("Type", "Activity")),
+            "message": str(e.get("Name", "")),
+        }
+        for e in (act.get("Items") or [])
+    ]
+    return {
+        "adapter": "jellyfin",
+        "service_id": "jellyfin",
+        "status": {
+            "serverName": info.get("ServerName"),
+            "version": info.get("Version"),
+            "operatingSystem": info.get("OperatingSystem"),
+            "hasPendingRestart": info.get("HasPendingRestart"),
+        },
+        "health": [],
+        "disks": [],
+        "tasks": [
+            {
+                "id": t.get("Id"),
+                "name": t.get("Name"),
+                "taskName": t.get("Id"),
+                "state": t.get("State"),
+                "lastExecution": (t.get("LastExecutionResult") or {}).get("EndTimeUtc"),
+            }
+            for t in (tasks if isinstance(tasks, list) else [])
+        ],
+        "backups": [],
+        "updates": [],
+        "events": events,
+        "actions": [
+            {"id": "scan_libraries", "label": "Scan All Libraries"},
+            {"id": "restart_app", "label": "Restart Jellyfin"},
+        ],
+    }
+
+
+async def _jellyfin_system_action(base: str, key: str, action: str, payload: dict[str, Any]) -> dict[str, Any]:
+    headers = {"X-Emby-Token": key}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        if action == "scan_libraries":
+            r = await client.post(f"{base}/Library/Refresh", headers=headers)
+            return {"ok": r.status_code in (200, 204), "message": "Library scan started"}
+        if action == "restart_app":
+            r = await client.post(f"{base}/System/Restart", headers=headers)
+            return {"ok": r.status_code in (200, 204), "message": "Jellyfin restart triggered"}
+        if action == "run_task" and payload.get("taskName"):
+            r = await client.post(f"{base}/ScheduledTasks/Running/{payload['taskName']}", headers=headers)
+            return {"ok": r.status_code in (200, 204), "message": "Scheduled task started"}
+    return {"ok": False, "message": f"Unknown action {action}"}
+
+
+# ---------------- SEERR SUITE ----------------
+
+
+async def _seerr_settings(base: str, key: str) -> dict[str, Any]:
+    headers = {"X-Api-Key": key}
+    if not key or not base:
+        return {"adapter": "seerr", "service_id": "seerr", "sections": []}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        main_r, rad_r, son_r, usr_r = await asyncio.gather(
+            client.get(f"{base}/api/v1/settings/main", headers=headers),
+            client.get(f"{base}/api/v1/settings/radarr", headers=headers),
+            client.get(f"{base}/api/v1/settings/sonarr", headers=headers),
+            client.get(f"{base}/api/v1/user?take=50", headers=headers),
+        )
+
+    sections: list[dict[str, Any]] = []
+    if main_r.status_code == 200:
+        main = main_r.json()
+        sections.append(
+            {
+                "id": "seerr_main",
+                "label": "General",
+                "kind": "form",
+                "fields": _dict_to_fields(main),
+                "raw": main,
+            }
+        )
+    for sec_id, label, resp in [
+        ("seerr_radarr", "Radarr Servers", rad_r),
+        ("seerr_sonarr", "Sonarr Servers", son_r),
+    ]:
+        if resp.status_code == 200:
+            arr = resp.json()
+            sections.append(
+                {
+                    "id": sec_id,
+                    "label": label,
+                    "kind": "collection",
+                    "canCreate": False,
+                    "canDelete": True,
+                    "canTest": False,
+                    "canToggle": False,
+                    "items": [
+                        {
+                            "id": str(s.get("id")),
+                            "title": str(s.get("name", f"Server #{s.get('id')}")),
+                            "subtitle": f"{s.get('hostname')}:{s.get('port')} · {s.get('activeProfileName', '')}",
+                            "fields": _dict_to_fields(s, exclude={"id"}),
+                            "raw": s,
+                        }
+                        for s in (arr if isinstance(arr, list) else [])
+                    ],
+                }
+            )
+    if usr_r.status_code == 200:
+        users = (usr_r.json() or {}).get("results") or []
+        sections.append(
+            {
+                "id": "seerr_users",
+                "label": "Users",
+                "kind": "collection",
+                "canCreate": False,
+                "canDelete": False,
+                "canTest": False,
+                "canToggle": False,
+                "items": [
+                    {
+                        "id": str(u.get("id")),
+                        "title": str(u.get("displayName") or u.get("email") or u.get("username")),
+                        "subtitle": str(u.get("email") or ""),
+                        "fields": _dict_to_fields(u, exclude={"id"}),
+                        "raw": u,
+                    }
+                    for u in users
+                ],
+            }
+        )
+    return {"adapter": "seerr", "service_id": "seerr", "sections": sections}
+
+
+async def _seerr_save_section(base: str, key: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    if section_id != "seerr_main":
+        return {"ok": False, "message": f"Unknown section {section_id}"}
+    headers = {"X-Api-Key": key}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        cur = await client.get(f"{base}/api/v1/settings/main", headers=headers)
+        merged = {**(cur.json() if cur.status_code == 200 else {}), **values}
+        r = await client.post(f"{base}/api/v1/settings/main", headers=headers, json=merged)
+        return {"ok": r.status_code == 200, "message": "Saved Seerr general settings" if r.status_code == 200 else f"HTTP {r.status_code}"}
+
+
+async def _seerr_mutate_item(
+    base: str, key: str, section_id: str, op: str, item_id: str | None, payload: dict[str, Any]
+) -> dict[str, Any]:
+    ep_map = {"seerr_radarr": "/api/v1/settings/radarr", "seerr_sonarr": "/api/v1/settings/sonarr"}
+    ep = ep_map.get(section_id)
+    if not ep or not item_id:
+        return {"ok": False, "message": "Unsupported operation"}
+    headers = {"X-Api-Key": key}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        if op == "delete":
+            r = await client.delete(f"{base}{ep}/{item_id}", headers=headers)
+            return {"ok": r.status_code in (200, 204), "message": "Deleted server"}
+        if op == "update":
+            r = await client.put(f"{base}{ep}/{item_id}", headers=headers, json=payload)
+            return {"ok": r.status_code == 200, "message": "Updated server" if r.status_code == 200 else f"HTTP {r.status_code}"}
+    return {"ok": False, "message": f"Unsupported op {op}"}
+
+
+async def _seerr_system(base: str, key: str) -> dict[str, Any]:
+    headers = {"X-Api-Key": key}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        st_r, jobs_r, logs_r = await asyncio.gather(
+            client.get(f"{base}/api/v1/status", headers=headers),
+            client.get(f"{base}/api/v1/settings/jobs", headers=headers),
+            client.get(f"{base}/api/v1/settings/logs?take=30", headers=headers),
+        )
+    st = st_r.json() if st_r.status_code == 200 else {}
+    jobs = jobs_r.json() if jobs_r.status_code == 200 else []
+    logs = (logs_r.json() or {}).get("results") if logs_r.status_code == 200 else []
+    return {
+        "adapter": "seerr",
+        "service_id": "seerr",
+        "status": st,
+        "health": [],
+        "disks": [],
+        "tasks": [
+            {
+                "id": j.get("id"),
+                "name": j.get("name"),
+                "taskName": j.get("id"),
+                "nextExecutionTime": j.get("nextExecutionTime"),
+            }
+            for j in (jobs if isinstance(jobs, list) else [])
+        ],
+        "backups": [],
+        "updates": [],
+        "events": [
+            {"time": str(l.get("timestamp", "")), "level": str(l.get("level", "info")), "logger": str(l.get("label", "")), "message": str(l.get("message", ""))}
+            for l in (logs if isinstance(logs, list) else [])
+        ],
+        "actions": [],
+    }
+
+
+async def _seerr_system_action(base: str, key: str, action: str, payload: dict[str, Any]) -> dict[str, Any]:
+    if action == "run_task" and payload.get("taskName"):
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            r = await client.post(
+                f"{base}/api/v1/settings/jobs/{payload['taskName']}/run",
+                headers={"X-Api-Key": key},
+            )
+            return {"ok": r.status_code == 200, "message": f"Triggered job {payload['taskName']}"}
+    return {"ok": False, "message": f"Unknown action {action}"}
+
+
+# ---------------- DEEMIX SUITE ----------------
+
+
+async def _deemix_settings(base: str) -> dict[str, Any]:
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        r = await client.get(f"{base}/api/getSettings")
+    data = r.json() if r.status_code == 200 else {}
+    settings = data.get("settings") if isinstance(data, dict) and "settings" in data else data
+    if not isinstance(settings, dict):
+        settings = {}
+
+    sections = [
+        {
+            "id": "deemix_downloads",
+            "label": "Downloads & Quality",
+            "kind": "form",
+            "fields": _dict_to_fields(
+                settings,
+                specs=[
+                    ("downloadLocation", "Download Location", "text", None),
+                    ("maxBitrate", "Preferred Bitrate", "select", ["9", "3", "1"]),
+                    ("fallbackBitrate", "Fallback Bitrate", "boolean", None),
+                    ("fallbackSearch", "Fallback Search", "boolean", None),
+                    ("overwriteFile", "Overwrite Files", "select", ["n", "y", "e", "b", "l"]),
+                    ("createSingleFolder", "Create Single Folder", "boolean", None),
+                    ("queueConcurrency", "Queue Concurrency", "number", None),
+                ],
+            ),
+            "raw": settings,
+        },
+        {
+            "id": "deemix_folders",
+            "label": "Folders & Naming",
+            "kind": "form",
+            "fields": _dict_to_fields(
+                settings,
+                specs=[
+                    ("createArtistFolder", "Create Artist Folder", "boolean", None),
+                    ("createAlbumFolder", "Create Album Folder", "boolean", None),
+                    ("createCDFolder", "Create CD Folder", "boolean", None),
+                    ("createPlaylistFolder", "Create Playlist Folder", "boolean", None),
+                    ("tracknameTemplate", "Track Name Template", "text", None),
+                    ("albumTracknameTemplate", "Album Track Template", "text", None),
+                    ("playlistTracknameTemplate", "Playlist Track Template", "text", None),
+                    ("artistNameTemplate", "Artist Folder Template", "text", None),
+                ],
+            ),
+            "raw": settings,
+        },
+        {
+            "id": "deemix_covers",
+            "label": "Covers & Tags",
+            "kind": "form",
+            "fields": _dict_to_fields(
+                settings,
+                specs=[
+                    ("saveArtwork", "Save Cover Artwork", "boolean", None),
+                    ("embedArtwork", "Embed Cover Artwork", "boolean", None),
+                    ("localArtworkSize", "Local Artwork Size", "number", None),
+                    ("embeddedArtworkSize", "Embedded Artwork Size", "number", None),
+                    ("saveArtworkArtist", "Save Artist Artwork", "boolean", None),
+                    ("removeAlbumVersion", "Remove Album Version", "boolean", None),
+                    ("titleCasing", "Title Casing", "select", ["nothing", "lower", "upper", "title", "sentence"]),
+                    ("artistCasing", "Artist Casing", "select", ["nothing", "lower", "upper", "title", "sentence"]),
+                ],
+            ),
+            "raw": settings,
+        },
+    ]
+    return {"adapter": "deemix", "service_id": "deemix", "sections": sections}
+
+
+async def _deemix_save_section(base: str, values: dict[str, Any]) -> dict[str, Any]:
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        cur_r = await client.get(f"{base}/api/getSettings")
+        cur_data = cur_r.json() if cur_r.status_code == 200 else {}
+        cur_settings = cur_data.get("settings") if isinstance(cur_data, dict) and "settings" in cur_data else cur_data
+        merged = {**(cur_settings if isinstance(cur_settings, dict) else {}), **values}
+        r = await client.post(f"{base}/api/saveSettings", json={"settings": merged})
+        return {"ok": r.status_code == 200, "message": "Saved Deemix settings" if r.status_code == 200 else f"HTTP {r.status_code}"}
+
+
+async def _deemix_system(base: str) -> dict[str, Any]:
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        q_r = await client.get(f"{base}/api/getQueue")
+    q = q_r.json() if q_r.status_code == 200 else {}
+    return {
+        "adapter": "deemix",
+        "service_id": "deemix",
+        "status": {"queueLength": len(q.get("queue", {})) if isinstance(q, dict) else 0},
+        "health": [],
+        "disks": [],
+        "tasks": [],
+        "backups": [],
+        "updates": [],
+        "events": [],
+        "actions": [],
+    }
+
+
+# ---------------- HOME ASSISTANT SUITE ----------------
+
+
+async def _ha_settings(base: str, key: str) -> dict[str, Any]:
+    headers = {"Authorization": f"Bearer {key}"}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        r = await client.get(f"{base}/api/config", headers=headers)
+    cfg = r.json() if r.status_code == 200 else {}
+    comps = cfg.get("components") or []
+    sections = [
+        {
+            "id": "ha_core",
+            "label": "Core Configuration",
+            "kind": "form",
+            "fields": _dict_to_fields(cfg, exclude={"components", "whitelist_external_dirs", "allowlist_external_dirs", "allowlist_external_urls"}),
+            "raw": cfg,
+        },
+        {
+            "id": "ha_components",
+            "label": f"Integrations ({len(comps)})",
+            "kind": "collection",
+            "canCreate": False,
+            "canDelete": False,
+            "canTest": False,
+            "canToggle": False,
+            "items": [
+                {"id": c, "title": str(c), "subtitle": "Loaded component", "fields": [], "raw": {"component": c}}
+                for c in sorted(comps)[:120]
+            ],
+        },
+    ]
+    return {"adapter": "homeassistant", "service_id": "homeassistant", "sections": sections}
+
+
+async def _ha_system(base: str, key: str) -> dict[str, Any]:
+    headers = {"Authorization": f"Bearer {key}"}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        cfg_r = await client.get(f"{base}/api/config", headers=headers)
+    cfg = cfg_r.json() if cfg_r.status_code == 200 else {}
+    return {
+        "adapter": "homeassistant",
+        "service_id": "homeassistant",
+        "status": {
+            "locationName": cfg.get("location_name"),
+            "version": cfg.get("version"),
+            "state": cfg.get("state"),
+            "timeZone": cfg.get("time_zone"),
+        },
+        "health": [],
+        "disks": [],
+        "tasks": [],
+        "backups": [],
+        "updates": [],
+        "events": [],
+        "actions": [
+            {"id": "reload_core", "label": "Reload Core Config"},
+            {"id": "reload_automations", "label": "Reload Automations"},
+            {"id": "restart_app", "label": "Restart Home Assistant"},
+        ],
+    }
+
+
+async def _ha_system_action(base: str, key: str, action: str) -> dict[str, Any]:
+    headers = {"Authorization": f"Bearer {key}"}
+    ep = {
+        "restart_app": "/api/services/homeassistant/restart",
+        "reload_core": "/api/services/homeassistant/reload_core_config",
+        "reload_automations": "/api/services/automation/reload",
+    }.get(action)
+    if not ep:
+        return {"ok": False, "message": f"Unknown action {action}"}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        r = await client.post(f"{base}{ep}", headers=headers, json={})
+    return {"ok": r.status_code in (200, 201), "message": f"Executed {action} (HTTP {r.status_code})"}

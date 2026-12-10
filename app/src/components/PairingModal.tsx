@@ -14,7 +14,7 @@ interface PairingModalProps {
 
 export function PairingModal({ open, onClose, onSave, initialServer }: PairingModalProps) {
   const [name, setName] = useState(initialServer?.name ?? '');
-  const [url, setUrl] = useState(initialServer?.url ?? 'http://192.168.1.236:8420');
+  const [url, setUrl] = useState(initialServer?.url ?? '');
   const [apiKey, setApiKey] = useState(initialServer?.apiKey ?? '');
   const [qrInput, setQrInput] = useState('');
   const [testing, setTesting] = useState(false);
@@ -136,7 +136,7 @@ export function PairingModal({ open, onClose, onSave, initialServer }: PairingMo
               type="url"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder="192.168.1.236 or http://192.168.1.236:8420"
+              placeholder="http://192.168.1.50:8420 or https://my-server.ts.net"
               className="glass-input w-full rounded-xl px-3.5 py-2 text-sm"
             />
           </div>

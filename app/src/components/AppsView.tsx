@@ -114,11 +114,15 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
   const [depMemCap, setDepMemCap] = useState('');
 
   const serverHost = useMemo(() => {
-    if (!serverUrl || serverUrl.startsWith('demo://')) return '192.168.1.236';
+    const fallbackHost =
+      typeof window !== 'undefined' && window.location.hostname && window.location.hostname !== 'localhost'
+        ? window.location.hostname
+        : 'localhost';
+    if (!serverUrl || serverUrl.startsWith('demo://')) return fallbackHost;
     try {
-      return new URL(serverUrl).hostname || '192.168.1.236';
+      return new URL(serverUrl).hostname || fallbackHost;
     } catch {
-      return '192.168.1.236';
+      return fallbackHost;
     }
   }, [serverUrl]);
 
@@ -296,7 +300,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'vaultwarden/server:latest',
       hostPort: '8222',
       containerPort: '80',
-      volumes: '/home/serverfloor/server/configs/vaultwarden:/data',
+      volumes: '/srv/server/configs/vaultwarden:/data',
       env: 'SIGNUPS_ALLOWED=true\nTZ=America/Edmonton',
     },
     {
@@ -305,7 +309,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'adguard/adguardhome:latest',
       hostPort: '3000',
       containerPort: '3000',
-      volumes: '/home/serverfloor/server/configs/adguardhome/work:/opt/adguardhome/work\n/home/serverfloor/server/configs/adguardhome/conf:/opt/adguardhome/conf',
+      volumes: '/srv/server/configs/adguardhome/work:/opt/adguardhome/work\n/srv/server/configs/adguardhome/conf:/opt/adguardhome/conf',
       env: 'TZ=America/Edmonton',
     },
     {
@@ -314,7 +318,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'pihole/pihole:latest',
       hostPort: '8088',
       containerPort: '80',
-      volumes: '/home/serverfloor/server/configs/pihole/etc-pihole:/etc/pihole',
+      volumes: '/srv/server/configs/pihole/etc-pihole:/etc/pihole',
       env: 'TZ=America/Edmonton',
     },
     // Media & *arr Stack
@@ -324,7 +328,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'jellyfin/jellyfin:latest',
       hostPort: '8096',
       containerPort: '8096',
-      volumes: '/home/serverfloor/server/configs/jellyfin:/config\n/mnt/media/Media:/media',
+      volumes: '/srv/server/configs/jellyfin:/config\n/mnt/media/Media:/media',
       env: 'TZ=America/Edmonton',
     },
     {
@@ -333,7 +337,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'fallenbagel/jellyseerr:latest',
       hostPort: '5055',
       containerPort: '5055',
-      volumes: '/home/serverfloor/server/configs/seerr:/app/config',
+      volumes: '/srv/server/configs/seerr:/app/config',
       env: 'TZ=America/Edmonton',
     },
     {
@@ -342,7 +346,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'lscr.io/linuxserver/sonarr:latest',
       hostPort: '8989',
       containerPort: '8989',
-      volumes: '/home/serverfloor/server/configs/sonarr:/config\n/mnt/media/Media:/media',
+      volumes: '/srv/server/configs/sonarr:/config\n/mnt/media/Media:/media',
       env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton',
     },
     {
@@ -351,7 +355,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'lscr.io/linuxserver/radarr:latest',
       hostPort: '7878',
       containerPort: '7878',
-      volumes: '/home/serverfloor/server/configs/radarr:/config\n/mnt/media/Media:/media',
+      volumes: '/srv/server/configs/radarr:/config\n/mnt/media/Media:/media',
       env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton',
     },
     {
@@ -360,7 +364,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'lscr.io/linuxserver/prowlarr:latest',
       hostPort: '9696',
       containerPort: '9696',
-      volumes: '/home/serverfloor/server/configs/prowlarr:/config',
+      volumes: '/srv/server/configs/prowlarr:/config',
       env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton',
     },
     {
@@ -369,7 +373,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'lscr.io/linuxserver/bazarr:latest',
       hostPort: '6767',
       containerPort: '6767',
-      volumes: '/home/serverfloor/server/configs/bazarr:/config\n/mnt/media/Media:/media',
+      volumes: '/srv/server/configs/bazarr:/config\n/mnt/media/Media:/media',
       env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton',
     },
     {
@@ -378,7 +382,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'lscr.io/linuxserver/lidarr:latest',
       hostPort: '8686',
       containerPort: '8686',
-      volumes: '/home/serverfloor/server/configs/lidarr:/config\n/mnt/media/Media:/media',
+      volumes: '/srv/server/configs/lidarr:/config\n/mnt/media/Media:/media',
       env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton',
     },
     {
@@ -387,7 +391,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'lscr.io/linuxserver/readarr:develop',
       hostPort: '8787',
       containerPort: '8787',
-      volumes: '/home/serverfloor/server/configs/readarr:/config\n/mnt/media/Media:/media',
+      volumes: '/srv/server/configs/readarr:/config\n/mnt/media/Media:/media',
       env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton',
     },
     {
@@ -396,7 +400,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'ghcr.io/advplyr/audiobookshelf:latest',
       hostPort: '13378',
       containerPort: '80',
-      volumes: '/home/serverfloor/server/configs/audiobookshelf:/config\n/mnt/media/Media:/media',
+      volumes: '/srv/server/configs/audiobookshelf:/config\n/mnt/media/Media:/media',
       env: 'TZ=America/Edmonton',
     },
     {
@@ -405,7 +409,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'lscr.io/linuxserver/qbittorrent:latest',
       hostPort: '8080',
       containerPort: '8080',
-      volumes: '/home/serverfloor/server/configs/qbittorrent:/config\n/mnt/media/Media/Downloads:/downloads',
+      volumes: '/srv/server/configs/qbittorrent:/config\n/mnt/media/Media/Downloads:/downloads',
       env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton',
     },
     {
@@ -414,7 +418,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'lscr.io/linuxserver/sabnzbd:latest',
       hostPort: '8085',
       containerPort: '8080',
-      volumes: '/home/serverfloor/server/configs/sabnzbd:/config\n/mnt/media/Media/Downloads:/downloads',
+      volumes: '/srv/server/configs/sabnzbd:/config\n/mnt/media/Media/Downloads:/downloads',
       env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton',
     },
     {
@@ -423,7 +427,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'registry.gitlab.com/bockiii/deemix-docker:latest',
       hostPort: '6595',
       containerPort: '6595',
-      volumes: '/home/serverfloor/server/configs/deemix:/config\n/mnt/media/Media/Music:/downloads',
+      volumes: '/srv/server/configs/deemix:/config\n/mnt/media/Media/Music:/downloads',
       env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton',
     },
     {
@@ -432,7 +436,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'cyfershepard/jellystat:latest',
       hostPort: '3002',
       containerPort: '3000',
-      volumes: '/home/serverfloor/server/configs/jellystat:/app/backend/backup-data',
+      volumes: '/srv/server/configs/jellystat:/app/backend/backup-data',
       env: 'TZ=America/Edmonton',
     },
     {
@@ -441,7 +445,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'lscr.io/linuxserver/tautulli:latest',
       hostPort: '8181',
       containerPort: '8181',
-      volumes: '/home/serverfloor/server/configs/tautulli:/config',
+      volumes: '/srv/server/configs/tautulli:/config',
       env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton',
     },
     // Productivity, AI & Smart Home
@@ -451,7 +455,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'ghcr.io/home-assistant/home-assistant:stable',
       hostPort: '8123',
       containerPort: '8123',
-      volumes: '/home/serverfloor/server/configs/homeassistant:/config',
+      volumes: '/srv/server/configs/homeassistant:/config',
       env: 'TZ=America/Edmonton',
     },
     {
@@ -460,7 +464,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'louislam/uptime-kuma:1',
       hostPort: '3001',
       containerPort: '3001',
-      volumes: '/home/serverfloor/server/configs/uptime-kuma:/app/data',
+      volumes: '/srv/server/configs/uptime-kuma:/app/data',
       env: 'TZ=America/Edmonton',
     },
     {
@@ -469,7 +473,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'henrygd/beszel:latest',
       hostPort: '8090',
       containerPort: '8090',
-      volumes: '/home/serverfloor/server/configs/beszel:/beszel_data',
+      volumes: '/srv/server/configs/beszel:/beszel_data',
       env: 'TZ=America/Edmonton',
     },
     {
@@ -478,7 +482,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'grafana/grafana-oss:latest',
       hostPort: '3003',
       containerPort: '3000',
-      volumes: '/home/serverfloor/server/configs/grafana:/var/lib/grafana',
+      volumes: '/srv/server/configs/grafana:/var/lib/grafana',
       env: 'TZ=America/Edmonton',
     },
     {
@@ -487,7 +491,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'lscr.io/linuxserver/syncthing:latest',
       hostPort: '8384',
       containerPort: '8384',
-      volumes: '/home/serverfloor/server/configs/syncthing:/config\n/mnt/media/Media:/data',
+      volumes: '/srv/server/configs/syncthing:/config\n/mnt/media/Media:/data',
       env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton',
     },
     {
@@ -496,7 +500,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'lscr.io/linuxserver/nextcloud:latest',
       hostPort: '8443',
       containerPort: '443',
-      volumes: '/home/serverfloor/server/configs/nextcloud:/config\n/mnt/media/Nextcloud:/data',
+      volumes: '/srv/server/configs/nextcloud:/config\n/mnt/media/Nextcloud:/data',
       env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton',
     },
     {
@@ -505,7 +509,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'ghcr.io/paperless-ngx/paperless-ngx:latest',
       hostPort: '8010',
       containerPort: '8000',
-      volumes: '/home/serverfloor/server/configs/paperless:/usr/src/paperless/data',
+      volumes: '/srv/server/configs/paperless:/usr/src/paperless/data',
       env: 'PAPERLESS_TIME_ZONE=America/Edmonton',
     },
     {
@@ -514,7 +518,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'frooodle/s-pdf:latest',
       hostPort: '8082',
       containerPort: '8080',
-      volumes: '/home/serverfloor/server/configs/stirling-pdf:/configs',
+      volumes: '/srv/server/configs/stirling-pdf:/configs',
       env: 'TZ=America/Edmonton',
     },
     {
@@ -523,7 +527,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'ghcr.io/mealie-recipes/mealie:latest',
       hostPort: '9925',
       containerPort: '9000',
-      volumes: '/home/serverfloor/server/configs/mealie:/app/data',
+      volumes: '/srv/server/configs/mealie:/app/data',
       env: 'TZ=America/Edmonton',
     },
     {
@@ -532,7 +536,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'n8nio/n8n:latest',
       hostPort: '5678',
       containerPort: '5678',
-      volumes: '/home/serverfloor/server/configs/n8n:/home/node/.n8n',
+      volumes: '/srv/server/configs/n8n:/home/node/.n8n',
       env: 'GENERIC_TIMEZONE=America/Edmonton',
     },
     {
@@ -541,7 +545,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'ghcr.io/open-webui/open-webui:main',
       hostPort: '3005',
       containerPort: '8080',
-      volumes: '/home/serverfloor/server/configs/open-webui:/app/backend/data',
+      volumes: '/srv/server/configs/open-webui:/app/backend/data',
       env: 'TZ=America/Edmonton',
     },
     {
@@ -559,7 +563,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'portainer/portainer-ce:latest',
       hostPort: '9000',
       containerPort: '9000',
-      volumes: '/var/run/docker.sock:/var/run/docker.sock\n/home/serverfloor/server/configs/portainer:/data',
+      volumes: '/var/run/docker.sock:/var/run/docker.sock\n/srv/server/configs/portainer:/data',
       env: 'TZ=America/Edmonton',
     },
     {
@@ -568,7 +572,7 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
       image: 'ghcr.io/ajnart/homarr:latest',
       hostPort: '7575',
       containerPort: '7575',
-      volumes: '/home/serverfloor/server/configs/homarr:/app/data/configs',
+      volumes: '/srv/server/configs/homarr:/app/data/configs',
       env: 'TZ=America/Edmonton',
     },
   ];
@@ -1317,13 +1321,13 @@ export function AppsView({ client, serverUrl, onActionResult }: AppsViewProps) {
 
               <div>
                 <label className="mb-1 block font-medium text-ng-secondary">
-                  Volumes (one per line — host folders under /home/serverfloor/server/configs are created automatically)
+                  Volumes (one per line — host folders under /srv/server/configs are created automatically)
                 </label>
                 <textarea
                   rows={2}
                   value={depVolumesText}
                   onChange={(e) => setDepVolumesText(e.target.value)}
-                  placeholder="/home/serverfloor/server/configs/myapp:/config"
+                  placeholder="/srv/server/configs/myapp:/config"
                   className="glass-input w-full rounded-xl p-2.5 font-mono"
                 />
               </div>

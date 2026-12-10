@@ -582,7 +582,7 @@ export class DemoAgentClient implements Pick<
   async serviceConnections(serviceId: string): Promise<ServiceConnectionsResponse> {
     return {
       service_id: serviceId,
-      api_key: 'demo-api-key-7b726f4708d34971',
+      api_key: 'demo-api-key-0000000000000000',
       api_key_source: `/host_server/configs/${serviceId}/config.xml`,
       can_regenerate: true,
       connections: [

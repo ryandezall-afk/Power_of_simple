@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 import re
 import shutil
@@ -16,7 +17,7 @@ from app.models import ActionResult, CapabilityItem, ContainerInfo
 from app.modules.base import AgentModule
 
 HOST_SERVER_DIR = Path("/host_server")
-HOST_SERVER_REAL_PREFIX = "/home/serverfloor/server"
+HOST_SERVER_REAL_PREFIX = os.environ.get("POS_HOST_SERVER_PATH", "/srv/server").rstrip("/")
 
 
 def _calc_cpu_percent(stats: dict[str, Any]) -> float | None:

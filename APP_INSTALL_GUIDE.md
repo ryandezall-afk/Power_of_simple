@@ -32,7 +32,7 @@ GitHub Actions will automatically build all 4 platforms and publish them under *
 ### Windows PC (`.exe` / `.msi`)
 1. Download `Power of Simple_0.1.0_x64-setup.exe` (or `.msi`) from GitHub Releases / Artifacts.
 2. Double-click to install (if SmartScreen prompts for an unsigned personal build, click **More info → Run anyway**).
-3. Launch **Power of Simple** from the Start Menu and pair with your server (`http://192.168.1.236:8420` or your Tailscale HTTPS URL).
+3. Launch **Power of Simple** from the Start Menu and pair with your server (`http://<your-server-ip>:8420` or your Tailscale HTTPS URL).
 
 ### macOS (`.dmg`)
 1. Download `Power of Simple_0.1.0_aarch64.dmg`.

@@ -35,7 +35,7 @@ async fn download_and_install_update(app: tauri::AppHandle, url: String, filenam
 
         let pid = std::process::id();
         let launch_script = format!(
-            "Wait-Process -Id {} -Timeout 15 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 600; Start-Process -FilePath '{}'",
+            "Wait-Process -Id {} -Timeout 15 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 600; Remove-Item -Recurse -Force \"$env:LOCALAPPDATA\\Power of Simple\" -ErrorAction SilentlyContinue; Remove-Item \"HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Power of Simple\" -Force -ErrorAction SilentlyContinue; Start-Process -FilePath '{}'",
             pid,
             dest_str.replace('\'', "''")
         );

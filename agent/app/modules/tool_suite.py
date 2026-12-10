@@ -2105,7 +2105,9 @@ async def _kavita_system(sid: str, base: str, key: str) -> dict[str, Any]:
         try:
             async with httpx.AsyncClient(timeout=6.0) as client:
                 headers = await _kavita_auth_headers(client, base, key)
-                r = await client.get(f"{base}/api/Server/server-info", headers=headers)
+                r = await client.get(f"{base}/api/Server/server-info-slim", headers=headers)
+                if r.status_code != 200:
+                    r = await client.get(f"{base}/api/Server/server-info", headers=headers)
                 if r.status_code == 200 and isinstance(r.json(), dict):
                     info = r.json()
                     sys_data["status"].update({"kavitaVersion": info.get("kavitaVersion"), "installId": info.get("installId")})

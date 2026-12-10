@@ -56,11 +56,13 @@ def _rewrite_loopback_for_docker(url: str) -> str:
 def _base_url(svc: dict[str, Any], default: str = "") -> str:
     sid = str(svc.get("id", "")).lower()
     internal = str(svc.get("internal_url") or "").strip()
-    if internal and not _is_lan_or_local(internal):
-        return internal.rstrip("/")
     ep = KNOWN_ENDPOINTS.get(sid)
+    if internal and not _is_lan_or_local(internal) and ".ts.net" not in internal.lower() and not internal.lower().startswith("https://"):
+        return internal.rstrip("/")
     if ep:
         return f"{ep['scheme']}://{ep['host']}:{ep['port']}"
+    if internal and not _is_lan_or_local(internal):
+        return internal.rstrip("/")
     ext = str(svc.get("url") or "").strip()
     if ext and not _is_lan_or_local(ext):
         return ext.rstrip("/")

@@ -116,29 +116,31 @@ export function PairingModal({ open, onClose, onSave, initialServer, onQrSignIn 
               <QrCode className="h-3.5 w-3.5 text-[#8B5CF6] dark:text-[#00F0FF]" />
               Paste QR / Pairing Payload (optional)
             </label>
-            <div className="flex gap-2">
+            <div className="space-y-2">
               <input
                 type="text"
                 value={qrInput}
                 onChange={(e) => setQrInput(e.target.value)}
-                placeholder='{"name":"Home","url":"http://...","apiKey":"..."} or pos://pair?...'
-                className="glass-input flex-1 rounded-lg px-3 py-1.5 text-xs"
+                placeholder='{"name":"Home","url":"https://...","apiKey":"..."} or pos://pair?...'
+                className="glass-input w-full rounded-lg px-3 py-1.5 text-xs"
               />
-              <button
-                type="button"
-                onClick={handleImportPayload}
-                className="btn-glass rounded-lg px-3 py-1.5 text-xs font-semibold"
-              >
-                Import
-              </button>
-              <button
-                type="button"
-                onClick={() => setScannerOpen(true)}
-                className="btn-neon inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold"
-              >
-                <Camera className="h-3.5 w-3.5" />
-                Scan
-              </button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={handleImportPayload}
+                  className="btn-glass flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold"
+                >
+                  Import
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScannerOpen(true)}
+                  className="btn-neon inline-flex flex-1 items-center justify-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold"
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  Scan
+                </button>
+              </div>
             </div>
           </div>
 

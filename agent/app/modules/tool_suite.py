@@ -882,7 +882,7 @@ async def _qbit_system_action(base: str, action: str) -> dict[str, Any]:
 
 
 async def _jellyfin_settings(base: str, key: str) -> dict[str, Any]:
-    headers = {"X-Emby-Token": key}
+    headers = {"Authorization": f'MediaBrowser Token="{key}"'}
     if not key or not base:
         return {"adapter": "jellyfin", "service_id": "jellyfin", "sections": []}
 
@@ -1021,7 +1021,7 @@ async def _jellyfin_settings(base: str, key: str) -> dict[str, Any]:
 
 
 async def _jellyfin_save_section(base: str, key: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
-    headers = {"X-Emby-Token": key}
+    headers = {"Authorization": f'MediaBrowser Token="{key}"'}
     ep = "/System/Configuration" if section_id == "jf_general" else "/System/Configuration/Encoding" if section_id == "jf_encoding" else None
     if not ep:
         return {"ok": False, "message": f"Unknown Jellyfin section {section_id}"}
@@ -1038,7 +1038,7 @@ async def _jellyfin_mutate_item(
     base: str, key: str, section_id: str, op: str, item_id: str | None, payload: dict[str, Any]
 ) -> dict[str, Any]:
     if section_id == "jf_users" and op == "update" and item_id:
-        headers = {"X-Emby-Token": key}
+        headers = {"Authorization": f'MediaBrowser Token="{key}"'}
         async with httpx.AsyncClient(timeout=10.0) as client:
             cur = await client.get(f"{base}/Users/{item_id}", headers=headers)
             if cur.status_code != 200:
@@ -1050,7 +1050,7 @@ async def _jellyfin_mutate_item(
 
 
 async def _jellyfin_system(base: str, key: str) -> dict[str, Any]:
-    headers = {"X-Emby-Token": key}
+    headers = {"Authorization": f'MediaBrowser Token="{key}"'}
     async with httpx.AsyncClient(timeout=10.0) as client:
         info_r, tasks_r, act_r = await asyncio.gather(
             client.get(f"{base}/System/Info", headers=headers),
@@ -1101,7 +1101,7 @@ async def _jellyfin_system(base: str, key: str) -> dict[str, Any]:
 
 
 async def _jellyfin_system_action(base: str, key: str, action: str, payload: dict[str, Any]) -> dict[str, Any]:
-    headers = {"X-Emby-Token": key}
+    headers = {"Authorization": f'MediaBrowser Token="{key}"'}
     async with httpx.AsyncClient(timeout=10.0) as client:
         if action == "scan_libraries":
             r = await client.post(f"{base}/Library/Refresh", headers=headers)

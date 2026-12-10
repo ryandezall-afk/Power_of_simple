@@ -171,7 +171,10 @@ async def _test_endpoint(
     headers: dict[str, str] = {"Host": "localhost"} if tid in ("radarr", "sonarr", "prowlarr") else {}
     if effective_key:
         headers["X-Api-Key"] = effective_key
-        headers["X-Emby-Token"] = effective_key
+        if tid == "jellyfin":
+            headers["Authorization"] = f'MediaBrowser Token="{effective_key}"'
+        else:
+            headers["X-Emby-Token"] = effective_key
     try:
         async with httpx.AsyncClient(timeout=3.5, follow_redirects=True) as client:
             resp = await client.get(probe_url, headers=headers)

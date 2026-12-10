@@ -23,13 +23,24 @@ function patchAndroid() {
   }
 
   let xml = fs.readFileSync(manifestPath, 'utf8');
+  let manifestChanged = false;
+  if (!xml.includes('android.permission.CAMERA')) {
+    xml = xml.replace(
+      '<application',
+      '    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <application'
+    );
+    manifestChanged = true;
+  }
   if (!xml.includes('android:usesCleartextTraffic')) {
     xml = xml.replace(
       '<application',
       '<application\n        android:usesCleartextTraffic="true"'
     );
+    manifestChanged = true;
+  }
+  if (manifestChanged) {
     fs.writeFileSync(manifestPath, xml, 'utf8');
-    console.log('[configure-mobile] Enabled usesCleartextTraffic in AndroidManifest.xml (for LAN/Tailscale HTTP).');
+    console.log('[configure-mobile] Configured AndroidManifest.xml (usesCleartextTraffic + CAMERA permission).');
   } else {
     console.log('[configure-mobile] AndroidManifest.xml already configured.');
   }
@@ -199,6 +210,16 @@ function patchIOS() {
 `;
     plist = plist.replace('</dict>\n</plist>', `${atsBlock}</dict>\n</plist>`);
     console.log('[configure-mobile] Added NSAppTransportSecurity & NSLocalNetworkUsageDescription to Info.plist.');
+  }
+
+  // Camera permission for QR Sign-In & server pairing scanner
+  if (!plist.includes('NSCameraUsageDescription')) {
+    const camBlock = `
+	<key>NSCameraUsageDescription</key>
+	<string>Power of Simple uses the camera to scan Sign-In and server pairing QR codes.</string>
+`;
+    plist = plist.replace('</dict>\n</plist>', `${camBlock}</dict>\n</plist>`);
+    console.log('[configure-mobile] Added NSCameraUsageDescription to Info.plist.');
   }
 
   // Ensure Universal iPhone + iPad support (UIDeviceFamily 1 = iPhone, 2 = iPad)

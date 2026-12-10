@@ -400,6 +400,52 @@ jobs:
           path: app/PowerOfSimple-play-release.aab
           if-no-files-found: error
 
+      - name: Build Play-channel test APK (aarch64)
+        working-directory: app
+        env:
+          VITE_DIST_CHANNEL: play
+        run: npm run tauri -- android build --apk --target aarch64
+
+      - name: Sign Play-channel test APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          APK_PATH=$(find app/src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          echo "Found Play test APK: $APK_PATH"
+          if [[ "$APK_PATH" == *"unsigned"* ]]; then
+            if [[ -n "$ANDROID_KEYSTORE_BASE64" ]]; then
+              echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/play-test.keystore
+              KS_PASS="${ANDROID_KEYSTORE_PASS:-powerofsimple}"
+              KEY_ALIAS="${ANDROID_KEY_ALIAS:-pos}"
+              KEY_PASS="${ANDROID_KEY_PASS:-$KS_PASS}"
+            else
+              KS_PASS="powerofsimple"
+              KEY_ALIAS="pos"
+              KEY_PASS="powerofsimple"
+              keytool -genkey -v -keystore /tmp/play-test.keystore -alias "$KEY_ALIAS" \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+                -dname "CN=PowerOfSimple, O=SelfHosted, C=US"
+            fi
+            "$ANDROID_HOME/build-tools/35.0.0/zipalign" -v 4 "$APK_PATH" /tmp/PowerOfSimple-play-aligned.apk
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+              --ks /tmp/play-test.keystore --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
+              --out app/PowerOfSimple-play-test.apk /tmp/PowerOfSimple-play-aligned.apk
+          else
+            cp "$APK_PATH" app/PowerOfSimple-play-test.apk
+          fi
+
+      - name: Upload Play-channel test APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: power-of-simple-android-play-test
+          path: app/PowerOfSimple-play-test.apk
+          if-no-files-found: error
+
   # =========================================================================
   # 4. iPHONE & iPAD (Universal iOS / iPadOS compile-check & .ipa)
   # =========================================================================

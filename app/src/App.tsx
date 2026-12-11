@@ -37,6 +37,7 @@ import { isNativeTauriApp, platformFeatures } from './lib/platform';
 import {
   checkForAppUpdate,
   CURRENT_APP_VERSION,
+  getAgentUpdateStatus,
   type AppUpdateInfo,
 } from './lib/updates';
 import type {
@@ -822,7 +823,11 @@ export function App() {
                 className="inline-flex items-center gap-1 font-medium text-ng-secondary transition hover:text-[#8B5CF6] dark:hover:text-[#00F0FF]"
               >
                 <Download className="h-3 w-3" />
-                {updateInfo?.hasUpdate ? `Update v${updateInfo.latestVersion}` : 'Update App'}
+                {updateInfo?.hasUpdate
+                  ? `Update v${updateInfo.latestVersion}`
+                  : getAgentUpdateStatus(agentVersion, updateInfo?.latestVersion).hasUpdate
+                    ? `Server Update v${updateInfo?.latestVersion}`
+                    : 'Updates'}
               </button>
             )}
           </div>

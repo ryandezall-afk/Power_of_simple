@@ -499,7 +499,8 @@ class DockerModule(AgentModule):
             if requested_image:
                 target_image = requested_image
             elif "/" in cur_image:
-                target_image = cur_image
+                repo = cur_image.rsplit(":", 1)[0] if ":" in cur_image.split("/")[-1] else cur_image
+                target_image = f"{repo}:latest"
             else:
                 target_image = "ghcr.io/ryandezall-afk/pos-agent:latest"
 

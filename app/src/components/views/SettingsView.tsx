@@ -36,6 +36,7 @@ import { useTextSize, type TextSizePreference } from '../../lib/textSize';
 import {
   CURRENT_APP_VERSION,
   detectPlatform,
+  getAgentUpdateStatus,
   installUpdateInApp,
   platformDisplayName,
   type AppUpdateInfo,
@@ -239,13 +240,21 @@ export function SettingsView({
 
   const canSelfUpdate = platformFeatures.supportsSelfUpdateUI();
   const canUpdateServer = Boolean(client) && !isDemo;
+  const agentUpdateStatus = getAgentUpdateStatus(agentVersion, updateInfo?.latestVersion);
 
   const navItems: { id: SettingsSection; label: string; icon: typeof Sun; badge?: boolean }[] = [
     { id: 'general', label: 'General & Account', icon: Settings },
     { id: 'servers', label: `Servers (${servers.length})`, icon: Server },
     { id: 'security', label: 'Agent Access & Hardening', icon: Lock },
     ...(canSelfUpdate || canUpdateServer
-      ? [{ id: 'updates' as const, label: 'Updates', icon: Download, badge: Boolean(updateInfo?.hasUpdate) }]
+      ? [
+          {
+            id: 'updates' as const,
+            label: 'Updates',
+            icon: Download,
+            badge: Boolean(updateInfo?.hasUpdate || agentUpdateStatus.hasUpdate),
+          },
+        ]
       : []),
     { id: 'about', label: 'About', icon: Info },
   ];
@@ -981,7 +990,7 @@ export function SettingsView({
                       className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
                     >
                       <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
-                      {checkingUpdate ? 'Checking...' : 'Check for App Updates'}
+                      {checkingUpdate ? 'Checking...' : 'Check for Updates'}
                     </button>
                   </div>
 
@@ -1056,12 +1065,48 @@ export function SettingsView({
                       type="button"
                       disabled={updatingServer}
                       onClick={() => void handleUpdateServerContainer()}
-                      className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold disabled:opacity-50"
+                      className={`${
+                        agentUpdateStatus.state === 'update_available' ? 'btn-neon font-bold' : 'btn-glass font-semibold'
+                      } inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs disabled:opacity-50`}
                     >
                       <RefreshCw className={`h-3.5 w-3.5 ${updatingServer ? 'animate-spin' : ''}`} />
-                      {updatingServer ? 'Updating Server...' : 'Update Server Container'}
+                      {updatingServer
+                        ? 'Updating Server...'
+                        : agentUpdateStatus.state === 'update_available' && agentUpdateStatus.latestVersion
+                          ? `Update Server to v${agentUpdateStatus.latestVersion}`
+                          : agentUpdateStatus.state === 'up_to_date'
+                            ? 'Re-pull Latest'
+                            : 'Update Server Container'}
                     </button>
                   </div>
+
+                  {agentUpdateStatus.state === 'up_to_date' && (
+                    <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                      <span className="text-xs font-semibold text-ng-primary">
+                        Server Agent Is Up to Date (v{agentUpdateStatus.currentVersion})
+                      </span>
+                    </div>
+                  )}
+
+                  {agentUpdateStatus.state === 'update_available' && agentUpdateStatus.latestVersion && (
+                    <div className="mt-3 flex items-center gap-2 rounded-xl border border-[#8B5CF6]/45 bg-[#8B5CF6]/10 px-3 py-2">
+                      <Sparkles className="h-4 w-4 shrink-0 text-[#00F0FF]" />
+                      <span className="text-xs font-semibold text-ng-primary">
+                        New Server Version Available: v{agentUpdateStatus.latestVersion}
+                        {agentUpdateStatus.currentVersion ? ` (Installed: v${agentUpdateStatus.currentVersion})` : ''}
+                      </span>
+                    </div>
+                  )}
+
+                  {agentUpdateStatus.state === 'unknown' && canSelfUpdate && (
+                    <p className="mt-2.5 text-xs text-ng-muted">
+                      {checkingUpdate
+                        ? 'Checking latest server release...'
+                        : 'Latest server version status unavailable — click Check for Updates above to compare.'}
+                    </p>
+                  )}
+
                   <p className="mt-2 text-xs text-ng-muted">
                     Pulls the latest Power of Simple agent image and recreates your server container with the same volumes, ports, and environment. Brief disconnect (~5–15s) while restarting.
                   </p>

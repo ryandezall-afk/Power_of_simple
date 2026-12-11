@@ -12,7 +12,7 @@ export { isNativeTauriApp };
 export const GITHUB_REPO = 'ryandezall-afk/Power_of_simple';
 export const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
 export const CURRENT_APP_VERSION: string =
-  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.6';
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.7';
 
 export type DevicePlatform = DeviceOS;
 
@@ -28,6 +28,38 @@ export interface AppUpdateInfo {
   assetName: string | null;
   platform: DevicePlatform;
   platformLabel: string;
+}
+
+export type AgentUpdateState = 'up_to_date' | 'update_available' | 'unknown';
+
+export interface AgentUpdateStatus {
+  state: AgentUpdateState;
+  currentVersion: string | null;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+}
+
+export function getAgentUpdateStatus(
+  agentVersion: string | null | undefined,
+  latestVersion: string | null | undefined
+): AgentUpdateStatus {
+  const current = agentVersion?.trim().replace(/^v/i, '') || null;
+  const latest = latestVersion?.trim().replace(/^v/i, '') || null;
+  if (!current || !latest) {
+    return {
+      state: 'unknown',
+      currentVersion: current,
+      latestVersion: latest,
+      hasUpdate: false,
+    };
+  }
+  const hasUpdate = compareSemver(latest, current) > 0;
+  return {
+    state: hasUpdate ? 'update_available' : 'up_to_date',
+    currentVersion: current,
+    latestVersion: latest,
+    hasUpdate,
+  };
 }
 
 export function detectPlatform(): DevicePlatform {

@@ -303,7 +303,7 @@ class DownloadsModule(AgentModule):
 
                         safe_to_delete = bool(
                             lib_match
-                            and lib_match.match_kind in ("exact_hardlink", "exact_file")
+                            and lib_match.match_kind in ("exact_hardlink", "exact_file", "radarr_library", "sonarr_library")
                             and lib_match.matched_path
                         )
 
@@ -501,7 +501,7 @@ class DownloadsModule(AgentModule):
                         )
                         safe_to_delete = bool(
                             lib_match
-                            and lib_match.match_kind in ("exact_hardlink", "exact_file")
+                            and lib_match.match_kind in ("exact_hardlink", "exact_file", "radarr_library", "sonarr_library")
                             and lib_match.matched_path
                         )
 
@@ -764,7 +764,7 @@ class DownloadsModule(AgentModule):
                                         )
                                         is_confirmed_safe = bool(
                                             lib_match
-                                            and lib_match.match_kind in ("exact_hardlink", "exact_file")
+                                            and lib_match.match_kind in ("exact_hardlink", "exact_file", "radarr_library", "sonarr_library")
                                             and lib_match.matched_path
                                         )
                                         if is_confirmed_safe and lib_match:

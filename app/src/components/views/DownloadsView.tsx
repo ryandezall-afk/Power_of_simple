@@ -55,6 +55,8 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
   const [confirmDelete, setConfirmDelete] = useState<DownloadItem | null>(null);
   const [confirmCleanupAll, setConfirmCleanupAll] = useState(false);
   const [confirmDeleteScanned, setConfirmDeleteScanned] = useState<DownloadsQueueScanItem | null>(null);
+  const [selectedAttentionKeys, setSelectedAttentionKeys] = useState<string[]>([]);
+  const [confirmDeleteSelectedAttention, setConfirmDeleteSelectedAttention] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [cleanupLoading, setCleanupLoading] = useState(false);
   const [queueScan, setQueueScan] = useState<DownloadsQueueScanResponse | null>(null);
@@ -81,17 +83,20 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
   }, [liveDownloads]);
 
   useEscapeKey(
-    (cleanupOpen || Boolean(confirmDelete) || confirmCleanupAll || Boolean(confirmDeleteScanned)) && busyId === null,
+    (cleanupOpen || Boolean(confirmDelete) || confirmCleanupAll || Boolean(confirmDeleteScanned) || confirmDeleteSelectedAttention) && busyId === null,
     () => {
       if (confirmDeleteScanned) setConfirmDeleteScanned(null);
+      else if (confirmDeleteSelectedAttention) setConfirmDeleteSelectedAttention(false);
       else if (confirmCleanupAll) setConfirmCleanupAll(false);
       else if (confirmDelete) setConfirmDelete(null);
-    else if (cleanupOpen) setCleanupOpen(false);
-  });
+      else if (cleanupOpen) setCleanupOpen(false);
+    }
+  );
 
   const openCleanupModal = async () => {
     setCleanupOpen(true);
     setCleanupLoading(true);
+    setSelectedAttentionKeys([]);
     try {
       setQueueScan(await client.downloadsQueueScan());
     } catch {
@@ -190,6 +195,53 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
       await fetchDownloads();
       setQueueScan(await client.downloadsQueueScan());
       setConfirmDeleteScanned(null);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const attentionItemKey = (item: DownloadsQueueScanItem) => `${item.source}:${item.id}`;
+  const canDeleteAttentionItem = (item: DownloadsQueueScanItem) =>
+    Boolean((item.source === 'disk' && item.path) || ['qbittorrent', 'sonarr', 'radarr'].includes(item.source));
+
+  const handleDeleteSelectedAttention = async () => {
+    if (!queueScan || selectedAttentionKeys.length === 0) return;
+    const targets = queueScan.needs_attention.filter(
+      (u) => selectedAttentionKeys.includes(attentionItemKey(u)) && canDeleteAttentionItem(u)
+    );
+    if (targets.length === 0) return;
+    setBusyId('scan:batch');
+    try {
+      const diskPaths = targets.filter((u) => u.source === 'disk' && u.path).map((u) => u.path!);
+      const queueTargets = targets.filter((u) => u.source !== 'disk');
+      let okCount = 0;
+      let lastMessage = '';
+      if (diskPaths.length > 0) {
+        const res = await client.dispatchAction('storage', 'delete_files', { paths: diskPaths });
+        if (res.ok) okCount += diskPaths.length;
+        lastMessage = res.message;
+      }
+      for (const item of queueTargets) {
+        const res = await client.dispatchAction('downloads', 'delete', {
+          id: item.id,
+          hashes: item.id,
+          source: item.source,
+          delete_files: !item.is_hardlink,
+        });
+        if (res.ok) okCount += 1;
+        lastMessage = res.message;
+      }
+      onActionResult({
+        ok: okCount > 0,
+        module: 'downloads',
+        action: 'delete_selected',
+        message: `Deleted ${okCount} of ${targets.length} selected item(s). ${lastMessage}`.trim(),
+        data: { deleted: okCount, total: targets.length },
+      });
+      setSelectedAttentionKeys([]);
+      setConfirmDeleteSelectedAttention(false);
+      await fetchDownloads();
+      setQueueScan(await client.downloadsQueueScan());
     } finally {
       setBusyId(null);
     }
@@ -576,59 +628,111 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
                   )}
 
                   <div className="space-y-1.5">
-                    <h4 className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
-                      Queue & Folder Checks ({queueScan.needs_attention.length})
-                    </h4>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
+                        Queue & Folder Checks ({queueScan.needs_attention.length})
+                      </h4>
+                      {queueScan.needs_attention.some(canDeleteAttentionItem) && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={busyId !== null}
+                            onClick={() => {
+                              const allKeys = queueScan.needs_attention
+                                .filter(canDeleteAttentionItem)
+                                .map(attentionItemKey);
+                              setSelectedAttentionKeys((prev) =>
+                                prev.length === allKeys.length ? [] : allKeys
+                              );
+                            }}
+                            className="text-[11px] font-semibold text-ng-secondary hover:text-ng-primary disabled:opacity-50"
+                          >
+                            {selectedAttentionKeys.length ===
+                            queueScan.needs_attention.filter(canDeleteAttentionItem).length
+                              ? 'Clear'
+                              : 'Select All'}
+                          </button>
+                          {selectedAttentionKeys.length > 0 && (
+                            <button
+                              type="button"
+                              disabled={busyId !== null}
+                              onClick={() => setConfirmDeleteSelectedAttention(true)}
+                              className="btn-neon-magenta inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Delete Selected ({selectedAttentionKeys.length})
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
                     {queueScan.needs_attention.length === 0 ? (
                       <p className="glass-well rounded-xl p-3 text-xs text-ng-muted">
                         All active downloads and queue items are accounted for!
                       </p>
                     ) : (
-                      queueScan.needs_attention.map((u) => (
-                        <div
-                          key={`${u.source}-${u.id}`}
-                          className={`glass-well flex flex-wrap items-start justify-between gap-2 rounded-xl px-3 py-2.5 text-xs ${
-                            u.folder_status === 'wrong_folder' ? 'border border-amber-500/35' : ''
-                          }`}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="truncate font-semibold text-ng-primary">{u.title}</span>
-                              <span className="rounded bg-[#8B5CF6]/15 px-1.5 py-0.5 font-mono text-[10px] uppercase text-[#8B5CF6] dark:text-violet-300">
-                                {u.source}
-                              </span>
-                              {u.folder_status === 'wrong_folder' && (
-                                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-semibold text-[10px] text-amber-300">
-                                  Wrong Folder
+                      queueScan.needs_attention.map((u) => {
+                        const key = attentionItemKey(u);
+                        const deletable = canDeleteAttentionItem(u);
+                        const checked = selectedAttentionKeys.includes(key);
+                        return (
+                          <div
+                            key={`${u.source}-${u.id}`}
+                            className={`glass-well flex flex-wrap items-start justify-between gap-2 rounded-xl px-3 py-2.5 text-xs ${
+                              u.folder_status === 'wrong_folder' ? 'border border-amber-500/35' : ''
+                            }`}
+                          >
+                            {deletable && (
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {
+                                  setSelectedAttentionKeys((prev) =>
+                                    checked ? prev.filter((k) => k !== key) : [...prev, key]
+                                  );
+                                }}
+                                className="mt-1 h-3.5 w-3.5 shrink-0 accent-[#FF2A85]"
+                              />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate font-semibold text-ng-primary">{u.title}</span>
+                                <span className="rounded bg-[#8B5CF6]/15 px-1.5 py-0.5 font-mono text-[10px] uppercase text-[#8B5CF6] dark:text-violet-300">
+                                  {u.source}
                                 </span>
-                              )}
-                              {u.size_bytes > 0 && (
-                                <span className="shrink-0 font-mono text-[10px] text-ng-muted">
-                                  {formatBytes(u.size_bytes)}
-                                </span>
+                                {u.folder_status === 'wrong_folder' && (
+                                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-semibold text-[10px] text-amber-300">
+                                    Wrong Folder
+                                  </span>
+                                )}
+                                {u.size_bytes > 0 && (
+                                  <span className="shrink-0 font-mono text-[10px] text-ng-muted">
+                                    {formatBytes(u.size_bytes)}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mt-1 text-[11px] text-amber-300">{u.explanation}</p>
+                              <p className="mt-0.5 truncate font-mono text-[10px] text-ng-muted">{u.folder_detail}</p>
+                              {u.matched_library_path && (
+                                <p className="mt-0.5 truncate font-mono text-[10px] text-emerald-400/90">
+                                  Library path: {u.matched_library_path}
+                                </p>
                               )}
                             </div>
-                            <p className="mt-1 text-[11px] text-amber-300">{u.explanation}</p>
-                            <p className="mt-0.5 truncate font-mono text-[10px] text-ng-muted">{u.folder_detail}</p>
-                            {u.matched_library_path && (
-                              <p className="mt-0.5 truncate font-mono text-[10px] text-emerald-400/90">
-                                Library path: {u.matched_library_path}
-                              </p>
+                            {deletable && (
+                              <button
+                                type="button"
+                                disabled={busyId !== null}
+                                onClick={() => setConfirmDeleteScanned(u)}
+                                className="rounded-lg border border-[#FF2A85]/35 bg-[#FF2A85]/10 p-1.5 text-[#FF2A85] hover:bg-[#FF2A85]/20"
+                                title="Delete item"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
                             )}
                           </div>
-                          {u.source === 'disk' && u.path && (
-                            <button
-                              type="button"
-                              disabled={busyId !== null}
-                              onClick={() => setConfirmDeleteScanned(u)}
-                              className="rounded-lg border border-[#FF2A85]/35 bg-[#FF2A85]/10 p-1.5 text-[#FF2A85] hover:bg-[#FF2A85]/20"
-                              title="Delete file"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
                 </>
@@ -702,6 +806,25 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
         busy={busyId === 'cleanup'}
         onCancel={() => setConfirmCleanupAll(false)}
         onConfirm={handleCleanupAll}
+      />
+
+      <ConfirmModal
+        open={confirmDeleteSelectedAttention && selectedAttentionKeys.length > 0}
+        title="Delete Selected Items"
+        description={
+          <>
+            Are you sure you want to delete{' '}
+            <strong className="text-ng-primary">{selectedAttentionKeys.length}</strong>{' '}
+            selected review item(s) from the queue / downloads?
+          </>
+        }
+        confirmLabel={`Delete Selected (${selectedAttentionKeys.length})`}
+        busyLabel="Deleting..."
+        busy={busyId === 'scan:batch'}
+        onCancel={() => setConfirmDeleteSelectedAttention(false)}
+        onConfirm={() => {
+          void handleDeleteSelectedAttention();
+        }}
       />
 
       <ConfirmModal

@@ -1070,11 +1070,11 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
                           Possible Close Matches (Manual Review) ({cleanupPreview.close_matches!.length})
                         </h4>
                         <span className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                          Never auto-deleted
+                          Never auto-selected
                         </span>
                       </div>
                       <p className="text-[11px] text-ng-secondary">
-                        These files share a similar normalized name (for example, different video qualities or codecs) and are excluded from bulk deletion.
+                        These files share a similar normalized name (for example, different video qualities or codecs). Check any files you want to delete, then click Delete Selected below.
                       </p>
                       <div className="space-y-2.5">
                         {cleanupPreview.close_matches!.map((cm) => (
@@ -1087,26 +1087,41 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
                             </div>
                             <p className="mb-2 text-[11px] text-ng-muted">{cm.reason}</p>
                             <div className="space-y-1.5">
-                              {cm.files.map((f) => (
-                                <div
-                                  key={f.path}
-                                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-ng-subtle bg-black/15 px-2.5 py-2"
-                                >
-                                  <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ng-primary">
-                                    {f.path}
-                                  </span>
-                                  <div className="flex shrink-0 items-center gap-1.5">
-                                    {f.quality_label && (
-                                      <span className="rounded bg-[#8B5CF6]/15 px-1.5 py-0.5 font-mono text-[10px] text-[#8B5CF6] dark:text-violet-300">
-                                        {f.quality_label}
+                              {cm.files.map((f) => {
+                                const checked = selectedDupPaths.includes(f.path);
+                                return (
+                                  <label
+                                    key={f.path}
+                                    className="flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded-lg border border-ng-subtle bg-black/15 px-2.5 py-2 hover:bg-black/25"
+                                  >
+                                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() => {
+                                          setSelectedDupPaths((prev) =>
+                                            checked ? prev.filter((p) => p !== f.path) : [...prev, f.path]
+                                          );
+                                        }}
+                                        className="h-3.5 w-3.5 shrink-0 accent-[#FF2A85]"
+                                      />
+                                      <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ng-primary">
+                                        {f.path}
                                       </span>
-                                    )}
-                                    <span className="font-mono text-[10px] text-ng-muted">
-                                      {formatBytes(f.size_bytes)}
-                                    </span>
-                                  </div>
-                                </div>
-                              ))}
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                      {f.quality_label && (
+                                        <span className="rounded bg-[#8B5CF6]/15 px-1.5 py-0.5 font-mono text-[10px] text-[#8B5CF6] dark:text-violet-300">
+                                          {f.quality_label}
+                                        </span>
+                                      )}
+                                      <span className="font-mono text-[10px] text-ng-muted">
+                                        {formatBytes(f.size_bytes)}
+                                      </span>
+                                    </div>
+                                  </label>
+                                );
+                              })}
                             </div>
                           </div>
                         ))}

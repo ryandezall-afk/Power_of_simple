@@ -113,6 +113,7 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
   const [depImage, setDepImage] = useState('');
   const [depHostPort, setDepHostPort] = useState('');
   const [depContainerPort, setDepContainerPort] = useState('');
+  const [depExtraPortsText, setDepExtraPortsText] = useState('');
   const [depBindLocalhost, setDepBindLocalhost] = useState(true);
   const [depAutoHttps, setDepAutoHttps] = useState(true);
   const [depRouteVpn, setDepRouteVpn] = useState(false);
@@ -121,6 +122,13 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
   const [depEnvText, setDepEnvText] = useState('TZ=America/Edmonton\nPUID=1000\nPGID=1000');
   const [depCpuLimit, setDepCpuLimit] = useState('');
   const [depMemCap, setDepMemCap] = useState('');
+  const [depNetworkMode, setDepNetworkMode] = useState('');
+  const [depCapAddText, setDepCapAddText] = useState('');
+  const [depDevicesText, setDepDevicesText] = useState('');
+  const [depCommand, setDepCommand] = useState('');
+  const [depUseGpu, setDepUseGpu] = useState(false);
+  const [depAdvancedOpen, setDepAdvancedOpen] = useState(false);
+  const [templateQuery, setTemplateQuery] = useState('');
 
   const serverHost = useMemo(() => {
     const fallbackHost =
@@ -375,8 +383,77 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
     }
   };
 
-  const DEPLOY_TEMPLATES = [
-    // Security & Passwords
+  interface DeployTemplate {
+    label: string;
+    name: string;
+    image: string;
+    hostPort: string;
+    containerPort: string;
+    volumes: string;
+    env: string;
+    extraPorts?: string;
+    networkMode?: string;
+    capAdd?: string;
+    devices?: string;
+    command?: string;
+    useGpu?: boolean;
+  }
+
+  const DEPLOY_TEMPLATES: DeployTemplate[] = [
+    // Security, VPN & Networking
+    {
+      label: 'Gluetun (VPN Client)',
+      name: 'gluetun',
+      image: 'qmcgaw/gluetun:latest',
+      hostPort: '8080',
+      containerPort: '8080',
+      extraPorts: '8888:8888',
+      volumes: '/data/configs/gluetun:/gluetun',
+      env: 'VPN_SERVICE_PROVIDER=protonvpn\nVPN_TYPE=wireguard\nWIREGUARD_PRIVATE_KEY=REPLACE_ME\nSERVER_COUNTRIES=Canada\nTZ=America/Edmonton',
+      capAdd: 'NET_ADMIN',
+      devices: '/dev/net/tun:/dev/net/tun',
+    },
+    {
+      label: 'Nginx Proxy Manager',
+      name: 'nginx-proxy-manager',
+      image: 'jc21/nginx-proxy-manager:latest',
+      hostPort: '81',
+      containerPort: '81',
+      extraPorts: '80:80\n443:443',
+      volumes: '/data/configs/npm/data:/data\n/data/configs/npm/letsencrypt:/etc/letsencrypt',
+      env: 'TZ=America/Edmonton',
+    },
+    {
+      label: 'Tailscale (VPN Mesh)',
+      name: 'tailscale',
+      image: 'tailscale/tailscale:latest',
+      hostPort: '',
+      containerPort: '',
+      networkMode: 'host',
+      capAdd: 'NET_ADMIN\nSYS_MODULE',
+      devices: '/dev/net/tun:/dev/net/tun',
+      volumes: '/data/configs/tailscale:/var/lib/tailscale',
+      env: 'TS_AUTHKEY=tskey-auth-REPLACE_ME\nTS_STATE_DIR=/var/lib/tailscale\nTS_USERSPACE=false',
+    },
+    {
+      label: 'Cloudflared (Tunnel)',
+      name: 'cloudflared',
+      image: 'cloudflare/cloudflared:latest',
+      hostPort: '',
+      containerPort: '',
+      command: 'tunnel --no-autoupdate run',
+      volumes: '',
+      env: 'TUNNEL_TOKEN=REPLACE_ME\nTZ=America/Edmonton',
+    },
+    {
+      label: 'Authelia (SSO & 2FA)',
+      name: 'authelia',
+      image: 'authelia/authelia:latest',
+      hostPort: '9091',
+      containerPort: '9091',
+      volumes: '/data/configs/authelia:/config',
+      env: 'TZ=America/Edmonton',
+    },
     {
       label: 'Vaultwarden (Passwords)',
       name: 'vaultwarden',
@@ -647,6 +724,15 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
       hostPort: '3005',
       containerPort: '8080',
       volumes: '/data/configs/open-webui:/app/backend/data',
+      env: 'OLLAMA_BASE_URL=http://ollama:11434\nTZ=America/Edmonton',
+    },
+    {
+      label: 'Ollama (Local AI)',
+      name: 'ollama',
+      image: 'ollama/ollama:latest',
+      hostPort: '11434',
+      containerPort: '11434',
+      volumes: '/data/configs/ollama:/root/.ollama',
       env: 'TZ=America/Edmonton',
     },
     {
@@ -676,6 +762,221 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
       volumes: '/data/configs/homarr:/app/data/configs',
       env: 'TZ=America/Edmonton',
     },
+    {
+      label: 'Homepage (App Dashboard)',
+      name: 'homepage',
+      image: 'ghcr.io/gethomepage/homepage:latest',
+      hostPort: '3001',
+      containerPort: '3000',
+      volumes: '/data/configs/homepage:/app/config\n/var/run/docker.sock:/var/run/docker.sock:ro',
+      env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton',
+    },
+    // Media & *arr Extras
+    {
+      label: 'Plex (Media Server)',
+      name: 'plex',
+      image: 'lscr.io/linuxserver/plex:latest',
+      hostPort: '32400',
+      containerPort: '32400',
+      volumes: '/data/configs/plex:/config\n/data/media:/media',
+      env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton\nVERSION=docker',
+    },
+    {
+      label: 'Overseerr (Plex Requests)',
+      name: 'overseerr',
+      image: 'lscr.io/linuxserver/overseerr:latest',
+      hostPort: '5055',
+      containerPort: '5055',
+      volumes: '/data/configs/overseerr:/config',
+      env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton',
+    },
+    {
+      label: 'FlareSolverr (Indexer Proxy)',
+      name: 'flaresolverr',
+      image: 'ghcr.io/flaresolverr/flaresolverr:latest',
+      hostPort: '8191',
+      containerPort: '8191',
+      volumes: '',
+      env: 'LOG_LEVEL=info\nTZ=America/Edmonton',
+    },
+    {
+      label: 'Unpackerr (Archive Extractor)',
+      name: 'unpackerr',
+      image: 'golift/unpackerr:latest',
+      hostPort: '',
+      containerPort: '',
+      volumes: '/data/media/Downloads:/downloads',
+      env: 'TZ=America/Edmonton\nUN_SONARR_0_URL=http://sonarr:8989\nUN_SONARR_0_API_KEY=REPLACE_ME\nUN_RADARR_0_URL=http://radarr:7878\nUN_RADARR_0_API_KEY=REPLACE_ME',
+    },
+    {
+      label: 'Recyclarr (TRaSH Sync)',
+      name: 'recyclarr',
+      image: 'ghcr.io/recyclarr/recyclarr:latest',
+      hostPort: '',
+      containerPort: '',
+      volumes: '/data/configs/recyclarr:/config',
+      env: 'TZ=America/Edmonton',
+    },
+    {
+      label: 'Maintainerr (Media Cleanup)',
+      name: 'maintainerr',
+      image: 'ghcr.io/jorenn92/maintainerr:latest',
+      hostPort: '6246',
+      containerPort: '6246',
+      volumes: '/data/configs/maintainerr:/opt/data',
+      env: 'TZ=America/Edmonton',
+    },
+    {
+      label: 'Navidrome (Music Streaming)',
+      name: 'navidrome',
+      image: 'deluan/navidrome:latest',
+      hostPort: '4533',
+      containerPort: '4533',
+      volumes: '/data/configs/navidrome:/data\n/data/media/Music:/music:ro',
+      env: 'ND_SCANSCHEDULE=1h\nTZ=America/Edmonton',
+    },
+    {
+      label: 'Calibre-Web Automated (Books)',
+      name: 'calibre-web-automated',
+      image: 'crocodilestick/calibre-web-automated:latest',
+      hostPort: '8083',
+      containerPort: '8083',
+      volumes: '/data/configs/calibre-web:/config\n/data/media/Books:/calibre-library',
+      env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton',
+    },
+    // Utilities, Monitoring, Backups & Smart Home
+    {
+      label: 'Dozzle (Container Logs)',
+      name: 'dozzle',
+      image: 'amir20/dozzle:latest',
+      hostPort: '8090',
+      containerPort: '8080',
+      volumes: '/var/run/docker.sock:/var/run/docker.sock:ro',
+      env: 'TZ=America/Edmonton',
+    },
+    {
+      label: 'Speedtest Tracker',
+      name: 'speedtest-tracker',
+      image: 'lscr.io/linuxserver/speedtest-tracker:latest',
+      hostPort: '8765',
+      containerPort: '80',
+      volumes: '/data/configs/speedtest-tracker:/config',
+      env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton\nAPP_KEY=base64:REPLACE_WITH_32_BYTE_KEY',
+    },
+    {
+      label: 'Scrutiny (Disk SMART)',
+      name: 'scrutiny',
+      image: 'ghcr.io/analogj/scrutiny:master-omnibus',
+      hostPort: '8086',
+      containerPort: '8080',
+      extraPorts: '8087:8086',
+      volumes: '/data/configs/scrutiny:/opt/scrutiny/config\n/data/configs/scrutiny/influxdb:/opt/scrutiny/influxdb\n/run/udev:/run/udev:ro',
+      capAdd: 'SYS_RAWIO\nSYS_ADMIN',
+      env: 'TZ=America/Edmonton',
+    },
+    {
+      label: 'Glances (System Monitor)',
+      name: 'glances',
+      image: 'nicolargo/glances:latest',
+      hostPort: '61208',
+      containerPort: '61208',
+      volumes: '/var/run/docker.sock:/var/run/docker.sock:ro',
+      env: 'GLANCES_OPT=-w\nTZ=America/Edmonton',
+    },
+    {
+      label: 'IT-Tools (Dev Utilities)',
+      name: 'it-tools',
+      image: 'corentinth/it-tools:latest',
+      hostPort: '8380',
+      containerPort: '80',
+      volumes: '',
+      env: 'TZ=America/Edmonton',
+    },
+    {
+      label: 'Forgejo (Git Server)',
+      name: 'forgejo',
+      image: 'codeberg.org/forgejo/forgejo:latest',
+      hostPort: '3002',
+      containerPort: '3000',
+      extraPorts: '2222:22',
+      volumes: '/data/configs/forgejo:/data',
+      env: 'USER_UID=1000\nUSER_GID=1000\nTZ=America/Edmonton',
+    },
+    {
+      label: 'Gitea (Git Server)',
+      name: 'gitea',
+      image: 'gitea/gitea:latest',
+      hostPort: '3003',
+      containerPort: '3000',
+      extraPorts: '2223:22',
+      volumes: '/data/configs/gitea:/data',
+      env: 'USER_UID=1000\nUSER_GID=1000\nTZ=America/Edmonton',
+    },
+    {
+      label: 'Vikunja (Tasks)',
+      name: 'vikunja',
+      image: 'vikunja/vikunja:latest',
+      hostPort: '3456',
+      containerPort: '3456',
+      volumes: '/data/configs/vikunja/files:/app/vikunja/files\n/data/configs/vikunja/db:/db',
+      env: 'VIKUNJA_DATABASE_TYPE=sqlite\nVIKUNJA_DATABASE_PATH=/db/vikunja.db\nTZ=America/Edmonton',
+    },
+    {
+      label: 'Actual Budget (Finance)',
+      name: 'actual-budget',
+      image: 'actualbudget/actual-server:latest',
+      hostPort: '5006',
+      containerPort: '5006',
+      volumes: '/data/configs/actual-budget:/data',
+      env: 'TZ=America/Edmonton',
+    },
+    {
+      label: 'Memos (Notes)',
+      name: 'memos',
+      image: 'neosmemo/memos:stable',
+      hostPort: '5230',
+      containerPort: '5230',
+      volumes: '/data/configs/memos:/var/opt/memos',
+      env: 'TZ=America/Edmonton',
+    },
+    {
+      label: 'Duplicati (Backups)',
+      name: 'duplicati',
+      image: 'lscr.io/linuxserver/duplicati:latest',
+      hostPort: '8200',
+      containerPort: '8200',
+      volumes: '/data/configs/duplicati:/config\n/data:/source:ro',
+      env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton',
+    },
+    {
+      label: 'Kopia (Fast Backups)',
+      name: 'kopia',
+      image: 'kopia/kopia:latest',
+      hostPort: '51515',
+      containerPort: '51515',
+      command: 'server start --insecure --address=0.0.0.0:51515 --server-username=admin --server-password=changeme',
+      volumes: '/data/configs/kopia/config:/app/config\n/data/configs/kopia/cache:/app/cache\n/data:/data:ro',
+      env: 'TZ=America/Edmonton',
+    },
+    {
+      label: 'Mosquitto (MQTT Broker)',
+      name: 'mosquitto',
+      image: 'eclipse-mosquitto:latest',
+      hostPort: '1883',
+      containerPort: '1883',
+      extraPorts: '9001:9001',
+      volumes: '/data/configs/mosquitto/config:/mosquitto/config\n/data/configs/mosquitto/data:/mosquitto/data\n/data/configs/mosquitto/log:/mosquitto/log',
+      env: 'TZ=America/Edmonton',
+    },
+    {
+      label: 'Node-RED (Automation)',
+      name: 'node-red',
+      image: 'nodered/node-red:latest',
+      hostPort: '1880',
+      containerPort: '1880',
+      volumes: '/data/configs/node-red:/data',
+      env: 'TZ=America/Edmonton',
+    },
   ];
 
   const installedContainerNames = useMemo(
@@ -684,8 +985,18 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
   );
 
   const availableDeployTemplates = useMemo(
-    () => DEPLOY_TEMPLATES.filter((t) => !installedContainerNames.has(t.name.toLowerCase())),
-    [installedContainerNames]
+    () => {
+      const notInstalled = DEPLOY_TEMPLATES.filter((t) => !installedContainerNames.has(t.name.toLowerCase()));
+      const q = templateQuery.trim().toLowerCase();
+      if (!q) return notInstalled;
+      return notInstalled.filter(
+        (t) =>
+          t.label.toLowerCase().includes(q) ||
+          t.name.toLowerCase().includes(q) ||
+          t.image.toLowerCase().includes(q)
+      );
+    },
+    [installedContainerNames, templateQuery]
   );
 
   const configuredServiceIds = useMemo(
@@ -698,13 +1009,22 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
     [configuredServiceIds]
   );
 
-  const applyDeployTemplate = (tpl: (typeof DEPLOY_TEMPLATES)[number]) => {
+  const applyDeployTemplate = (tpl: DeployTemplate) => {
     setDepName(tpl.name);
     setDepImage(tpl.image);
     setDepHostPort(tpl.hostPort);
     setDepContainerPort(tpl.containerPort);
     setDepVolumesText(tpl.volumes);
     setDepEnvText(tpl.env);
+    setDepExtraPortsText(tpl.extraPorts ?? '');
+    setDepNetworkMode(tpl.networkMode ?? '');
+    setDepCapAddText(tpl.capAdd ?? '');
+    setDepDevicesText(tpl.devices ?? '');
+    setDepCommand(tpl.command ?? '');
+    setDepUseGpu(Boolean(tpl.useGpu));
+    if (tpl.extraPorts || tpl.networkMode || tpl.capAdd || tpl.devices || tpl.command || tpl.useGpu) {
+      setDepAdvancedOpen(true);
+    }
   };
 
   const handleDeployContainer = async (e: React.FormEvent) => {
@@ -714,7 +1034,18 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
     try {
       const hp = depHostPort.trim();
       const cp = depContainerPort.trim() || hp;
-      const ports = hp && cp ? [{ host_port: hp, container_port: cp, protocol: 'tcp' }] : [];
+      const ports: Array<{ host_port: string; container_port: string; protocol: string }> =
+        hp && cp ? [{ host_port: hp, container_port: cp, protocol: 'tcp' }] : [];
+      for (const line of depExtraPortsText.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const [portPart, protoPart] = trimmed.split('/');
+        const [ehp, ecp] = portPart.split(':').map((s) => s.trim());
+        const proto = (protoPart || 'tcp').trim().toLowerCase() === 'udp' ? 'udp' : 'tcp';
+        if (ehp && /^\d+$/.test(ehp)) {
+          ports.push({ host_port: ehp, container_port: ecp && /^\d+$/.test(ecp) ? ecp : ehp, protocol: proto });
+        }
+      }
       const volumes = depVolumesText
         .split('\n')
         .map((l) => l.trim())
@@ -723,6 +1054,14 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
         .split('\n')
         .map((l) => l.trim())
         .filter((l) => l.includes('='));
+      const capAdd = depCapAddText
+        .split(/[\n,]/)
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+      const devices = depDevicesText
+        .split('\n')
+        .map((s) => s.trim())
+        .filter((s) => s.startsWith('/'));
 
       const res = await client.dispatchAction('docker', 'create_container', {
         name: depName.trim().toLowerCase(),
@@ -730,6 +1069,11 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
         ports,
         bind_localhost: depBindLocalhost,
         route_via_vpn: depRouteVpn,
+        network_mode: depNetworkMode.trim() || null,
+        cap_add: capAdd,
+        devices,
+        command: depCommand.trim() || null,
+        use_gpu: depUseGpu,
         save_to_compose: depSaveCompose,
         restart_policy: 'unless-stopped',
         volumes,
@@ -740,7 +1084,14 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
       onActionResult(res);
 
       if (res.ok) {
-        if (depAutoHttps && !depRouteVpn && hp && /^\d+$/.test(hp)) {
+        if (
+          depAutoHttps &&
+          !depRouteVpn &&
+          depNetworkMode !== 'host' &&
+          depNetworkMode !== 'none' &&
+          hp &&
+          /^\d+$/.test(hp)
+        ) {
           const pNum = Number(hp);
           const httpsPort = pNum < 10000 ? 10000 + pNum : pNum;
           await client.dispatchAction('diagnostics', 'set_tailscale_serve', {
@@ -754,7 +1105,15 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
         setDepImage('');
         setDepHostPort('');
         setDepContainerPort('');
+        setDepExtraPortsText('');
         setDepVolumesText('');
+        setDepNetworkMode('');
+        setDepCapAddText('');
+        setDepDevicesText('');
+        setDepCommand('');
+        setDepUseGpu(false);
+        setDepAdvancedOpen(false);
+        setTemplateQuery('');
         await loadAll();
       }
     } finally {
@@ -1361,15 +1720,27 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
             </div>
 
             <div className="mb-4">
-              <div className="mb-1.5 flex items-center justify-between gap-2">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-ng-muted">
                   1-Click App Templates ({availableDeployTemplates.length} available)
                 </p>
-                {DEPLOY_TEMPLATES.length - availableDeployTemplates.length > 0 && (
-                  <span className="text-[11px] text-ng-muted">
-                    Hiding {DEPLOY_TEMPLATES.length - availableDeployTemplates.length} already installed
-                  </span>
-                )}
+                <div className="flex items-center gap-2">
+                  {DEPLOY_TEMPLATES.length - availableDeployTemplates.length > 0 && !templateQuery.trim() && (
+                    <span className="text-[11px] text-ng-muted">
+                      Hiding {DEPLOY_TEMPLATES.length - availableDeployTemplates.length} installed
+                    </span>
+                  )}
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-ng-muted" />
+                    <input
+                      type="text"
+                      value={templateQuery}
+                      onChange={(e) => setTemplateQuery(e.target.value)}
+                      placeholder="Filter templates..."
+                      className="glass-input w-36 rounded-lg py-1 pl-6 pr-2 text-[11px]"
+                    />
+                  </div>
+                </div>
               </div>
               <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto pr-1">
                 {availableDeployTemplates.map((tpl) => (
@@ -1383,6 +1754,9 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
                     {tpl.label}
                   </button>
                 ))}
+                {availableDeployTemplates.length === 0 && (
+                  <p className="py-2 text-[11px] text-ng-muted">No matching templates available.</p>
+                )}
               </div>
             </div>
 
@@ -1410,7 +1784,7 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
                 </div>
               </div>
 
-              {!depRouteVpn && (
+              {!depRouteVpn && depNetworkMode !== 'host' && depNetworkMode !== 'none' && (
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="mb-1 block font-medium text-ng-secondary">Host Port (optional)</label>
@@ -1503,6 +1877,103 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
                     className="glass-input w-full rounded-xl px-3 py-2 font-mono"
                   />
                 </div>
+              </div>
+
+              <div className="glass-well rounded-xl p-3">
+                <button
+                  type="button"
+                  onClick={() => setDepAdvancedOpen(!depAdvancedOpen)}
+                  className="flex w-full items-center justify-between text-left font-medium text-ng-primary"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-ng-muted" />
+                    Advanced Options (Extra Ports, Network, Capabilities, Devices, GPU)
+                  </span>
+                  <span className="text-[11px] text-ng-muted">{depAdvancedOpen ? 'Hide' : 'Show'}</span>
+                </button>
+                {depAdvancedOpen && (
+                  <div className="mt-3 space-y-3 border-t border-white/10 pt-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block font-medium text-ng-secondary">Network Mode</label>
+                        <select
+                          value={depNetworkMode}
+                          onChange={(e) => setDepNetworkMode(e.target.value)}
+                          disabled={depRouteVpn}
+                          className="glass-input w-full rounded-xl px-3 py-2 font-mono disabled:opacity-50"
+                        >
+                          <option value="">Default (Bridge)</option>
+                          <option value="host">host</option>
+                          <option value="none">none</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block font-medium text-ng-secondary">Command Override (optional)</label>
+                        <input
+                          value={depCommand}
+                          onChange={(e) => setDepCommand(e.target.value)}
+                          placeholder="e.g. tunnel --no-autoupdate run"
+                          className="glass-input w-full rounded-xl px-3 py-2 font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    {!depRouteVpn && depNetworkMode !== 'host' && depNetworkMode !== 'none' && (
+                      <div>
+                        <label className="mb-1 block font-medium text-ng-secondary">
+                          Additional Ports (host:container or host:container/udp, one per line)
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={depExtraPortsText}
+                          onChange={(e) => setDepExtraPortsText(e.target.value)}
+                          placeholder={'80:80\n443:443'}
+                          className="glass-input w-full rounded-xl p-2.5 font-mono"
+                        />
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block font-medium text-ng-secondary">
+                          Capabilities (cap_add, one per line)
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={depCapAddText}
+                          onChange={(e) => setDepCapAddText(e.target.value)}
+                          placeholder="NET_ADMIN"
+                          className="glass-input w-full rounded-xl p-2.5 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block font-medium text-ng-secondary">
+                          Devices (host:container, one per line)
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={depDevicesText}
+                          onChange={(e) => setDepDevicesText(e.target.value)}
+                          placeholder="/dev/net/tun:/dev/net/tun"
+                          className="glass-input w-full rounded-xl p-2.5 font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setDepUseGpu(!depUseGpu)}
+                      className="glass-well flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left"
+                    >
+                      <span className="min-w-0 flex-1 font-medium text-ng-primary">
+                        Enable NVIDIA GPU Passthrough (requires nvidia-container-toolkit)
+                      </span>
+                      <span className="neon-switch" data-checked={depUseGpu}>
+                        <span className="neon-switch-thumb" />
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="flex justify-end gap-2 pt-2">

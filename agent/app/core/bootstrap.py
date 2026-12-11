@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 
 import qrcode
 
-AGENT_VERSION = os.getenv("POS_AGENT_VERSION", "1.0.4")
+AGENT_VERSION = os.getenv("POS_AGENT_VERSION", "1.0.5")
 MIN_APP_VERSION = os.getenv("POS_MIN_APP_VERSION", "0.1.0")
 
 

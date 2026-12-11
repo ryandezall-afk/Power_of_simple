@@ -12,6 +12,7 @@ from typing import Any
 
 import docker
 from docker.errors import DockerException, NotFound
+from docker.types import DeviceRequest
 import yaml
 
 from app.core.config import create_docker_client
@@ -251,6 +252,11 @@ class DockerModule(AgentModule):
         env: list[str],
         restart_policy: str,
         route_via_vpn: bool,
+        network_mode: str | None = None,
+        cap_add: list[str] | None = None,
+        devices: list[str] | None = None,
+        command: str | None = None,
+        use_gpu: bool = False,
     ) -> bool:
         compose_path = HOST_SERVER_DIR / "docker-compose.yml"
         if not compose_path.exists():
@@ -268,12 +274,28 @@ class DockerModule(AgentModule):
         }
         if route_via_vpn:
             svc_def["network_mode"] = "service:gluetun"
+        elif network_mode:
+            svc_def["network_mode"] = network_mode
         elif ports_list:
             svc_def["ports"] = ports_list
+        if command:
+            svc_def["command"] = command
+        if cap_add:
+            svc_def["cap_add"] = cap_add
+        if devices:
+            svc_def["devices"] = devices
         if env:
             svc_def["environment"] = env
         if volumes:
             svc_def["volumes"] = volumes
+        if use_gpu:
+            svc_def["deploy"] = {
+                "resources": {
+                    "reservations": {
+                        "devices": [{"driver": "nvidia", "count": "all", "capabilities": ["gpu"]}]
+                    }
+                }
+            }
         block = yaml.safe_dump({name: svc_def}, sort_keys=False)
         indented = "\n".join(f"  {line}" if line else "" for line in block.splitlines())
         sep = "" if raw.endswith("\n") else "\n"
@@ -301,27 +323,41 @@ class DockerModule(AgentModule):
         bind_localhost = bool(payload.get("bind_localhost", True))
         bind_ip = "127.0.0.1" if bind_localhost else "0.0.0.0"
         route_via_vpn = bool(payload.get("route_via_vpn", False))
+        raw_net_mode = str(payload.get("network_mode") or "").strip()
         restart_policy = str(payload.get("restart_policy") or "unless-stopped")
         save_to_compose = bool(payload.get("save_to_compose", True))
         env = [str(x).strip() for x in (payload.get("env") or []) if "=" in str(x)]
         volumes = [str(x).strip() for x in (payload.get("volumes") or []) if ":" in str(x)]
+        cap_add = [
+            str(x).strip().upper()
+            for x in (payload.get("cap_add") or [])
+            if re.match(r"^[A-Za-z0-9_]+$", str(x).strip())
+        ]
+        devices = [str(x).strip() for x in (payload.get("devices") or []) if str(x).strip().startswith("/")]
+        command = str(payload.get("command") or "").strip() or None
+        use_gpu = bool(payload.get("use_gpu", False))
         raw_ports = payload.get("ports") or []
 
+        # Host/none/container network modes do not publish container ports.
+        skip_ports = route_via_vpn or raw_net_mode in ("host", "none") or raw_net_mode.startswith(("container:", "service:"))
         port_bindings: dict[str, Any] = {}
         exposed_ports: list[str] = []
         compose_ports: list[str] = []
-        if not route_via_vpn:
+        if not skip_ports:
             for item in raw_ports:
                 if not isinstance(item, dict):
                     continue
                 hp = str(item.get("host_port") or "").strip()
                 cp = str(item.get("container_port") or hp).strip()
                 proto = str(item.get("protocol") or "tcp").strip().lower()
+                if proto not in ("tcp", "udp"):
+                    proto = "tcp"
                 if hp.isdigit() and cp.isdigit():
                     key = f"{cp}/{proto}"
                     exposed_ports.append(key)
                     port_bindings[key] = (bind_ip, int(hp))
-                    compose_ports.append(f"{bind_ip}:{hp}:{cp}" if bind_localhost else f"{hp}:{cp}")
+                    suffix = f"/{proto}" if proto != "tcp" else ""
+                    compose_ports.append(f"{bind_ip}:{hp}:{cp}{suffix}" if bind_localhost else f"{hp}:{cp}{suffix}")
 
         self._ensure_host_volume_dirs(volumes)
 
@@ -337,6 +373,8 @@ class DockerModule(AgentModule):
             if route_via_vpn:
                 gluetun = client.containers.get("gluetun")
                 network_mode = f"container:{gluetun.id}"
+            elif raw_net_mode:
+                network_mode = raw_net_mode
             else:
                 # Attach to the same compose bridge network as pos-agent if present
                 try:
@@ -355,6 +393,14 @@ class DockerModule(AgentModule):
                 host_cfg_kwargs["network_mode"] = network_mode
             elif port_bindings:
                 host_cfg_kwargs["port_bindings"] = port_bindings
+            if cap_add:
+                host_cfg_kwargs["cap_add"] = cap_add
+            if devices:
+                host_cfg_kwargs["devices"] = devices
+            if use_gpu:
+                host_cfg_kwargs["device_requests"] = [
+                    DeviceRequest(count=-1, capabilities=[["gpu"]])
+                ]
 
             cpu_val = payload.get("cpu_limit")
             if cpu_val and float(cpu_val) > 0:
@@ -368,12 +414,13 @@ class DockerModule(AgentModule):
             created = client.api.create_container(
                 image=image,
                 name=name,
+                command=command,
                 environment=env or None,
                 ports=exposed_ports or None,
                 host_config=host_config,
             )
             new_c = client.containers.get(created["Id"])
-            if attach_net:
+            if attach_net and not network_mode:
                 try:
                     client.networks.get(attach_net).connect(new_c)
                 except Exception:
@@ -385,7 +432,18 @@ class DockerModule(AgentModule):
             if save_to_compose:
                 try:
                     compose_saved = self._append_to_compose(
-                        name, image, compose_ports, volumes, env, restart_policy, route_via_vpn
+                        name,
+                        image,
+                        compose_ports,
+                        volumes,
+                        env,
+                        restart_policy,
+                        route_via_vpn,
+                        network_mode=None if route_via_vpn else network_mode,
+                        cap_add=cap_add,
+                        devices=devices,
+                        command=command,
+                        use_gpu=use_gpu,
                     )
                 except Exception:
                     compose_saved = False

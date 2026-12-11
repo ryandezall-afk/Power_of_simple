@@ -516,11 +516,23 @@ class DockerModule(AgentModule):
                 )
                 if host_cfg.get(k) is not None
             }
+            # Container Env includes values baked in by the OLD image (e.g. POS_AGENT_VERSION).
+            # Re-applying them would override the new image's defaults and keep the old version.
+            image_env: set[str] = set()
+            try:
+                old_img = client.images.get(attrs.get("Image") or cur_image)
+                image_env = set((old_img.attrs.get("Config") or {}).get("Env") or [])
+            except Exception:
+                pass
+            user_env = [
+                e for e in (cfg.get("Env") or [])
+                if e not in image_env and not str(e).startswith("POS_AGENT_VERSION=")
+            ]
             networks = list(((attrs.get("NetworkSettings") or {}).get("Networks") or {}).keys())
             spec = {
                 "name": container.name,
                 "image": target_image,
-                "env": cfg.get("Env") or [],
+                "env": user_env,
                 "labels": cfg.get("Labels") or {},
                 "host_config": recreate_host_cfg,
                 "networks": networks,

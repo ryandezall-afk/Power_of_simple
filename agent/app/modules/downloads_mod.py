@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import os
 import time
@@ -606,6 +606,7 @@ class DownloadsModule(AgentModule):
                         if media_status == 5:
                             continue  # Already in library/available
                         title = f"{mtype.capitalize()} #{tmdb_id or req.get('id')}"
+                        tvdb_id = None
                         if tmdb_id:
                             try:
                                 det_r = await client.get(
@@ -615,6 +616,7 @@ class DownloadsModule(AgentModule):
                                 if det_r.status_code == 200:
                                     det = det_r.json()
                                     title = det.get("title") or det.get("name") or title
+                                    tvdb_id = (det.get("externalIds") or {}).get("tvdbId")
                             except Exception:
                                 pass
                         lib_match = await lib_index.match_item(title, is_anime_hint=(mtype == "tv"))
@@ -636,7 +638,7 @@ class DownloadsModule(AgentModule):
                         else:
                             target_arr = "sonarr" if mtype == "tv" else "radarr"
                             diag = f"Approved in Seerr — waiting for {target_arr.capitalize()} to grab a release."
-                            fix = {"action": "arr_search", "label": f"Search in {target_arr.capitalize()}", "source": target_arr, "payload": {}}
+                            fix = {"action": "arr_search", "label": f"Search in {target_arr.capitalize()}", "source": target_arr, "payload": {"tmdb_id": tmdb_id, "tvdb_id": tvdb_id, "title": title}}
                             if mtype == "movie" and tmdb_id is not None:
                                 rm = radarr_by_tmdb.get(int(tmdb_id))
                                 if rm and not rm.get("hasFile"):
@@ -871,6 +873,39 @@ class DownloadsModule(AgentModule):
                 return False, resp.status_code
         return False, last_code
 
+    async def _arr_targeted_search(self, source: str, url: str, headers: dict[str, str], payload: dict[str, Any]) -> tuple[bool, str] | None:
+        """Search for one specific title. Returns None to fall back to a global missing search."""
+        url = url.rstrip("/")
+        tmdb_id, tvdb_id = payload.get("tmdb_id"), payload.get("tvdb_id")
+        title = str(payload.get("title") or "item")
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                if source == "radarr" and tmdb_id:
+                    r = await client.get(f"{url}/api/v3/movie", headers=headers, params={"tmdbId": tmdb_id})
+                    movies = r.json() if r.status_code == 200 else []
+                    if not movies:
+                        return False, f"'{title}' is not in Radarr yet. Check that Seerr is connected to Radarr."
+                    movie = movies[0]
+                    if movie.get("monitored") is False:
+                        movie["monitored"] = True
+                        await client.put(f"{url}/api/v3/movie/{movie['id']}", headers=headers, json=movie)
+                    cmd = {"name": "MoviesSearch", "movieIds": [movie["id"]]}
+                elif source == "sonarr" and (tvdb_id or title):
+                    series = []
+                    if tvdb_id:
+                        r = await client.get(f"{url}/api/v3/series", headers=headers, params={"tvdbId": tvdb_id})
+                        series = r.json() if r.status_code == 200 else []
+                    if not series:
+                        return False, f"'{title}' is not in Sonarr yet. Check that Seerr is connected to Sonarr."
+                    cmd = {"name": "SeriesSearch", "seriesId": series[0]["id"]}
+                else:
+                    return None
+                resp = await client.post(f"{url}/api/v3/command", headers=headers, json=cmd)
+                ok = resp.status_code in (200, 201, 202)
+                return ok, (f"Started {source.capitalize()} search for '{title}'." if ok else f"Search failed ({resp.status_code}).")
+        except Exception as exc:
+            return False, f"{source.capitalize()} search failed: {exc}"
+
     async def perform_action(self, action: str, payload: dict[str, Any]) -> ActionResult:
         source = str(payload.get("source") or "qbittorrent").lower()
         item_id = str(payload.get("hashes") or payload.get("id") or "")
@@ -900,6 +935,10 @@ class DownloadsModule(AgentModule):
                 return ActionResult(ok=False, module=self.id, action=action, message=f"{source.capitalize()} is not configured.")
             headers = {"X-Api-Key": api_key, "Host": "localhost"}
             if action in ("arr_rescan", "arr_search"):
+                if action == "arr_search":
+                    targeted = await self._arr_targeted_search(source, url, headers, payload)
+                    if targeted is not None:
+                        return ActionResult(ok=targeted[0], module=self.id, action=action, message=targeted[1])
                 cmd = "DownloadedMoviesScan" if (source == "radarr" and action == "arr_rescan") else "DownloadedEpisodesScan" if action == "arr_rescan" else ("MoviesSearch" if source == "radarr" else "MissingEpisodeSearch")
                 if action == "arr_search" and source == "radarr":
                     cmd = "MissingMoviesSearch"
@@ -1061,3 +1100,4 @@ class DownloadsModule(AgentModule):
                 action=action,
                 message=f"Unsupported downloads action: {action}",
             )
+

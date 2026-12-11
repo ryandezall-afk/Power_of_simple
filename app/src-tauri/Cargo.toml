@@ -1,6 +1,6 @@
 [package]
 name = "power-of-simple"
-version = "1.0.7"
+version = "1.0.8"
 description = "Cross-platform server monitor and control app"
 authors = ["Power of Simple"]
 license = "AGPL-3.0"

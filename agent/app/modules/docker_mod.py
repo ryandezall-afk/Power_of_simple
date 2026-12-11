@@ -104,8 +104,6 @@ class DockerModule(AgentModule):
             )
         try:
             containers = client.containers.list(all=True)
-            gluetun_ids = {c.id for c in containers if c.name == "gluetun"}
-            gluetun_short_ids = {c.short_id for c in containers if c.name == "gluetun"}
             running = sum(1 for c in containers if c.status == "running")
             return CapabilityItem(
                 id=self.id,
@@ -236,7 +234,7 @@ class DockerModule(AgentModule):
             if host_path.startswith(HOST_SERVER_REAL_PREFIX + "/"):
                 rel = host_path[len(HOST_SERVER_REAL_PREFIX) + 1 :]
                 mapped = (HOST_SERVER_DIR / rel).resolve()
-                if str(mapped).startswith(str(HOST_SERVER_DIR.resolve())):
+                if mapped.is_relative_to(HOST_SERVER_DIR.resolve()):
                     mapped.mkdir(parents=True, exist_ok=True)
                     try:
                         os.chmod(mapped, 0o777)
@@ -429,6 +427,7 @@ class DockerModule(AgentModule):
             new_c.reload()
 
             compose_saved = False
+            compose_error = ""
             if save_to_compose:
                 try:
                     compose_saved = self._append_to_compose(
@@ -445,12 +444,15 @@ class DockerModule(AgentModule):
                         command=command,
                         use_gpu=use_gpu,
                     )
-                except Exception:
+                except Exception as exc:
                     compose_saved = False
+                    compose_error = str(exc)
 
             msg = f"Deployed '{name}' ({new_c.status})."
             if compose_saved:
                 msg += " Saved to docker-compose.yml."
+            elif compose_error:
+                msg += f" Warning: could not save to docker-compose.yml ({compose_error})."
             return ActionResult(
                 ok=True,
                 module=self.id,
@@ -506,7 +508,11 @@ class DockerModule(AgentModule):
             host_cfg = attrs.get("HostConfig") or {}
             recreate_host_cfg = {
                 k: host_cfg[k]
-                for k in ("Binds", "PortBindings", "RestartPolicy", "NetworkMode", "Devices", "Privileged", "ExtraHosts")
+                for k in (
+                    "Binds", "PortBindings", "RestartPolicy", "NetworkMode", "Devices", "Privileged",
+                    "ExtraHosts", "CapAdd", "CapDrop", "Memory", "MemorySwap", "CpuPeriod", "CpuQuota",
+                    "NanoCpus", "Dns", "DeviceRequests", "GroupAdd", "SecurityOpt", "ShmSize", "Tmpfs", "Init",
+                )
                 if host_cfg.get(k) is not None
             }
             networks = list(((attrs.get("NetworkSettings") or {}).get("Networks") or {}).keys())
@@ -651,20 +657,34 @@ class DockerModule(AgentModule):
                     mem_limit=hc.get("Memory") or 0,
                     cpu_period=hc.get("CpuPeriod") or 0,
                     cpu_quota=hc.get("CpuQuota") or 0,
+                    memswap_limit=hc.get("MemorySwap") or None,
+                    device_requests=hc.get("DeviceRequests"),
+                    dns=hc.get("Dns"),
+                    cap_drop=hc.get("CapDrop"),
+                    extra_hosts=hc.get("ExtraHosts"),
                 )
+                # Rename the old container aside so it can be restored if recreation fails.
+                backup_name = f"{cname}-pos-old"
                 container.stop(timeout=10)
+                container.rename(backup_name)
+                try:
+                    created = client.api.create_container(
+                        image=image,
+                        name=cname,
+                        environment=new_env,
+                        ports=list((cfg.get("ExposedPorts") or {}).keys()) or None,
+                        volumes=list((cfg.get("Volumes") or {}).keys()) or None,
+                        command=cfg.get("Cmd"),
+                        entrypoint=cfg.get("Entrypoint"),
+                        labels=cfg.get("Labels"),
+                        host_config=host_config,
+                    )
+                except Exception:
+                    container.rename(cname)
+                    if was_running:
+                        container.start()
+                    raise
                 container.remove()
-                created = client.api.create_container(
-                    image=image,
-                    name=cname,
-                    environment=new_env,
-                    ports=list((cfg.get("ExposedPorts") or {}).keys()) or None,
-                    volumes=list((cfg.get("Volumes") or {}).keys()) or None,
-                    command=cfg.get("Cmd"),
-                    entrypoint=cfg.get("Entrypoint"),
-                    labels=cfg.get("Labels"),
-                    host_config=host_config,
-                )
                 new_c = client.containers.get(created["Id"])
                 if primary_net and primary_net not in ("bridge", "host", "none") and not str(hc.get("NetworkMode", "")).startswith("service:"):
                     try:

@@ -575,6 +575,9 @@ class StorageModule(AgentModule):
                                 elif entry.is_file(follow_symlinks=False):
                                     scanned += 1
                                     st = entry.stat(follow_symlinks=False)
+                                    if not st.st_ino:
+                                        # On Windows DirEntry.stat() omits inode data; fetch a full stat.
+                                        st = os.stat(entry.path, follow_symlinks=False)
                                     ino = (st.st_dev, st.st_ino)
                                     if st.st_size >= 1 * 1024 * 1024:
                                         by_size.setdefault(st.st_size, []).append((p, st.st_size, ino))

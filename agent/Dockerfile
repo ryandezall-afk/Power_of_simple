@@ -21,7 +21,7 @@ RUN pip install --no-cache-dir --upgrade pip \
 # =============================================================================
 FROM python:3.12-slim AS runtime
 
-ARG AGENT_VERSION=0.1.22
+ARG AGENT_VERSION=1.0.6
 
 LABEL org.opencontainers.image.title="pos-agent" \
       org.opencontainers.image.description="Power of Simple — Universal Zero-Config Server Agent" \

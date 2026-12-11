@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from app.core.auth import authenticate_websocket, get_session_user_from_request, require_admin, require_auth, set_auth_manager, verify_token
+from app.core.auth import authenticate_websocket, get_session_user_from_request, require_admin, require_auth, set_auth_manager
 from app.core.auth_users import AuthManager
 from app.core.bootstrap import AGENT_VERSION, MIN_APP_VERSION, print_first_boot_banner
 from app.core.config import Settings, get_settings

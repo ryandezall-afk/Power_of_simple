@@ -8,8 +8,10 @@ Monitor live host telemetry, manage Docker containers, explore storage drives, c
 
 ## Table of Contents
 
+- [Screenshots](#screenshots)
 - [Features](#features)
 - [Architecture](#architecture)
+- [Security Model & Hardening](#security-model--hardening)
 - [Client Downloads & Platforms](#client-downloads--platforms)
 - [2-Minute Server Quick Start](#2-minute-server-quick-start)
 - [`pos-agent` Environment Variables & Volumes](#pos-agent-environment-variables--volumes)
@@ -17,6 +19,17 @@ Monitor live host telemetry, manage Docker containers, explore storage drives, c
 - [Troubleshooting](#troubleshooting)
 - [Demo Mode, Privacy & Bug Reports](#demo-mode-privacy--bug-reports)
 - [License](#license)
+
+---
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/dashboard.jpg" width="23%" alt="Dashboard with live CPU, RAM and health" />
+  <img src="docs/screenshots/apps.jpg" width="23%" alt="Apps and containers manager" />
+  <img src="docs/screenshots/deploy.jpg" width="23%" alt="1-click container deploy wizard" />
+  <img src="docs/screenshots/storage.jpg" width="23%" alt="Storage explorer" />
+</p>
 
 ---
 
@@ -52,6 +65,28 @@ Monitor live host telemetry, manage Docker containers, explore storage drives, c
 
 - **Zero Cloud Relay:** Your app talks directly to your `pos-agent` container over LAN, Tailscale/WireGuard, or your own reverse proxy.
 - **Safe by Design:** `/var/run/docker.sock` stays inside `pos-agent` on the server and is never exposed over TCP.
+
+---
+
+## Security Model & Hardening
+
+> [!WARNING]
+> `pos-agent` needs access to the Docker socket (`/var/run/docker.sock`). Anyone who can control the Docker daemon can effectively gain **root on the host**. Treat your `POS_API_KEY` like a root password.
+
+**How it works**
+- **Authentication:** Every API and WebSocket request requires your Bearer API key (auto-generated on first boot and stored in `/config/config.json`). Pairing is done via a first-boot QR code.
+- **No cloud, no telemetry:** The app connects directly to your server. There are no developer-run relays, analytics, or ads (see the [Privacy Policy](./PRIVACY_POLICY.md)).
+- **Docker socket stays local:** The socket is only mounted into the `pos-agent` container and is never exposed over TCP; clients only talk to the agent's authenticated HTTP/WebSocket API on port `8420`.
+- **Sanitized diagnostics:** Support Diagnostics redacts API keys, tokens, URLs, IPs, and hostnames.
+
+**Recommended hardening**
+1. **Never expose port `8420` directly to the public internet over plain HTTP.** Use **Tailscale / WireGuard**, or a reverse proxy with valid HTTPS (see [Remote Access](#remote-access--platform-guides)).
+2. **Keep it on a trusted network:** Bind or firewall port `8420` to your LAN/VPN interface only.
+3. **Protect your API key:** Don't commit it to git, share it in screenshots, or paste it in public issues. Rotate it by setting a new `POS_API_KEY` (or deleting `/config/config.json`) and running `docker compose up -d`.
+4. **Mount only what you need:** Keep `/media` read-only (`:ro`) and only mount the folders the agent actually needs.
+5. **Keep updated:** Pull the latest `pos-agent` image and app releases regularly.
+
+**Reporting vulnerabilities:** Please do **not** open a public issue. Follow [SECURITY.md](./SECURITY.md) and use GitHub Security Advisories.
 
 ---
 

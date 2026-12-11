@@ -46,6 +46,7 @@ export function normalizeAgentUrl(raw: string): string {
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+const LONG_OPERATION_TIMEOUT_MS = 120_000;
 
 export class AgentUnreachableError extends Error {
   readonly isTimeout: boolean;
@@ -396,17 +397,23 @@ export class AgentClient {
 
   downloadsCleanupPreview(path?: string): Promise<DownloadsCleanupPreview> {
     const qs = path ? `?path=${encodeURIComponent(path)}` : '';
-    return this.request(`/api/storage/downloads-cleanup-preview${qs}`);
+    return this.request(`/api/storage/downloads-cleanup-preview${qs}`, {
+      timeoutMs: LONG_OPERATION_TIMEOUT_MS,
+    });
   }
 
   downloadsQueueScan(path?: string): Promise<DownloadsQueueScanResponse> {
     const qs = path ? `?path=${encodeURIComponent(path)}` : '';
-    return this.request(`/api/downloads/scan${qs}`);
+    return this.request(`/api/downloads/scan${qs}`, {
+      timeoutMs: LONG_OPERATION_TIMEOUT_MS,
+    });
   }
 
   storageDuplicatesPreview(path?: string): Promise<DuplicatesPreviewResponse> {
     const qs = path ? `?path=${encodeURIComponent(path)}` : '';
-    return this.request(`/api/storage/duplicates-preview${qs}`);
+    return this.request(`/api/storage/duplicates-preview${qs}`, {
+      timeoutMs: LONG_OPERATION_TIMEOUT_MS,
+    });
   }
 
   getPathSettings(): Promise<{ media_dirs: string[]; downloads_dir: string | null; storage_roots: string[] }> {
@@ -600,6 +607,7 @@ export class AgentClient {
     return this.request(`/api/modules/${encodeURIComponent(module)}/actions/${encodeURIComponent(action)}`, {
       method: 'POST',
       body: JSON.stringify({ payload }),
+      timeoutMs: module === 'docker' ? LONG_OPERATION_TIMEOUT_MS : undefined,
     });
   }
 

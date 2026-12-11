@@ -12,7 +12,7 @@ export { isNativeTauriApp };
 export const GITHUB_REPO = 'ryandezall-afk/Power_of_simple';
 export const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
 export const CURRENT_APP_VERSION: string =
-  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.1';
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.3';
 
 export type DevicePlatform = DeviceOS;
 

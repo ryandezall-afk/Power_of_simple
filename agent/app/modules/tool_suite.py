@@ -438,6 +438,125 @@ async def _arr_get(client: httpx.AsyncClient, base: str, ver: str, headers: dict
     return None
 
 
+# ---- Sonarr/Radarr quality profile helpers ----
+# The /qualityprofile API needs: a name, at least one allowed quality, and a `cutoff`
+# that is the id of an allowed quality (or group). The raw schema exposes `cutoff` as a
+# bare number, which is meaningless to users, so we present qualities by name.
+
+_QP_QUALITY_PREFIX = "__quality__."
+_QP_DEFAULT_OFF = {
+    "unknown", "workprint", "cam", "telesync", "telecine", "regional", "dvdscr", "raw-hd", "br-disk",
+}
+
+
+def _arr_qp_entry(it: dict[str, Any]) -> tuple[Any, str]:
+    q = it.get("quality")
+    if isinstance(q, dict):
+        return q.get("id"), str(q.get("name") or q.get("id"))
+    return it.get("id"), str(it.get("name") or it.get("id"))
+
+
+def _arr_qp_fields(item: dict[str, Any]) -> list[dict[str, Any]]:
+    items = [it for it in (item.get("items") or []) if isinstance(it, dict)]
+    is_new = not item.get("id")
+    entries = []
+    for it in items:
+        eid, name = _arr_qp_entry(it)
+        allowed = bool(it.get("allowed"))
+        if is_new and not any(bool(x.get("allowed")) for x in items):
+            allowed = name.lower() not in _QP_DEFAULT_OFF
+        entries.append((eid, name, allowed))
+    allowed_entries = [e for e in entries if e[2]]
+    cutoff_name = ""
+    for eid, name, allowed in allowed_entries:
+        if eid == item.get("cutoff"):
+            cutoff_name = name
+    if not cutoff_name and allowed_entries:
+        cutoff_name = allowed_entries[-1][1]  # highest allowed quality
+
+    fields: list[dict[str, Any]] = [
+        {"key": "name", "label": "Profile Name", "type": "text", "value": item.get("name") or "", "help": "Required."},
+        {
+            "key": "upgradeAllowed", "label": "Upgrades Allowed", "type": "boolean",
+            "value": True if is_new else bool(item.get("upgradeAllowed")),
+            "help": "Keep upgrading files until the cutoff quality is met.",
+        },
+        {
+            "key": "cutoff", "label": "Upgrade Until Quality (Cutoff)", "type": "select",
+            "value": cutoff_name, "options": [e[1] for e in entries],
+            "help": "Must be one of the allowed qualities below; otherwise the highest allowed is used.",
+        },
+    ]
+    for key, label, help_ in (
+        ("minFormatScore", "Minimum Custom Format Score", "Releases scoring below this are rejected."),
+        ("cutoffFormatScore", "Upgrade Until Custom Format Score", "Stop upgrading once this score is reached."),
+        ("minUpgradeFormatScore", "Minimum Custom Format Score Increment", "Smallest score gain required to upgrade (at least 1)."),
+    ):
+        if key in item:
+            val = item.get(key)
+            fields.append({"key": key, "label": label, "type": "number", "value": val if isinstance(val, (int, float)) else 0, "help": help_})
+    for eid, name, allowed in entries:
+        fields.append({"key": f"{_QP_QUALITY_PREFIX}{eid}", "label": f"Allow: {name}", "type": "boolean", "value": allowed})
+    return fields
+
+
+def _arr_qp_split(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[int, bool]]:
+    clean: dict[str, Any] = {}
+    qmap: dict[int, bool] = {}
+    for k, v in payload.items():
+        if isinstance(k, str) and k.startswith(_QP_QUALITY_PREFIX):
+            try:
+                qmap[int(k[len(_QP_QUALITY_PREFIX):])] = bool(v)
+            except ValueError:
+                pass
+        else:
+            clean[k] = v
+    return clean, qmap
+
+
+def _arr_qp_finalize(body: dict[str, Any], qmap: dict[int, bool]) -> str | None:
+    """Apply quality toggles and validate a profile body in place. Returns an error message or None."""
+    name = str(body.get("name") or "").strip()
+    if not name:
+        return "Profile name is required."
+    body["name"] = name
+    items = [it for it in (body.get("items") or []) if isinstance(it, dict)]
+    if qmap:
+        for it in items:
+            eid, _ = _arr_qp_entry(it)
+            if eid in qmap:
+                it["allowed"] = qmap[eid]
+                for sub in it.get("items") or []:
+                    if isinstance(sub, dict):
+                        sub["allowed"] = qmap[eid]
+    allowed = [_arr_qp_entry(it) for it in items if it.get("allowed")]
+    if not allowed:
+        return "Select at least one allowed quality."
+    cutoff = body.get("cutoff")
+    cutoff_id: Any = None
+    if isinstance(cutoff, (int, float)) and not isinstance(cutoff, bool):
+        cutoff_id = int(cutoff)
+    elif isinstance(cutoff, str) and cutoff.strip().isdigit():
+        cutoff_id = int(cutoff.strip())
+    elif isinstance(cutoff, str):
+        for eid, ename in allowed:
+            if ename == cutoff:
+                cutoff_id = eid
+    if cutoff_id not in [eid for eid, _ in allowed]:
+        cutoff_id = allowed[-1][0]
+    body["cutoff"] = cutoff_id
+    body["upgradeAllowed"] = bool(body.get("upgradeAllowed"))
+    for k in ("minFormatScore", "cutoffFormatScore", "minUpgradeFormatScore"):
+        if k in body:
+            try:
+                body[k] = int(float(body[k]))
+            except (TypeError, ValueError):
+                body[k] = 0
+    if "minUpgradeFormatScore" in body and body["minUpgradeFormatScore"] < 1:
+        body["minUpgradeFormatScore"] = 1
+    return None
+
+
 def _arr_format_collection_item(sec_id: str, item: dict[str, Any]) -> dict[str, Any]:
     iid = str(item.get("id", ""))
     title = (
@@ -499,7 +618,7 @@ def _arr_format_collection_item(sec_id: str, item: dict[str, Any]) -> dict[str, 
         "subtitle": " · ".join(subtitle_parts),
         "enabled": enabled,
         "badges": badges,
-        "fields": _arr_item_fields(item),
+        "fields": _arr_qp_fields(item) if sec_id == "qualityprofile" else _arr_item_fields(item),
         "raw": item,
     }
 
@@ -873,6 +992,9 @@ async def _arr_mutate_item(
     async with httpx.AsyncClient(timeout=12.0) as client:
         if op == "create":
             req_payload = dict(payload)
+            qmap: dict[int, bool] = {}
+            if section_id == "qualityprofile":
+                req_payload, qmap = _arr_qp_split(req_payload)
             if isinstance(req_payload.get("raw"), dict):
                 body = dict(req_payload["raw"])
             else:
@@ -883,6 +1005,10 @@ async def _arr_mutate_item(
                     body = req_payload
             if body.get("id") in (0, "", None):
                 body.pop("id", None)
+            if section_id == "qualityprofile":
+                qp_err = _arr_qp_finalize(body, qmap)
+                if qp_err:
+                    return {"ok": False, "message": qp_err}
             if section_id == "releaseprofile":
                 for list_k in ("required", "ignored"):
                     v = body.get(list_k)
@@ -911,7 +1037,14 @@ async def _arr_mutate_item(
         if cur_r.status_code != 200:
             return {"ok": False, "message": f"Item #{item_id} not found (HTTP {cur_r.status_code})"}
         current = cur_r.json()
+        upd_qmap: dict[int, bool] = {}
+        if section_id == "qualityprofile":
+            payload, upd_qmap = _arr_qp_split(payload)
         merged = payload.get("raw") if isinstance(payload.get("raw"), dict) else _apply_arr_item_updates(current, payload)
+        if section_id == "qualityprofile" and op == "update":
+            qp_err = _arr_qp_finalize(merged, upd_qmap)
+            if qp_err:
+                return {"ok": False, "message": qp_err}
 
         if op == "test":
             r = await client.post(f"{base}/api/{ver}{path}/test", headers=headers, json=merged)

@@ -72,7 +72,11 @@ export function ToolSettingsSuite({
     setLoading(true);
     setError(null);
     try {
-      const res = await client.toolSettings(serviceId);
+      const raw = await client.toolSettings(serviceId);
+      // Docker runtime/env/volumes live in the Container tab (merged duplicates).
+      const dup = ['docker_runtime', 'docker_env', 'docker_mounts'];
+      const kept = raw.sections.filter((s) => !dup.includes(s.id));
+      const res = kept.length > 0 ? { ...raw, sections: kept } : raw;
       setSuite(res);
       if (res.sections.length > 0) {
         const nextId =
@@ -320,6 +324,7 @@ export function ToolSettingsSuite({
             type={isPassword && !revealed ? 'password' : field.type === 'number' ? 'number' : 'text'}
             step={field.type === 'number' ? 'any' : undefined}
             value={String(val ?? '')}
+            required={field.key === 'name' && Boolean(editingItem)}
             onChange={(e) =>
               onChange(
                 field.key,
@@ -683,11 +688,11 @@ export function ToolSettingsSuite({
 
       {/* Item Edit / Create Modal */}
       {editingItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="glass-panel flex max-h-[88vh] w-full max-w-2xl flex-col rounded-2xl p-5">
-            <div className="mb-4 flex items-center justify-between gap-2 border-b border-ng-subtle pb-3">
-              <div>
-                <h4 className="text-sm font-bold text-ng-primary">
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-[max(0.5rem,env(safe-area-inset-top))] backdrop-blur-sm sm:items-center sm:p-4">
+          <div className="glass-panel flex max-h-[92vh] max-h-[92dvh] w-full min-w-0 max-w-2xl flex-col overflow-hidden rounded-2xl p-4 sm:p-5">
+            <div className="mb-4 flex flex-wrap items-start justify-between gap-2 border-b border-ng-subtle pb-3">
+              <div className="min-w-0 flex-1">
+                <h4 className="break-words text-sm font-bold text-ng-primary">
                   {editingItem.isNew ? `Add ${activeSection?.label}` : `Edit: ${editingItem.item.title}`}
                 </h4>
                 <p className="text-[11px] text-ng-muted">
@@ -732,7 +737,7 @@ export function ToolSettingsSuite({
                   </select>
                 </div>
               )}
-              <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+              <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden pr-1">
                 {itemRawMode ? (
                   <textarea
                     value={itemRawText}
@@ -741,7 +746,7 @@ export function ToolSettingsSuite({
                     className="glass-input w-full rounded-xl p-3 font-mono text-xs leading-relaxed"
                   />
                 ) : (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 [&>*]:min-w-0">
                     {editingItem.item.fields.map((f) =>
                       renderField(f, itemForm, (k, v) =>
                         setItemForm((prev) => ({ ...prev, [k]: v }))

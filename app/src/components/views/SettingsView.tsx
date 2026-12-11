@@ -32,6 +32,7 @@ import { buildSupportDiagnostics } from '../../lib/diagnostics';
 import { getAppPlatform, getDistChannel, platformFeatures } from '../../lib/platform';
 import { encodeSignInQrPayload } from '../../lib/storage';
 import type { ResolvedTheme, ThemePreference } from '../../lib/theme';
+import { useTextSize, type TextSizePreference } from '../../lib/textSize';
 import {
   CURRENT_APP_VERSION,
   detectPlatform,
@@ -165,6 +166,7 @@ export function SettingsView({
 
   const activeServer = servers.find((s) => s.id === activeServerId) ?? null;
   const platformLabel = platformDisplayName(detectPlatform());
+  const { preference: textSizePreference, setPreference: setTextSizePreference } = useTextSize();
 
   const handleInstallNow = async () => {
     if (!platformFeatures.supportsSelfUpdateUI() || !updateInfo) return;
@@ -333,6 +335,40 @@ export function SettingsView({
                 </div>
                 <p className="mt-2 text-[11px] text-ng-muted">
                   Currently rendering <span className="font-semibold text-ng-primary">{resolvedTheme}</span> mode.
+                </p>
+              </div>
+
+              <div>
+                <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-ng-muted">
+                  Text Size
+                </h3>
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+                  {[
+                    { id: 'system' as TextSizePreference, label: 'Follow System' },
+                    { id: 'small' as TextSizePreference, label: 'Small' },
+                    { id: 'default' as TextSizePreference, label: 'Default' },
+                    { id: 'large' as TextSizePreference, label: 'Large' },
+                    { id: 'xlarge' as TextSizePreference, label: 'Extra Large' },
+                  ].map((opt) => {
+                    const active = textSizePreference === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setTextSizePreference(opt.id)}
+                        className={`rounded-xl border p-3 text-xs font-semibold transition ${
+                          active
+                            ? 'border-[#8B5CF6]/60 bg-[#8B5CF6]/15 text-ng-primary shadow-[0_0_16px_rgba(139,92,246,0.2)]'
+                            : 'glass-well text-ng-secondary hover:text-ng-primary'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-2 text-[11px] text-ng-muted">
+                  Follow System uses your device's text size setting.
                 </p>
               </div>
 

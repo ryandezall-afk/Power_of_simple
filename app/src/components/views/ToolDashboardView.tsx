@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Box,
   Check,
+  ChevronDown,
   CheckCircle2,
   Copy,
   ExternalLink,
@@ -17,10 +18,8 @@ import {
   RotateCw,
   Save,
   Search,
-  Server,
   Settings,
   ShieldCheck,
-  SlidersHorizontal,
   Sparkles,
   Square,
   Terminal,
@@ -53,7 +52,27 @@ interface ToolDashboardViewProps {
   onActionResult: (res: ActionResult) => void;
 }
 
-type DetailTab = 'api' | 'settings' | 'system' | 'connections' | 'resources' | 'env' | 'logs';
+type DetailTab = 'api' | 'settings' | 'connections' | 'container' | 'logs';
+
+function CollapseCard({
+  title,
+  defaultOpen,
+  children,
+}: {
+  title: string;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <details open={defaultOpen} className="glass-panel group w-full min-w-0 max-w-full overflow-hidden rounded-2xl">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-sm font-bold text-ng-primary [&::-webkit-details-marker]:hidden">
+        <span className="min-w-0 truncate">{title}</span>
+        <ChevronDown className="h-4 w-4 shrink-0 text-ng-muted transition group-open:rotate-180" />
+      </summary>
+      <div className="min-w-0 max-w-full space-y-4 px-4 pb-4">{children}</div>
+    </details>
+  );
+}
 
 export function ToolDashboardView({
   client,
@@ -94,6 +113,7 @@ export function ToolDashboardView({
   const [connError, setConnError] = useState<string | null>(null);
   const [showApiKey, setShowApiKey] = useState(false);
   const [copiedKey, setCopiedKey] = useState(false);
+  const [copiedLink, setCopiedLink] = useState<string | null>(null);
   const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
   const [editingConn, setEditingConn] = useState<ServiceConnectionItem | null>(null);
   const [editHost, setEditHost] = useState('');
@@ -281,148 +301,141 @@ export function ToolDashboardView({
   });
 
   const running = container?.state === 'running';
+  const browserUrl = externalUrl || service.url || '';
+  const internalPort = container?.ports?.[0]?.match(/\d+/)?.[0];
+  const internalLink =
+    service.internal_url || (container ? `http://${container.name}${internalPort ? `:${internalPort}` : ''}` : '');
+  const copyLink = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedLink(key);
+      setTimeout(() => setCopiedLink(null), 2000);
+    } catch {
+      // clipboard unavailable
+    }
+  };
 
   return (
-    <div className="space-y-5">
-      {/* Organized 2-Row Container Header */}
-      <div className="glass-panel rounded-2xl p-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex min-w-0 flex-1 items-center gap-3">
-            <BackButton onClick={onBack} title="Back to Apps & Containers" />
-            <div className="glass-well flex h-11 w-11 shrink-0 items-center justify-center rounded-xl">
-              <AppIcon name={service.id || service.name} size="lg" isContainer={Boolean(container)} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate text-lg font-bold tracking-tight text-ng-primary">{service.name}</h2>
-                {data && (
-                  <span className="rounded-md bg-[#8B5CF6]/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-[#8B5CF6] dark:text-violet-300">
-                    {data.adapter}
-                  </span>
-                )}
-              </div>
-              <p className="truncate font-mono text-[11px] text-ng-muted">
-                {container?.image || service.description || service.url}
-              </p>
-              {(externalUrl || service.url || service.internal_url) && (
-                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px]">
-                  {(externalUrl || service.url) && (
-                    <span className="glass-well inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-ng-secondary">
-                      <span className="font-sans font-semibold text-[#8B5CF6] dark:text-[#00F0FF]">Browser:</span>
-                      {externalUrl || service.url}
-                    </span>
-                  )}
-                  {service.internal_url && (
-                    <span className="glass-well inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-ng-muted">
-                      <span className="font-sans font-semibold text-emerald-600 dark:text-emerald-400">Internal:</span>
-                      {service.internal_url}
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
+    <div className="w-full min-w-0 max-w-full space-y-5 overflow-x-hidden">
+      {/* Container Header: 3 stacked rows */}
+      <div className="glass-panel w-full min-w-0 max-w-full space-y-3 overflow-hidden rounded-2xl p-3 sm:p-4">
+        {/* Row 1: back + logo + name + image tag */}
+        <div className="flex min-w-0 max-w-full items-center gap-2.5">
+          <BackButton onClick={onBack} title="Back to Apps & Containers" />
+          <div className="glass-well flex h-11 w-11 shrink-0 items-center justify-center rounded-xl">
+            <AppIcon name={service.id || service.name} size="lg" isContainer={Boolean(container)} />
           </div>
-
-          {container && (
-            <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
-                  running
-                    ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-                    : 'border-ng-subtle glass-well text-ng-muted'
-                }`}
-              >
-                <span className={`h-1.5 w-1.5 rounded-full ${running ? 'bg-emerald-400 shadow-[0_0_6px_#10B981]' : 'bg-slate-400'}`} />
-                {container.state}
-                {container.uptime ? ` · ${container.uptime}` : ''}
-              </span>
-              {container.vpn_routed ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
-                  <ShieldCheck className="h-3 w-3" /> ProtonVPN
-                </span>
-              ) : (
-                <span className="glass-well rounded-full px-2.5 py-1 text-[11px] font-medium text-ng-muted">
-                  LAN Direct
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-center gap-2">
+              <h2 className="min-w-0 truncate text-base font-bold tracking-tight text-ng-primary sm:text-lg">{service.name}</h2>
+              {data && (
+                <span className="hidden shrink-0 rounded-md bg-[#8B5CF6]/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-[#8B5CF6] dark:text-violet-300 min-[400px]:inline">
+                  {data.adapter}
                 </span>
               )}
             </div>
-          )}
+            <p className="block max-w-full truncate font-mono text-[11px] text-ng-muted" title={container?.image || service.description || service.url}>
+              {container?.image || service.description || service.url}
+            </p>
+          </div>
         </div>
 
-        {/* Action Bar Row */}
-        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-ng-subtle pt-3">
-          <div className="flex flex-wrap items-center gap-2">
+        {/* Row 2: status + connection + Open Web UI */}
+        {(container || externalUrl || service.url) && (
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border-t border-ng-subtle pt-3">
             {container && (
-              !running ? (
-                <button
-                  disabled={busyAction !== null}
-                  onClick={() => handleContainerAction('start')}
-                  className="btn-neon-emerald inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
+              <>
+                <span
+                  className={`inline-flex min-w-0 shrink items-center gap-1.5 truncate rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                    running
+                      ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                      : 'border-ng-subtle glass-well text-ng-muted'
+                  }`}
                 >
-                  <Play className="h-3.5 w-3.5" /> Start
-                </button>
-              ) : (
-                <>
-                  <button
-                    disabled={busyAction !== null}
-                    onClick={() => handleContainerAction('restart')}
-                    className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
-                  >
-                    <RotateCw className="h-3.5 w-3.5" /> Restart
-                  </button>
-                  <button
-                    disabled={busyAction !== null}
-                    onClick={() => setConfirmStopContainer(true)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#FF2A85]/35 bg-[#FF2A85]/12 px-3 py-1.5 text-xs font-semibold text-[#FF2A85] transition hover:bg-[#FF2A85]/20 disabled:opacity-50"
-                  >
-                    <Square className="h-3.5 w-3.5" /> Stop
-                  </button>
-                </>
-              )
+                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${running ? 'bg-emerald-400 shadow-[0_0_6px_#10B981]' : 'bg-slate-400'}`} />
+                  <span className="truncate">{container.state}</span>
+                </span>
+                {container.vpn_routed ? (
+                  <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-500/30 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
+                    <ShieldCheck className="h-3 w-3" /> ProtonVPN
+                  </span>
+                ) : (
+                  <span className="glass-well shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium text-ng-muted">
+                    LAN Direct
+                  </span>
+                )}
+              </>
             )}
-            {container && container.name !== 'power-of-simple-agent' && (
-              <button
-                disabled={busyAction !== null}
-                onClick={() => setConfirmDeleteContainer(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/12 px-3 py-1.5 text-xs font-semibold text-rose-500 transition hover:bg-rose-500/20 disabled:opacity-50"
-                title="Delete Container"
-              >
-                <Trash2 className="h-3.5 w-3.5" /> Delete
-              </button>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={onEdit}
-              className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
-            >
-              <KeyRound className="h-3.5 w-3.5 text-[#8B5CF6] dark:text-[#00F0FF]" />
-              Service Config
-            </button>
             {(externalUrl || service.url) && (
               <a
                 href={externalUrl || service.url}
                 target="_blank"
                 rel="noreferrer"
-                className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold"
+                className="btn-neon ml-auto inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold"
               >
                 Open Web UI <ExternalLink className="h-3.5 w-3.5" />
               </a>
             )}
           </div>
+        )}
+
+        {/* Row 3: actions */}
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 border-t border-ng-subtle pt-3">
+          {container && (
+            !running ? (
+              <button
+                disabled={busyAction !== null}
+                onClick={() => handleContainerAction('start')}
+                className="btn-neon-emerald inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+              >
+                <Play className="h-3.5 w-3.5" /> Start
+              </button>
+            ) : (
+              <>
+                <button
+                  disabled={busyAction !== null}
+                  onClick={() => handleContainerAction('restart')}
+                  className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                >
+                  <RotateCw className="h-3.5 w-3.5" /> Restart
+                </button>
+                <button
+                  disabled={busyAction !== null}
+                  onClick={() => setConfirmStopContainer(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#FF2A85]/35 bg-[#FF2A85]/12 px-3 py-1.5 text-xs font-semibold text-[#FF2A85] transition hover:bg-[#FF2A85]/20 disabled:opacity-50"
+                >
+                  <Square className="h-3.5 w-3.5" /> Stop
+                </button>
+              </>
+            )
+          )}
+          {container && container.name !== 'power-of-simple-agent' && (
+            <button
+              disabled={busyAction !== null}
+              onClick={() => setConfirmDeleteContainer(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/12 px-3 py-1.5 text-xs font-semibold text-rose-500 transition hover:bg-rose-500/20 disabled:opacity-50"
+              title="Delete Container"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Delete
+            </button>
+          )}
+          <button
+            onClick={onEdit}
+            className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
+          >
+            <KeyRound className="h-3.5 w-3.5 text-[#8B5CF6] dark:text-[#00F0FF]" />
+            Service Config
+          </button>
         </div>
       </div>
 
       {/* Sub-page Navigation Tabs */}
-      <div className="glass-panel flex gap-1.5 overflow-x-auto rounded-2xl p-1.5">
+      <div className="glass-panel flex min-w-0 max-w-full flex-wrap gap-1.5 rounded-2xl p-1.5">
         {[
-          { id: 'api' as DetailTab, label: 'API & Controls', icon: Sparkles, show: true },
+          { id: 'api' as DetailTab, label: 'Overview', icon: Sparkles, show: true },
           { id: 'settings' as DetailTab, label: 'App Settings', icon: Settings, show: true },
-          { id: 'system' as DetailTab, label: 'System', icon: Server, show: true },
           { id: 'connections' as DetailTab, label: 'Connections & API', icon: Link2, show: true },
-          { id: 'resources' as DetailTab, label: 'Resources & Limits', icon: SlidersHorizontal, show: Boolean(container) },
-          { id: 'env' as DetailTab, label: `Env & Volumes (${container?.mounts.length ?? 0})`, icon: HardDrive, show: Boolean(container) },
+          { id: 'container' as DetailTab, label: 'Container', icon: HardDrive, show: true },
           { id: 'logs' as DetailTab, label: 'Live Logs', icon: Terminal, show: Boolean(container) },
         ]
           .filter((t) => t.show)
@@ -433,7 +446,7 @@ export function ToolDashboardView({
               <button
                 key={t.id}
                 onClick={() => setTab(t.id)}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                className={`inline-flex min-w-0 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${
                   active ? 'btn-neon' : 'text-ng-secondary hover:bg-[#8B5CF6]/10 hover:text-ng-primary'
                 }`}
               >
@@ -454,16 +467,6 @@ export function ToolDashboardView({
         />
       )}
 
-      {/* TAB: Full System Suite */}
-      {tab === 'system' && (
-        <ToolSystemSuite
-          client={client}
-          serviceId={service.id}
-          serviceName={service.name}
-          onActionResult={onActionResult}
-        />
-      )}
-
       {/* TAB 1B: Connections & API Key */}
       {tab === 'connections' && (
         connLoading && !connData ? (
@@ -472,14 +475,76 @@ export function ToolDashboardView({
           </div>
         ) : connData ? (
           <div className="space-y-5">
+            {/* Access Links (browser + internal) and Ports */}
+            {(browserUrl || internalLink || (container && container.ports.length > 0)) && (
+              <div className="glass-panel min-w-0 max-w-full space-y-3 overflow-hidden rounded-2xl p-5">
+                <div className="flex items-center gap-2">
+                  <Link2 className="h-4 w-4 shrink-0 text-[#8B5CF6] dark:text-[#00F0FF]" />
+                  <h3 className="text-sm font-bold text-ng-primary">Access Links</h3>
+                </div>
+                {[
+                  { key: 'external', label: 'External (Browser)', value: browserUrl, open: true },
+                  { key: 'internal', label: 'Internal (Docker)', value: internalLink, open: false },
+                ]
+                  .filter((l) => l.value)
+                  .map((l) => (
+                    <div key={l.key} className="glass-well min-w-0 max-w-full rounded-xl p-3">
+                      <p className="mb-1 text-[11px] font-medium text-ng-muted">{l.label}</p>
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <span className="min-w-0 flex-1 basis-40 break-all font-mono text-xs text-ng-primary">{l.value}</span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => copyLink(l.key, l.value)}
+                            className="btn-glass inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                          >
+                            {copiedLink === l.key ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                            {copiedLink === l.key ? 'Copied' : 'Copy'}
+                          </button>
+                          {l.open && (
+                            <a
+                              href={l.value}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="btn-neon inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                            >
+                              Open <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                {container && (
+                  <div className="glass-well min-w-0 max-w-full rounded-xl p-3">
+                    <p className="mb-1.5 text-[11px] font-medium text-ng-muted">
+                      Ports &amp; Network · mode:{' '}
+                      <span className="break-all font-mono font-semibold text-ng-primary">{container.network_mode || 'default'}</span>
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {container.ports.length === 0 ? (
+                        <span className="text-xs text-ng-muted">No directly exposed ports.</span>
+                      ) : (
+                        container.ports.map((pt) => (
+                          <span key={pt} className="glass-well max-w-full break-all rounded-lg px-2.5 py-1 font-mono text-[11px] text-ng-primary">
+                            {pt}
+                          </span>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Plain-English Explanation */}
-            <div className="glass-panel rounded-2xl border-[#8B5CF6]/25 p-4">
-              <div className="flex items-start gap-3">
+            <details className="glass-panel rounded-2xl border-[#8B5CF6]/25 p-4">
+              <summary className="cursor-pointer text-xs font-bold text-ng-primary">How App Connections &amp; Auto-Wiring Work</summary>
+              <div className="mt-3 flex items-start gap-3">
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#8B5CF6]/15 text-[#8B5CF6] dark:text-[#00F0FF]">
                   <Link2 className="h-4 w-4" />
                 </div>
                 <div className="space-y-1 text-xs leading-relaxed text-ng-secondary">
-                  <p className="font-bold text-ng-primary">How App Connections &amp; Auto-Wiring Work</p>
                   <p>
                     Apps running in Docker communicate using internal container names (like{' '}
                     <code className="rounded bg-black/20 px-1 py-0.5 font-mono text-[11px] text-ng-primary">
@@ -501,18 +566,18 @@ export function ToolDashboardView({
                   </p>
                 </div>
               </div>
-            </div>
+            </details>
 
             {/* Container API Key Card */}
             <div className="glass-panel rounded-2xl p-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#8B5CF6]/15 text-[#8B5CF6] dark:text-[#00F0FF]">
                     <KeyRound className="h-4 w-4" />
                   </div>
-                  <div>
+                  <div className="min-w-0 flex-1">
                     <h3 className="text-sm font-bold text-ng-primary">{service.name} API Key</h3>
-                    <p className="font-mono text-[11px] text-ng-muted">
+                    <p className="break-all font-mono text-[11px] text-ng-muted">
                       {connData.api_key_source ||
                         (connData.api_key
                           ? 'Auto-discovered from container config'
@@ -521,15 +586,6 @@ export function ToolDashboardView({
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={loadConnections}
-                    disabled={connLoading}
-                    className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${connLoading ? 'animate-spin' : ''}`} />
-                    Refresh
-                  </button>
                   {connData.can_regenerate && (
                     <button
                       type="button"
@@ -1185,10 +1241,11 @@ export function ToolDashboardView({
       )}
 
       {/* TAB 2: Resources & Limits */}
-      {tab === 'resources' && container && (
+      {tab === 'container' && container && (
+        <CollapseCard title="Resources & Restart Policy" defaultOpen>
         <form
           onSubmit={handleSaveLimits}
-          className="glass-panel space-y-4 rounded-2xl p-5"
+          className="min-w-0 space-y-4"
         >
           <div>
             <h3 className="text-sm font-semibold text-ng-primary">Live Resource Limits & Restart Policy</h3>
@@ -1282,14 +1339,16 @@ export function ToolDashboardView({
             </button>
           </div>
         </form>
+        </CollapseCard>
       )}
 
       {/* TAB 3: Env & Mounts */}
-      {tab === 'env' && container && (
+      {tab === 'container' && container && (
+        <CollapseCard title={`Environment & Volumes (${container.mounts.length})`}>
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           <form
             onSubmit={handleSaveEnv}
-            className="glass-panel space-y-3 rounded-2xl p-5"
+            className="glass-well min-w-0 max-w-full space-y-3 rounded-2xl p-4"
           >
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -1312,7 +1371,7 @@ export function ToolDashboardView({
             />
           </form>
 
-          <div className="glass-panel space-y-4 rounded-2xl p-5 text-xs">
+          <div className="glass-well min-w-0 max-w-full space-y-4 rounded-2xl p-4 text-xs">
             <div>
               <h3 className="mb-2 text-sm font-semibold text-ng-primary">Volume Mounts ({container.mounts.length})</h3>
               {container.mounts.length === 0 ? (
@@ -1328,25 +1387,21 @@ export function ToolDashboardView({
                 </div>
               )}
             </div>
-            <div>
-              <h3 className="mb-2 text-sm font-semibold text-ng-primary">Ports & Network</h3>
-              <p className="mb-2 text-[11px] text-ng-secondary">
-                Network mode: <span className="font-mono font-semibold text-ng-primary">{container.network_mode || 'default'}</span>
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {container.ports.length === 0 ? (
-                  <span className="text-ng-muted">No directly exposed ports.</span>
-                ) : (
-                  container.ports.map((p) => (
-                    <span key={p} className="glass-well rounded-lg px-2.5 py-1 font-mono text-[11px] text-ng-primary">
-                      {p}
-                    </span>
-                  ))
-                )}
-              </div>
-            </div>
           </div>
         </div>
+        </CollapseCard>
+      )}
+
+      {/* Container tab: System / Maintenance */}
+      {tab === 'container' && (
+        <CollapseCard title="Maintenance & System">
+          <ToolSystemSuite
+            client={client}
+            serviceId={service.id}
+            serviceName={service.name}
+            onActionResult={onActionResult}
+          />
+        </CollapseCard>
       )}
 
       {/* TAB 4: Live Logs */}

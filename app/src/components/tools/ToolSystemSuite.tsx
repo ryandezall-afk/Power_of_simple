@@ -103,7 +103,7 @@ export function ToolSystemSuite({
       {/* System Actions Bar */}
       <div className="glass-panel flex flex-wrap items-center justify-between gap-2 rounded-2xl p-3">
         <div className="flex flex-wrap gap-2">
-          {sys.actions.map((act) => (
+          {sys.actions.filter((act) => !['docker_restart', 'docker_stop', 'docker_start'].includes(act.id)).map((act) => (
             <button
               key={act.id}
               type="button"

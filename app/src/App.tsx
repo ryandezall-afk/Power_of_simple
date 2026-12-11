@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   Box,
@@ -473,10 +473,43 @@ export function App() {
     [visibleModules]
   );
 
+  // Hide mobile top bar on scroll down, reveal on scroll up (threshold + always visible near top for iOS bounce)
+  const [topBarHidden, setTopBarHidden] = useState(false);
+  const lastScrollY = useRef(0);
+  useEffect(() => {
+    const THRESHOLD = 10;
+    const TOP_ZONE = 8;
+    let ticking = false;
+    const update = () => {
+      ticking = false;
+      const y = window.scrollY || document.documentElement.scrollTop || 0;
+      if (y <= TOP_ZONE) {
+        // At top or iOS rubber-band overscroll (negative y): always visible
+        setTopBarHidden(false);
+        lastScrollY.current = Math.max(y, 0);
+        return;
+      }
+      const maxY = document.documentElement.scrollHeight - window.innerHeight;
+      if (y > maxY) return; // bottom overscroll bounce: ignore
+      const delta = y - lastScrollY.current;
+      if (Math.abs(delta) < THRESHOLD) return;
+      setTopBarHidden(delta > 0);
+      lastScrollY.current = y;
+    };
+    const onScroll = () => {
+      if (!ticking) {
+        ticking = true;
+        window.requestAnimationFrame(update);
+      }
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
   return (
     <div className="neon-bg flex min-h-dvh flex-col text-ng-primary md:flex-row">
       {/* ==================== MOBILE TOP BAR (< md) ==================== */}
-      <div className="sticky top-0 z-30 md:hidden">
+      <div className="mobile-top-bar sticky top-0 z-30 md:hidden" data-hidden={topBarHidden}>
         <header className="glass-nav safe-top-header flex items-center justify-between gap-2 border-b pb-3">
           <button
             type="button"

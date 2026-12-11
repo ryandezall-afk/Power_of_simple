@@ -16,6 +16,7 @@ Monitor live host telemetry, manage Docker containers, explore storage drives, c
 - [Remote Access & Platform Guides](#remote-access--platform-guides)
 - [Troubleshooting](#troubleshooting)
 - [Demo Mode, Privacy & Bug Reports](#demo-mode-privacy--bug-reports)
+- [License](#license)
 
 ---
 
@@ -237,3 +238,9 @@ Do **not** port-forward `8420` directly to the public internet over plain HTTP.
 - **Try Demo Mode:** Don't have a server ready yet? Launch the app and tap **Try Demo Mode** on the setup screen to explore the full UI offline with realistic sample data—zero network requests are made.
 - **Privacy Policy:** Power of Simple collects **zero analytics, ads, or telemetry**, and never routes your traffic through developer servers. Read the full [**Privacy Policy**](./PRIVACY_POLICY.md).
 - **Reporting Bugs (Support Diagnostics):** Before opening an issue on [**GitHub Issues**](https://github.com/ryandezall-afk/Power_of_simple/issues), go to **Settings → Support Diagnostics → Copy Support Diagnostics** in the app. It generates a sanitized diagnostic bundle with API keys, tokens, URLs, IP addresses, and hostnames automatically redacted.
+
+---
+
+## License
+
+Power of Simple is licensed under the [**GNU Affero General Public License v3.0 (AGPL-3.0)**](./LICENSE).

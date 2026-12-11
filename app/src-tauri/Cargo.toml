@@ -3,6 +3,7 @@ name = "power-of-simple"
 version = "0.1.0"
 description = "Cross-platform server monitor and control app"
 authors = ["Power of Simple"]
+license = "AGPL-3.0"
 edition = "2021"
 
 [lib]

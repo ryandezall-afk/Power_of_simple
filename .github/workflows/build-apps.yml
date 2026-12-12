@@ -232,6 +232,16 @@ jobs:
         with:
           workspaces: app/src-tauri -> target
 
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('app/package-lock.json', 'app/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
       - name: Install frontend dependencies
         working-directory: app
         run: npm ci
@@ -338,6 +348,16 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: app/src-tauri -> target
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('app/package-lock.json', 'app/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
 
       - name: Install frontend dependencies
         working-directory: app

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -1354,22 +1356,72 @@ async def _qbit_system_action(base: str, action: str) -> dict[str, Any]:
 
 # ---------------- JELLYFIN SUITE ----------------
 
+_JELLYFIN_COLLECTION_TYPES = [
+    "books",
+    "movies",
+    "tvshows",
+    "music",
+    "musicvideos",
+    "homevideos",
+    "boxsets",
+    "mixed",
+]
+
+
+def _jf_parse_paths(raw_paths: Any) -> list[str]:
+    if isinstance(raw_paths, list):
+        parts = [str(p).strip() for p in raw_paths]
+    else:
+        text = str(raw_paths or "").replace("\r\n", "\n").replace("\n", ",")
+        parts = [p.strip() for p in text.split(",")]
+    seen: set[str] = set()
+    out: list[str] = []
+    for p in parts:
+        if p and p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out
+
+
+def _jf_repo_id(repo: dict[str, Any]) -> str:
+    raw = f"{repo.get('Name', '')}|{repo.get('Url', '')}".encode("utf-8", errors="ignore")
+    return hashlib.sha1(raw).hexdigest()[:12]
+
+
+def _jf_normalize_guid(val: Any) -> str:
+    return str(val or "").strip().lower().replace("-", "")
+
 
 async def _jellyfin_settings(base: str, key: str) -> dict[str, Any]:
     headers = {"Authorization": f'MediaBrowser Token="{key}"'}
     if not key or not base:
         return {"adapter": "jellyfin", "service_id": "jellyfin", "sections": [], "api_prompt": _build_api_prompt("jellyfin")}
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        cfg_r, enc_r, lib_r, usr_r, plg_r = await asyncio.gather(
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        results = await asyncio.gather(
             client.get(f"{base}/System/Configuration", headers=headers),
             client.get(f"{base}/System/Configuration/Encoding", headers=headers),
             client.get(f"{base}/Library/VirtualFolders", headers=headers),
             client.get(f"{base}/Users", headers=headers),
             client.get(f"{base}/Plugins", headers=headers),
+            client.get(f"{base}/Packages", headers=headers),
+            client.get(f"{base}/Repositories", headers=headers),
+            return_exceptions=True,
         )
 
-    if cfg_r.status_code in (401, 403):
+    def _ok_resp(idx: int) -> httpx.Response | None:
+        r = results[idx]
+        return r if isinstance(r, httpx.Response) else None
+
+    cfg_r = _ok_resp(0)
+    enc_r = _ok_resp(1)
+    lib_r = _ok_resp(2)
+    usr_r = _ok_resp(3)
+    plg_r = _ok_resp(4)
+    pkg_r = _ok_resp(5)
+    rep_r = _ok_resp(6)
+
+    if cfg_r is not None and cfg_r.status_code in (401, 403):
         return {
             "adapter": "jellyfin",
             "service_id": "jellyfin",
@@ -1378,7 +1430,7 @@ async def _jellyfin_settings(base: str, key: str) -> dict[str, Any]:
         }
 
     sections: list[dict[str, Any]] = []
-    if cfg_r.status_code == 200:
+    if cfg_r is not None and cfg_r.status_code == 200:
         cfg = cfg_r.json()
         sections.append(
             {
@@ -1402,7 +1454,7 @@ async def _jellyfin_settings(base: str, key: str) -> dict[str, Any]:
             }
         )
 
-    if enc_r.status_code == 200:
+    if enc_r is not None and enc_r.status_code == 200:
         enc = enc_r.json()
         sections.append(
             {
@@ -1426,23 +1478,71 @@ async def _jellyfin_settings(base: str, key: str) -> dict[str, Any]:
             }
         )
 
-    if lib_r.status_code == 200:
+    if lib_r is not None and lib_r.status_code == 200:
         libs = lib_r.json()
         sections.append(
             {
                 "id": "jf_libraries",
                 "label": "Libraries",
                 "kind": "collection",
-                "canCreate": False,
-                "canDelete": False,
+                "description": "Add, edit, or remove Jellyfin media libraries (Movies, Shows, Books/Audiobooks/Manga, Music, etc.).",
+                "canCreate": True,
+                "canDelete": True,
                 "canTest": False,
                 "canToggle": False,
+                "createFields": [
+                    {
+                        "key": "name",
+                        "label": "Library Name",
+                        "type": "text",
+                        "value": "",
+                        "help": "Display name in Jellyfin (e.g. Audiobooks, Manga, Movies).",
+                    },
+                    {
+                        "key": "collectionType",
+                        "label": "Content Type",
+                        "type": "select",
+                        "value": "books",
+                        "options": _JELLYFIN_COLLECTION_TYPES,
+                        "help": "Use 'books' for audiobooks, comics, or manga.",
+                    },
+                    {
+                        "key": "paths",
+                        "label": "Folder Paths",
+                        "type": "text",
+                        "value": "",
+                        "help": "Container path(s), comma-separated (e.g. /media/audiobooks or /media/manga).",
+                    },
+                    {
+                        "key": "refreshLibrary",
+                        "label": "Scan Library Immediately",
+                        "type": "boolean",
+                        "value": True,
+                        "help": "Trigger a Jellyfin library scan right after adding.",
+                    },
+                ],
                 "items": [
                     {
                         "id": str(l.get("ItemId") or l.get("Name")),
                         "title": str(l.get("Name", "Library")),
-                        "subtitle": f"{l.get('CollectionType', 'mixed')} · {', '.join(l.get('Locations') or [])}",
-                        "fields": _dict_to_fields(l),
+                        "subtitle": f"{l.get('CollectionType') or 'mixed'} · {', '.join(l.get('Locations') or [])}",
+                        "badges": [str(l.get("CollectionType") or "mixed")],
+                        "fields": [
+                            {"key": "name", "label": "Library Name", "type": "text", "value": str(l.get("Name", ""))},
+                            {
+                                "key": "paths",
+                                "label": "Folder Paths",
+                                "type": "text",
+                                "value": ", ".join(str(p) for p in (l.get("Locations") or [])),
+                                "help": "Comma-separated container paths. Added or removed paths sync directly to Jellyfin.",
+                            },
+                            {
+                                "key": "refreshLibrary",
+                                "label": "Scan After Saving",
+                                "type": "boolean",
+                                "value": True,
+                            },
+                        ],
                         "raw": l,
                     }
                     for l in (libs if isinstance(libs, list) else [])
@@ -1450,7 +1550,7 @@ async def _jellyfin_settings(base: str, key: str) -> dict[str, Any]:
             }
         )
 
-    if usr_r.status_code == 200:
+    if usr_r is not None and usr_r.status_code == 200:
         users = usr_r.json()
         sections.append(
             {
@@ -1475,26 +1575,181 @@ async def _jellyfin_settings(base: str, key: str) -> dict[str, Any]:
             }
         )
 
-    if plg_r.status_code == 200:
-        plugins = plg_r.json()
+    if plg_r is not None and plg_r.status_code == 200:
+        plugins = plg_r.json() if isinstance(plg_r.json(), list) else []
+        installed_guids = {_jf_normalize_guid(p.get("Id")) for p in plugins if isinstance(p, dict)}
+        installed_names = {str(p.get("Name") or "").strip().lower() for p in plugins if isinstance(p, dict)}
+
+        catalog_templates: list[dict[str, Any]] = []
+        if pkg_r is not None and pkg_r.status_code == 200:
+            pkgs = pkg_r.json()
+            if isinstance(pkgs, list):
+                sorted_pkgs = sorted(
+                    (p for p in pkgs if isinstance(p, dict) and p.get("name")),
+                    key=lambda p: str(p.get("name") or "").lower(),
+                )
+                for pkg in sorted_pkgs:
+                    pkg_name = str(pkg.get("name") or "").strip()
+                    pkg_guid = str(pkg.get("guid") or "").strip()
+                    pkg_cat = str(pkg.get("category") or "Plugin").strip()
+                    pkg_owner = str(pkg.get("owner") or "").strip()
+                    pkg_desc = str(pkg.get("overview") or pkg.get("description") or "").strip()
+                    raw_versions = pkg.get("versions") if isinstance(pkg.get("versions"), list) else []
+                    versions = [
+                        str(v.get("version"))
+                        for v in raw_versions
+                        if isinstance(v, dict) and v.get("version")
+                    ]
+                    repo_url = ""
+                    if raw_versions and isinstance(raw_versions[0], dict):
+                        repo_url = str(raw_versions[0].get("repositoryUrl") or "")
+                    is_installed = (
+                        (_jf_normalize_guid(pkg_guid) in installed_guids and bool(pkg_guid))
+                        or pkg_name.lower() in installed_names
+                    )
+                    sub_parts = [pkg_cat]
+                    if pkg_owner:
+                        sub_parts.append(pkg_owner)
+                    if is_installed:
+                        sub_parts.append("Installed")
+                    catalog_templates.append(
+                        {
+                            "id": pkg_guid or pkg_name,
+                            "title": pkg_name,
+                            "subtitle": " · ".join(sub_parts),
+                            "fields": [
+                                {
+                                    "key": "name",
+                                    "label": "Plugin Name",
+                                    "type": "text",
+                                    "value": pkg_name,
+                                    "help": pkg_desc[:220] if pkg_desc else None,
+                                },
+                                {
+                                    "key": "version",
+                                    "label": "Version",
+                                    "type": "select",
+                                    "value": "latest",
+                                    "options": ["latest", *versions],
+                                    "help": "Leave as 'latest' to install the newest compatible version.",
+                                },
+                                {
+                                    "key": "assemblyGuid",
+                                    "label": "Plugin GUID",
+                                    "type": "text",
+                                    "value": pkg_guid,
+                                    "help": "Auto-filled from the Jellyfin catalog.",
+                                },
+                            ],
+                            "raw": {
+                                "name": pkg_name,
+                                "assemblyGuid": pkg_guid,
+                                "repositoryUrl": repo_url,
+                            },
+                        }
+                    )
+
+        plugin_sec: dict[str, Any] = {
+            "id": "jf_plugins",
+            "label": "Plugins",
+            "kind": "collection",
+            "description": "Install plugins from your Jellyfin catalog, toggle them on/off, or uninstall them. Restart Jellyfin after installing or removing a plugin.",
+            "canCreate": True,
+            "canDelete": True,
+            "canTest": False,
+            "canToggle": True,
+            "createFields": [
+                {
+                    "key": "name",
+                    "label": "Plugin Name",
+                    "type": "text",
+                    "value": "",
+                    "help": "Exact plugin name from a configured Jellyfin repository (e.g. Bookshelf).",
+                },
+                {
+                    "key": "version",
+                    "label": "Version (optional)",
+                    "type": "text",
+                    "value": "",
+                    "help": "Leave blank to install the latest compatible version.",
+                },
+                {
+                    "key": "assemblyGuid",
+                    "label": "Plugin GUID (optional)",
+                    "type": "text",
+                    "value": "",
+                },
+            ],
+            "items": [
+                {
+                    "id": str(p.get("Id")),
+                    "title": str(p.get("Name", "Plugin")),
+                    "subtitle": f"v{p.get('Version', '?')} · {p.get('Status') or 'Active'}",
+                    "enabled": str(p.get("Status") or "").lower() != "disabled",
+                    "badges": [
+                        f"v{p.get('Version', '?')}",
+                        *(["Restart Required"] if str(p.get("Status") or "").lower() == "restart" else []),
+                    ],
+                    "fields": _dict_to_fields(p),
+                    "raw": p,
+                }
+                for p in plugins
+                if isinstance(p, dict)
+            ],
+        }
+        if catalog_templates:
+            plugin_sec["createTemplates"] = catalog_templates
+        sections.append(plugin_sec)
+
+    if rep_r is not None and rep_r.status_code == 200:
+        repos = rep_r.json() if isinstance(rep_r.json(), list) else []
         sections.append(
             {
-                "id": "jf_plugins",
-                "label": "Plugins",
+                "id": "jf_plugin_repos",
+                "label": "Plugin Repositories",
                 "kind": "collection",
-                "canCreate": False,
-                "canDelete": False,
+                "description": "Add third-party Jellyfin plugin repository manifest URLs (e.g. AniList, Intro Skipper) to expand the installable plugin catalog.",
+                "canCreate": True,
+                "canDelete": True,
                 "canTest": False,
-                "canToggle": False,
+                "canToggle": True,
+                "createFields": [
+                    {
+                        "key": "Name",
+                        "label": "Repository Name",
+                        "type": "text",
+                        "value": "",
+                        "help": "Friendly name for this plugin repository.",
+                    },
+                    {
+                        "key": "Url",
+                        "label": "Manifest URL",
+                        "type": "text",
+                        "value": "",
+                        "help": "Direct URL to the repository manifest.json.",
+                    },
+                    {
+                        "key": "Enabled",
+                        "label": "Enabled",
+                        "type": "boolean",
+                        "value": True,
+                    },
+                ],
                 "items": [
                     {
-                        "id": str(p.get("Id")),
-                        "title": str(p.get("Name", "Plugin")),
-                        "subtitle": f"v{p.get('Version', '?')} · {p.get('Status', '')}",
-                        "fields": _dict_to_fields(p),
-                        "raw": p,
+                        "id": _jf_repo_id(r),
+                        "title": str(r.get("Name") or "Repository"),
+                        "subtitle": str(r.get("Url") or ""),
+                        "enabled": bool(r.get("Enabled", True)),
+                        "fields": [
+                            {"key": "Name", "label": "Repository Name", "type": "text", "value": str(r.get("Name") or "")},
+                            {"key": "Url", "label": "Manifest URL", "type": "text", "value": str(r.get("Url") or "")},
+                            {"key": "Enabled", "label": "Enabled", "type": "boolean", "value": bool(r.get("Enabled", True))},
+                        ],
+                        "raw": r,
                     }
-                    for p in (plugins if isinstance(plugins, list) else [])
+                    for r in repos
+                    if isinstance(r, dict)
                 ],
             }
         )
@@ -1519,8 +1774,218 @@ async def _jellyfin_save_section(base: str, key: str, section_id: str, values: d
 async def _jellyfin_mutate_item(
     base: str, key: str, section_id: str, op: str, item_id: str | None, payload: dict[str, Any]
 ) -> dict[str, Any]:
+    headers = {"Authorization": f'MediaBrowser Token="{key}"'}
+    raw = payload.get("raw") if isinstance(payload.get("raw"), dict) else payload
+
+    if section_id == "jf_libraries":
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            if op == "create":
+                name = str(raw.get("name") or raw.get("Name") or "").strip()
+                if not name:
+                    return {"ok": False, "message": "Library name is required."}
+                collection_type = str(raw.get("collectionType") or raw.get("CollectionType") or "").strip().lower()
+                paths = _jf_parse_paths(raw.get("paths") if "paths" in raw else raw.get("Locations"))
+                refresh = bool(raw.get("refreshLibrary", True))
+                params: list[tuple[str, str]] = [
+                    ("name", name),
+                    ("refreshLibrary", "true" if refresh else "false"),
+                ]
+                if collection_type and collection_type != "mixed":
+                    params.append(("collectionType", collection_type))
+                for p in paths:
+                    params.append(("paths", p))
+                body: dict[str, Any] = {}
+                if paths:
+                    body["LibraryOptions"] = {"PathInfos": [{"Path": p} for p in paths]}
+                r = await client.post(f"{base}/Library/VirtualFolders", headers=headers, params=params, json=body)
+                if r.status_code in (200, 204):
+                    return {"ok": True, "message": f"Created Jellyfin library '{name}'."}
+                return {"ok": False, "message": f"Failed to create library '{name}' (HTTP {r.status_code}): {r.text[:200]}"}
+
+            libs_r = await client.get(f"{base}/Library/VirtualFolders", headers=headers)
+            libs = libs_r.json() if libs_r.status_code == 200 and isinstance(libs_r.json(), list) else []
+            target = next(
+                (
+                    l for l in libs
+                    if isinstance(l, dict) and (str(l.get("ItemId") or "") == str(item_id) or str(l.get("Name") or "") == str(item_id))
+                ),
+                None,
+            )
+
+            if op == "delete" and item_id:
+                lib_name = str((target or {}).get("Name") or item_id)
+                r = await client.delete(
+                    f"{base}/Library/VirtualFolders",
+                    headers=headers,
+                    params={"name": lib_name, "refreshLibrary": "true"},
+                )
+                if r.status_code in (200, 204):
+                    return {"ok": True, "message": f"Removed library '{lib_name}'."}
+                return {"ok": False, "message": f"Failed to remove library '{lib_name}' (HTTP {r.status_code}): {r.text[:200]}"}
+
+            if op == "update" and item_id:
+                if not target:
+                    return {"ok": False, "message": "Library not found in Jellyfin."}
+                cur_name = str(target.get("Name") or "")
+                cur_paths = [str(p) for p in (target.get("Locations") or []) if p]
+                new_name = str(raw.get("name") or raw.get("Name") or cur_name).strip()
+                refresh = bool(raw.get("refreshLibrary", True))
+                active_name = cur_name
+
+                if new_name and new_name != cur_name:
+                    ren_r = await client.post(
+                        f"{base}/Library/VirtualFolders/Name",
+                        headers=headers,
+                        params={"name": cur_name, "newName": new_name, "refreshLibrary": "false"},
+                    )
+                    if ren_r.status_code not in (200, 204):
+                        return {"ok": False, "message": f"Failed to rename library (HTTP {ren_r.status_code}): {ren_r.text[:200]}"}
+                    active_name = new_name
+
+                if "paths" in raw or "Locations" in raw:
+                    desired_paths = _jf_parse_paths(raw.get("paths") if "paths" in raw else raw.get("Locations"))
+                    to_add = [p for p in desired_paths if p not in cur_paths]
+                    to_remove = [p for p in cur_paths if p not in desired_paths]
+                    for p in to_add:
+                        add_r = await client.post(
+                            f"{base}/Library/VirtualFolders/Paths",
+                            headers=headers,
+                            params={"refreshLibrary": "true" if refresh else "false"},
+                            json={"Name": active_name, "Path": p},
+                        )
+                        if add_r.status_code not in (200, 204):
+                            return {"ok": False, "message": f"Failed to add path '{p}' (HTTP {add_r.status_code}): {add_r.text[:200]}"}
+                    for p in to_remove:
+                        rem_r = await client.delete(
+                            f"{base}/Library/VirtualFolders/Paths",
+                            headers=headers,
+                            params={"name": active_name, "path": p, "refreshLibrary": "true" if refresh else "false"},
+                        )
+                        if rem_r.status_code not in (200, 204):
+                            return {"ok": False, "message": f"Failed to remove path '{p}' (HTTP {rem_r.status_code}): {rem_r.text[:200]}"}
+
+                return {"ok": True, "message": f"Updated library '{active_name}'."}
+
+    if section_id == "jf_plugins":
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            if op == "create":
+                base_tpl = payload.get("__base__") if isinstance(payload.get("__base__"), dict) else {}
+                name = str(raw.get("name") or base_tpl.get("name") or "").strip()
+                if not name:
+                    return {"ok": False, "message": "Plugin name is required."}
+                guid = str(raw.get("assemblyGuid") or base_tpl.get("assemblyGuid") or "").strip()
+                version = str(raw.get("version") or "").strip()
+                repo_url = str(raw.get("repositoryUrl") or base_tpl.get("repositoryUrl") or "").strip()
+                params_dict: dict[str, str] = {}
+                if guid:
+                    params_dict["assemblyGuid"] = guid
+                if version and version.lower() != "latest":
+                    params_dict["version"] = version
+                if repo_url:
+                    params_dict["repositoryUrl"] = repo_url
+                r = await client.post(
+                    f"{base}/Packages/Installed/{quote(name, safe='')}",
+                    headers=headers,
+                    params=params_dict,
+                )
+                if r.status_code in (200, 204):
+                    return {"ok": True, "message": f"Installed plugin '{name}'. Restart Jellyfin to activate it."}
+                return {"ok": False, "message": f"Failed to install '{name}' (HTTP {r.status_code}): {r.text[:200]}"}
+
+            plg_r = await client.get(f"{base}/Plugins", headers=headers)
+            plugins = plg_r.json() if plg_r.status_code == 200 and isinstance(plg_r.json(), list) else []
+            plugin = next(
+                (p for p in plugins if isinstance(p, dict) and str(p.get("Id") or "") == str(item_id)),
+                None,
+            )
+
+            if op == "update" and item_id:
+                if not plugin:
+                    return {"ok": False, "message": "Plugin not found in Jellyfin."}
+                if "enabled" in raw or "enable" in raw:
+                    want_enabled = bool(raw.get("enabled") if "enabled" in raw else raw.get("enable"))
+                    version = str(plugin.get("Version") or "")
+                    action_seg = "Enable" if want_enabled else "Disable"
+                    r = await client.post(
+                        f"{base}/Plugins/{quote(str(item_id), safe='')}/{quote(version, safe='')}/{action_seg}",
+                        headers=headers,
+                    )
+                    if r.status_code in (200, 204):
+                        state_word = "Enabled" if want_enabled else "Disabled"
+                        return {"ok": True, "message": f"{state_word} plugin '{plugin.get('Name')}'. Restart Jellyfin to apply."}
+                    return {"ok": False, "message": f"Failed to update plugin (HTTP {r.status_code}): {r.text[:200]}"}
+                return {"ok": False, "message": "Use the toggle switch to enable/disable or delete to uninstall a plugin."}
+
+            if op == "delete" and item_id:
+                version = str((plugin or {}).get("Version") or "")
+                pname = str((plugin or {}).get("Name") or item_id)
+                if version:
+                    r = await client.delete(
+                        f"{base}/Plugins/{quote(str(item_id), safe='')}/{quote(version, safe='')}",
+                        headers=headers,
+                    )
+                    if r.status_code in (404, 405):
+                        r = await client.delete(f"{base}/Plugins/{quote(str(item_id), safe='')}", headers=headers)
+                else:
+                    r = await client.delete(f"{base}/Plugins/{quote(str(item_id), safe='')}", headers=headers)
+                if r.status_code in (200, 204):
+                    return {"ok": True, "message": f"Uninstalled plugin '{pname}'. Restart Jellyfin to complete removal."}
+                return {"ok": False, "message": f"Failed to uninstall '{pname}' (HTTP {r.status_code}): {r.text[:200]}"}
+
+    if section_id == "jf_plugin_repos":
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            cur_r = await client.get(f"{base}/Repositories", headers=headers)
+            if cur_r.status_code != 200 or not isinstance(cur_r.json(), list):
+                return {"ok": False, "message": f"Failed to read Jellyfin repositories (HTTP {cur_r.status_code})"}
+            repos: list[dict[str, Any]] = [r for r in cur_r.json() if isinstance(r, dict)]
+
+            if op == "create":
+                name = str(raw.get("Name") or raw.get("name") or "").strip()
+                url = str(raw.get("Url") or raw.get("url") or "").strip()
+                enabled = bool(raw.get("Enabled", True))
+                if not name or not url:
+                    return {"ok": False, "message": "Repository Name and Manifest URL are required."}
+                if not (url.startswith("http://") or url.startswith("https://")):
+                    return {"ok": False, "message": "Manifest URL must start with http:// or https://."}
+                repos.append({"Name": name, "Url": url, "Enabled": enabled})
+                r = await client.post(f"{base}/Repositories", headers=headers, json=repos)
+                if r.status_code in (200, 204):
+                    return {"ok": True, "message": f"Added plugin repository '{name}'."}
+                return {"ok": False, "message": f"Failed to add repository (HTTP {r.status_code}): {r.text[:200]}"}
+
+            if op == "update" and item_id:
+                found = False
+                for repo in repos:
+                    if _jf_repo_id(repo) == item_id:
+                        found = True
+                        if "Name" in raw or "name" in raw:
+                            repo["Name"] = str(raw.get("Name") or raw.get("name") or repo.get("Name") or "").strip()
+                        if "Url" in raw or "url" in raw:
+                            repo["Url"] = str(raw.get("Url") or raw.get("url") or repo.get("Url") or "").strip()
+                        if "Enabled" in raw:
+                            repo["Enabled"] = bool(raw["Enabled"])
+                        elif "enabled" in raw:
+                            repo["Enabled"] = bool(raw["enabled"])
+                        elif "enable" in raw:
+                            repo["Enabled"] = bool(raw["enable"])
+                        break
+                if not found:
+                    return {"ok": False, "message": "Plugin repository not found."}
+                r = await client.post(f"{base}/Repositories", headers=headers, json=repos)
+                if r.status_code in (200, 204):
+                    return {"ok": True, "message": "Updated plugin repository."}
+                return {"ok": False, "message": f"Failed to update repository (HTTP {r.status_code}): {r.text[:200]}"}
+
+            if op == "delete" and item_id:
+                new_repos = [repo for repo in repos if _jf_repo_id(repo) != item_id]
+                if len(new_repos) == len(repos):
+                    return {"ok": False, "message": "Plugin repository not found."}
+                r = await client.post(f"{base}/Repositories", headers=headers, json=new_repos)
+                if r.status_code in (200, 204):
+                    return {"ok": True, "message": "Removed plugin repository."}
+                return {"ok": False, "message": f"Failed to remove repository (HTTP {r.status_code}): {r.text[:200]}"}
+
     if section_id == "jf_users" and op == "update" and item_id:
-        headers = {"Authorization": f'MediaBrowser Token="{key}"'}
         async with httpx.AsyncClient(timeout=10.0) as client:
             cur = await client.get(f"{base}/Users/{item_id}", headers=headers)
             if cur.status_code != 200:

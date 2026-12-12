@@ -65,6 +65,7 @@ export function ToolSettingsSuite({
   const [itemForm, setItemForm] = useState<Record<string, string | number | boolean>>({});
   const [itemRawMode, setItemRawMode] = useState(false);
   const [itemRawText, setItemRawText] = useState('');
+  const [templateSearch, setTemplateSearch] = useState('');
 
   useEscapeKey(Boolean(editingItem), () => setEditingItem(null));
 
@@ -160,6 +161,7 @@ export function ToolSettingsSuite({
 
   const openCreateItem = () => {
     if (!activeSection) return;
+    setTemplateSearch('');
     if (activeSection.createTemplates && activeSection.createTemplates.length > 0) {
       const tpl = activeSection.createTemplates[0];
       initItemForm(tpl, true, 0);
@@ -235,7 +237,16 @@ export function ToolSettingsSuite({
     setBusyItem(`toggle:${item.id}`);
     try {
       const nextEnabled = !item.enabled;
-      const key = 'enable' in item.raw ? 'enable' : 'enabled' in item.raw ? 'enabled' : 'enableRss';
+      const key =
+        'Enabled' in item.raw
+          ? 'Enabled'
+          : 'enable' in item.raw
+            ? 'enable'
+            : 'enabled' in item.raw
+              ? 'enabled'
+              : 'enableRss' in item.raw
+                ? 'enableRss'
+                : 'enabled';
       const res = await client.updateToolSettingItem(serviceId, activeSection.id, item.id, {
         [key]: nextEnabled,
       });
@@ -543,7 +554,11 @@ export function ToolSettingsSuite({
                   className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  Add New
+                  {activeSection.id === 'jf_plugins'
+                    ? 'Install Plugin'
+                    : activeSection.id === 'jf_libraries'
+                      ? 'Add Library'
+                      : 'Add New'}
                 </button>
               )}
             </div>
@@ -719,24 +734,73 @@ export function ToolSettingsSuite({
             </div>
 
             <form onSubmit={handleSaveItem} className="flex min-h-0 flex-1 flex-col gap-4">
-              {editingItem.isNew && activeSection?.createTemplates && activeSection.createTemplates.length > 1 && !itemRawMode && (
-                <div className="glass-well rounded-xl p-3">
-                  <label className="mb-1 block text-[11px] font-medium text-ng-muted">
-                    Type / Implementation
-                  </label>
-                  <select
-                    value={editingItem.templateIndex ?? 0}
-                    onChange={(e) => handleSelectCreateTemplate(Number(e.target.value))}
-                    className="glass-input w-full rounded-lg px-2.5 py-1.5 text-xs"
-                  >
-                    {activeSection.createTemplates.map((tpl, idx) => (
-                      <option key={`${tpl.title}-${idx}`} value={idx}>
-                        {tpl.title}{tpl.subtitle ? ` (${tpl.subtitle})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
+              {editingItem.isNew && activeSection?.createTemplates && activeSection.createTemplates.length > 1 && !itemRawMode && (() => {
+                const tq = templateSearch.trim().toLowerCase();
+                const indexed = activeSection.createTemplates.map((tpl, idx) => ({ tpl, idx }));
+                const filteredTemplates = tq
+                  ? indexed.filter(
+                      ({ tpl }) =>
+                        tpl.title.toLowerCase().includes(tq) ||
+                        tpl.subtitle.toLowerCase().includes(tq)
+                    )
+                  : indexed;
+                return (
+                  <div className="glass-well space-y-2 rounded-xl p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-[11px] font-medium text-ng-muted">
+                        {activeSection.id === 'jf_plugins' ? 'Plugin Catalog' : 'Type / Implementation'}
+                      </label>
+                      {activeSection.createTemplates.length > 5 && (
+                        <span className="font-mono text-[10px] text-ng-muted">
+                          {filteredTemplates.length} / {activeSection.createTemplates.length}
+                        </span>
+                      )}
+                    </div>
+                    {activeSection.createTemplates.length > 5 && (
+                      <div className="relative">
+                        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ng-muted" />
+                        <input
+                          type="text"
+                          value={templateSearch}
+                          onChange={(e) => {
+                            const nextQ = e.target.value;
+                            setTemplateSearch(nextQ);
+                            const nq = nextQ.trim().toLowerCase();
+                            const firstMatch = activeSection.createTemplates?.findIndex(
+                              (tpl) =>
+                                !nq ||
+                                tpl.title.toLowerCase().includes(nq) ||
+                                tpl.subtitle.toLowerCase().includes(nq)
+                            );
+                            if (firstMatch !== undefined && firstMatch >= 0 && firstMatch !== editingItem.templateIndex) {
+                              handleSelectCreateTemplate(firstMatch);
+                            }
+                          }}
+                          placeholder="Search catalog (e.g. Bookshelf, AniList)..."
+                          className="glass-input w-full rounded-lg py-1.5 pl-8 pr-2.5 text-xs"
+                        />
+                      </div>
+                    )}
+                    <select
+                      value={editingItem.templateIndex ?? 0}
+                      onChange={(e) => handleSelectCreateTemplate(Number(e.target.value))}
+                      className="glass-input w-full rounded-lg px-2.5 py-1.5 text-xs"
+                    >
+                      {filteredTemplates.length > 0 ? (
+                        filteredTemplates.map(({ tpl, idx }) => (
+                          <option key={`${tpl.title}-${idx}`} value={idx}>
+                            {tpl.title}{tpl.subtitle ? ` (${tpl.subtitle})` : ''}
+                          </option>
+                        ))
+                      ) : (
+                        <option value={editingItem.templateIndex ?? 0} disabled>
+                          No matching items in catalog
+                        </option>
+                      )}
+                    </select>
+                  </div>
+                );
+              })()}
               <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden pr-1">
                 {itemRawMode ? (
                   <textarea
@@ -770,7 +834,15 @@ export function ToolSettingsSuite({
                   className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />
-                  {saving ? 'Saving...' : editingItem.isNew ? 'Create' : 'Save Changes'}
+                  {saving
+                    ? activeSection?.id === 'jf_plugins' && editingItem.isNew
+                      ? 'Installing...'
+                      : 'Saving...'
+                    : editingItem.isNew
+                      ? activeSection?.id === 'jf_plugins'
+                        ? 'Install'
+                        : 'Create'
+                      : 'Save Changes'}
                 </button>
               </div>
             </form>

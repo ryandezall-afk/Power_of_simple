@@ -26,3 +26,5 @@ services:
       # - POS_RADARR_URL=http://radarr:7878
       # - POS_RADARR_API_KEY=your-radarr-key
       # - POS_GLUETUN_URL=http://gluetun:8050
+      # Required on newer qmcgaw/gluetun:latest images unless Gluetun sets HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"none"}
+      # - POS_GLUETUN_API_KEY=your-gluetun-api-key

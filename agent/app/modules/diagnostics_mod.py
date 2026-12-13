@@ -418,9 +418,14 @@ class DiagnosticsModule(AgentModule):
         async with httpx.AsyncClient(timeout=4.0) as client:
             if self.settings.gluetun_url:
                 base = self.settings.gluetun_url.rstrip("/")
+                gluetun_headers = (
+                    {"X-API-Key": self.settings.gluetun_api_key.strip()}
+                    if (self.settings.gluetun_api_key or "").strip()
+                    else {}
+                )
                 start = time.perf_counter()
                 try:
-                    resp = await client.get(f"{base}/v1/publicip/ip")
+                    resp = await client.get(f"{base}/v1/publicip/ip", headers=gluetun_headers)
                     ms = round((time.perf_counter() - start) * 1000, 1)
                     if resp.status_code == 200:
                         data = resp.json()
@@ -462,7 +467,7 @@ class DiagnosticsModule(AgentModule):
                                     kind="vpn",
                                     ok=False,
                                     latency_ms=ms,
-                                    detail="Gluetun control server requires auth (HTTP 401)",
+                                    detail='Gluetun control server requires auth (HTTP 401) — set POS_GLUETUN_API_KEY or configure HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"none"} on Gluetun',
                                 )
                             )
                     else:

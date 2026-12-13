@@ -80,6 +80,7 @@ class Settings(BaseSettings):
 
     # VPN / Diagnostics
     gluetun_url: str | None = None
+    gluetun_api_key: str | None = None
     diagnostic_targets: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
     # Custom services YAML path

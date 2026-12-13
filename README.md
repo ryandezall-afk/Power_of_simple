@@ -209,6 +209,7 @@ docker logs pos-agent
 | `POS_RADARR_URL` | *(unset)* | Optional Radarr URL (e.g. `http://radarr:7878`). |
 | `POS_RADARR_API_KEY` | *(unset)* | Optional Radarr API key. |
 | `POS_GLUETUN_URL` | *(unset)* | Optional Gluetun control server URL (e.g. `http://gluetun:8050`). |
+| `POS_GLUETUN_API_KEY` | *(unset)* | Optional Gluetun HTTP control server API key sent as `X-API-Key`. Required on newer `qmcgaw/gluetun:latest` images unless Gluetun sets `HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"none"}`. |
 | `POS_DIAGNOSTIC_TARGETS` | *(empty)* | Comma-separated extra host/port targets for network diagnostics. |
 | `POS_WS_POLL_INTERVAL` | `3.0` | WebSocket telemetry push interval in seconds. |
 

@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 import httpx
 
+from app.core.config import get_settings
 from app.modules.connections_mod import login_qbittorrent
 from app.modules.tool_adapters import _api_key, _base_url, _resolve_adapter
 
@@ -2699,6 +2700,13 @@ async def _ha_system_action(base: str, key: str, action: str) -> dict[str, Any]:
 # ---------------- GLUETUN VPN SUITE ----------------
 
 
+_GLUETUN_AUTH_ERROR = (
+    'Gluetun control server rejected unauthenticated access (HTTP 401). '
+    'Set POS_GLUETUN_API_KEY in pos-agent or configure '
+    'HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"none"} on your Gluetun container.'
+)
+
+
 def _gluetun_control_url(svc: dict[str, Any], base: str) -> str:
     import os
 
@@ -2710,16 +2718,30 @@ def _gluetun_control_url(svc: dict[str, Any], base: str) -> str:
     return "http://gluetun:8000"
 
 
+def _gluetun_headers(svc: dict[str, Any] | None = None) -> dict[str, str]:
+    import os
+
+    key = (
+        (os.getenv("POS_GLUETUN_API_KEY") or "").strip()
+        or ((get_settings().gluetun_api_key or "").strip())
+        or (str((svc or {}).get("api_key") or "").strip())
+    )
+    return {"X-API-Key": key} if key else {}
+
+
 async def _gluetun_settings(svc: dict[str, Any], base: str) -> dict[str, Any]:
     ctrl = _gluetun_control_url(svc, base)
+    headers = _gluetun_headers(svc)
     sections: list[dict[str, Any]] = []
     async with httpx.AsyncClient(timeout=5.0) as client:
         vpn_r, ip_r, pf_r = await asyncio.gather(
-            client.get(f"{ctrl}/v1/vpn/status"),
-            client.get(f"{ctrl}/v1/publicip/ip"),
-            client.get(f"{ctrl}/v1/openvpn/portforwarded"),
+            client.get(f"{ctrl}/v1/vpn/status", headers=headers),
+            client.get(f"{ctrl}/v1/publicip/ip", headers=headers),
+            client.get(f"{ctrl}/v1/openvpn/portforwarded", headers=headers),
             return_exceptions=True,
         )
+    responses = (vpn_r, ip_r, pf_r)
+    unauthorized = any(isinstance(r, httpx.Response) and r.status_code == 401 for r in responses)
     vpn_data = vpn_r.json() if isinstance(vpn_r, httpx.Response) and vpn_r.status_code == 200 else {}
     ip_data = ip_r.json() if isinstance(ip_r, httpx.Response) and ip_r.status_code == 200 else {}
     pf_data = pf_r.json() if isinstance(pf_r, httpx.Response) and pf_r.status_code == 200 else {}
@@ -2753,6 +2775,8 @@ async def _gluetun_settings(svc: dict[str, Any], base: str) -> dict[str, Any]:
                 "raw": merged,
             }
         )
+    if unauthorized and not sections:
+        return {"adapter": "gluetun", "service_id": "gluetun", "sections": [], "message": _GLUETUN_AUTH_ERROR}
     return {"adapter": "gluetun", "service_id": "gluetun", "sections": sections}
 
 
@@ -2760,24 +2784,35 @@ async def _gluetun_save_section(svc: dict[str, Any], base: str, section_id: str,
     if section_id != "gluetun_vpn":
         return {"ok": False, "message": "Only VPN Tunnel status is writable via Gluetun API."}
     ctrl = _gluetun_control_url(svc, base)
+    headers = _gluetun_headers(svc)
     async with httpx.AsyncClient(timeout=8.0) as client:
-        r = await client.put(f"{ctrl}/v1/vpn/status", json={"status": values.get("status", "running")})
+        r = await client.put(f"{ctrl}/v1/vpn/status", json={"status": values.get("status", "running")}, headers=headers)
+    if r.status_code == 401:
+        return {"ok": False, "message": _GLUETUN_AUTH_ERROR}
     return {"ok": r.status_code == 200, "message": f"VPN status set to {values.get('status')}" if r.status_code == 200 else f"HTTP {r.status_code}"}
 
 
 async def _gluetun_system(svc: dict[str, Any], base: str) -> dict[str, Any]:
     ctrl = _gluetun_control_url(svc, base)
+    headers = _gluetun_headers(svc)
     async with httpx.AsyncClient(timeout=5.0) as client:
         vpn_r, ip_r, pf_r = await asyncio.gather(
-            client.get(f"{ctrl}/v1/vpn/status"),
-            client.get(f"{ctrl}/v1/publicip/ip"),
-            client.get(f"{ctrl}/v1/openvpn/portforwarded"),
+            client.get(f"{ctrl}/v1/vpn/status", headers=headers),
+            client.get(f"{ctrl}/v1/publicip/ip", headers=headers),
+            client.get(f"{ctrl}/v1/openvpn/portforwarded", headers=headers),
             return_exceptions=True,
         )
+    responses = (vpn_r, ip_r, pf_r)
+    unauthorized = any(isinstance(r, httpx.Response) and r.status_code == 401 for r in responses)
     vpn_data = vpn_r.json() if isinstance(vpn_r, httpx.Response) and vpn_r.status_code == 200 else {}
     ip_data = ip_r.json() if isinstance(ip_r, httpx.Response) and ip_r.status_code == 200 else {}
     pf_data = pf_r.json() if isinstance(pf_r, httpx.Response) and pf_r.status_code == 200 else {}
     base_sys = _docker_container_system("gluetun", "gluetun")
+    if unauthorized:
+        base_sys["health"] = [
+            {"source": "Gluetun Auth", "type": "warning", "message": _GLUETUN_AUTH_ERROR},
+            *base_sys.get("health", []),
+        ]
     base_sys["status"] = {
         **base_sys.get("status", {}),
         "vpnStatus": vpn_data.get("status"),
@@ -2796,9 +2831,14 @@ async def _gluetun_system(svc: dict[str, Any], base: str) -> dict[str, Any]:
 async def _gluetun_system_action(svc: dict[str, Any], base: str, action: str) -> dict[str, Any]:
     if action == "gluetun_restart_vpn":
         ctrl = _gluetun_control_url(svc, base)
+        headers = _gluetun_headers(svc)
         async with httpx.AsyncClient(timeout=12.0) as client:
-            await client.put(f"{ctrl}/v1/vpn/status", json={"status": "stopped"})
-            r = await client.put(f"{ctrl}/v1/vpn/status", json={"status": "running"})
+            stop_r = await client.put(f"{ctrl}/v1/vpn/status", json={"status": "stopped"}, headers=headers)
+            if stop_r.status_code == 401:
+                return {"ok": False, "message": _GLUETUN_AUTH_ERROR}
+            r = await client.put(f"{ctrl}/v1/vpn/status", json={"status": "running"}, headers=headers)
+        if r.status_code == 401:
+            return {"ok": False, "message": _GLUETUN_AUTH_ERROR}
         return {"ok": r.status_code == 200, "message": "VPN tunnel restarted" if r.status_code == 200 else f"HTTP {r.status_code}"}
     return {"ok": False, "message": f"Unknown action {action}"}
 

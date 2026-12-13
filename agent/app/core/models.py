@@ -49,6 +49,11 @@ class ContainerInfo(BaseModel):
     env: list[str] = Field(default_factory=list)
     ports: list[str] = Field(default_factory=list)
     mounts: list[dict[str, str]] = Field(default_factory=list)
+    restart_count: int = 0
+    oom_killed: bool = False
+    health_status: str | None = None
+    healthy: bool = True
+    health_detail: str | None = None
 
 
 class DriveInfo(BaseModel):

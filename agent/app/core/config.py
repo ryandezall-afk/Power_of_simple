@@ -171,7 +171,11 @@ def create_docker_client(settings: Settings, timeout: int = 5) -> Any | None:
 
 
 def load_custom_services(path_str: str) -> list[dict[str, Any]]:
-    for candidate in (Path("/data/custom_services.yaml"), Path(path_str), Path("custom_services.yaml")):
+    candidates: list[Path] = []
+    for p in (Path(path_str), Path("/data/custom_services.yaml"), Path("custom_services.yaml")):
+        if p not in candidates:
+            candidates.append(p)
+    for candidate in candidates:
         if candidate.exists():
             try:
                 raw = yaml.safe_load(candidate.read_text(encoding="utf-8")) or {}
@@ -183,8 +187,9 @@ def load_custom_services(path_str: str) -> list[dict[str, Any]]:
     return []
 
 
-def save_custom_services(services: list[dict[str, Any]], path_str: str = "/data/custom_services.yaml") -> Path:
-    target = Path(path_str)
+def save_custom_services(services: list[dict[str, Any]], path_str: str | None = None) -> Path:
+    effective_path = path_str or get_settings().custom_services_path
+    target = Path(effective_path)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(yaml.safe_dump({"services": services}, sort_keys=False), encoding="utf-8")

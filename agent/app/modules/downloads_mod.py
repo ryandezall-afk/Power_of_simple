@@ -1,6 +1,7 @@
 ﻿from __future__ import annotations
 
 import os
+import shutil
 import time
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +16,9 @@ from app.modules.connections_mod import read_service_api_key
 from app.modules.media_matcher import (
     VIDEO_AUDIO_EXTS,
     LibraryIndex,
+    extract_episode_info,
+    extract_year,
+    normalize_media_title,
     verify_folder_placement,
 )
 
@@ -808,6 +812,7 @@ class DownloadsModule(AgentModule):
                                                     "folder_detail": f"In {p.parent}",
                                                     "explanation": f"Title/API match in library ({lib_match.detail}) — manual review required (auto-delete requires exact file/hardlink match).",
                                                     "path": p_str,
+                                                    "suggested_destination": self._suggest_destination_path(p, lib_index),
                                                     "safe_to_delete": False,
                                                     "fix_action": None,
                                                 }
@@ -836,6 +841,7 @@ class DownloadsModule(AgentModule):
                                                     "folder_detail": f"In {p.parent}",
                                                     "explanation": why,
                                                     "path": p_str,
+                                                    "suggested_destination": self._suggest_destination_path(p, lib_index),
                                                     "safe_to_delete": False,
                                                     "fix_action": None,
                                                 }
@@ -906,9 +912,89 @@ class DownloadsModule(AgentModule):
         except Exception as exc:
             return False, f"{source.capitalize()} search failed: {exc}"
 
+    def _suggest_destination_path(self, src_path: Path, lib_index: LibraryIndex) -> str | None:
+        """Infer the best library destination path for a downloaded media file."""
+        name = src_path.name
+        season, _ep = extract_episode_info(name)
+        year = extract_year(name)
+        norm_title = normalize_media_title(src_path.stem)
+
+        # 1. Try matching a Sonarr series
+        series = lib_index.find_sonarr_series(src_path.stem)
+        if series and series.get("path"):
+            base = Path(str(series["path"]))
+            if season is not None:
+                return str(base / f"Season {season:02d}" / name)
+            return str(base / name)
+
+        # 2. Try matching a Radarr movie
+        if season is None and lib_index.radarr_movies:
+            for m in lib_index.radarr_movies.values():
+                m_title = normalize_media_title(str(m.get("title") or ""))
+                if m_title and m_title in norm_title and m.get("path"):
+                    if year is None or m.get("year") == year:
+                        return str(Path(str(m["path"])) / name)
+
+        # 3. Fallback to first matching allowed media root
+        roots = self._allowed_roots()
+        if season is not None:
+            for r in roots:
+                if r.name.lower() in ("tv", "tv shows", "shows", "anime"):
+                    title_part = norm_title.title() or src_path.stem
+                    return str(r / title_part / f"Season {season:02d}" / name)
+        else:
+            for r in roots:
+                if r.name.lower() in ("movies", "movie"):
+                    title_part = norm_title.title() or src_path.stem
+                    return str(r / title_part / name)
+        return None
+
     async def perform_action(self, action: str, payload: dict[str, Any]) -> ActionResult:
         source = str(payload.get("source") or "qbittorrent").lower()
         item_id = str(payload.get("hashes") or payload.get("id") or "")
+
+        # 0. Move or copy a downloaded file to its suggested or user-chosen destination
+        if action == "move_download":
+            raw_src = str(payload.get("path") or "").strip()
+            if not raw_src:
+                return ActionResult(ok=False, module=self.id, action=action, message="Source path is required.")
+            src = Path(raw_src)
+            if not self._is_within_roots(src):
+                return ActionResult(ok=False, module=self.id, action=action, message="Source path is outside allowed media roots.")
+            if not src.exists():
+                return ActionResult(ok=False, module=self.id, action=action, message=f"Source file not found: {src}")
+
+            raw_dest = str(payload.get("destination") or "").strip()
+            if not raw_dest:
+                lib_index = await self._build_enriched_library_index()
+                raw_dest = self._suggest_destination_path(src, lib_index) or ""
+            if not raw_dest:
+                return ActionResult(ok=False, module=self.id, action=action, message="Could not determine destination path; please specify one.")
+
+            dest = Path(raw_dest)
+            if not self._is_within_roots(dest):
+                return ActionResult(ok=False, module=self.id, action=action, message="Destination path is outside allowed media roots.")
+            if dest.exists() and not bool(payload.get("overwrite", False)):
+                return ActionResult(ok=False, module=self.id, action=action, message=f"Destination already exists: {dest}")
+
+            mode = str(payload.get("mode") or "move").lower()
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if mode == "copy":
+                    shutil.copy2(src, dest)
+                    verb = "Copied"
+                else:
+                    shutil.move(str(src), str(dest))
+                    verb = "Moved"
+                return ActionResult(
+                    ok=True,
+                    module=self.id,
+                    action=action,
+                    message=f"{verb} {src.name} to {dest}",
+                    data={"destination": str(dest), "mode": mode},
+                )
+            except OSError as exc:
+                return ActionResult(ok=False, module=self.id, action=action, message=f"Failed to {mode} file: {exc}")
 
         # 1. Seerr request approval
         if source == "seerr" and action == "seerr_approve":

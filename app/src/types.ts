@@ -186,6 +186,7 @@ export interface DownloadsQueueScanItem {
   folder_detail: string;
   explanation: string;
   path?: string | null;
+  suggested_destination?: string | null;
   safe_to_delete: boolean;
   fix_action?: {
     action: string;

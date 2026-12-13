@@ -4,6 +4,7 @@ import {
   ArrowDownToLine,
   CheckCircle2,
   Clock,
+  FolderInput,
   Info,
   Pause,
   Play,
@@ -60,6 +61,9 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [cleanupLoading, setCleanupLoading] = useState(false);
   const [queueScan, setQueueScan] = useState<DownloadsQueueScanResponse | null>(null);
+  const [moveTarget, setMoveTarget] = useState<DownloadsQueueScanItem | null>(null);
+  const [moveDestination, setMoveDestination] = useState('');
+  const [moveMode, setMoveMode] = useState<'move' | 'copy'>('move');
 
   const fetchDownloads = async () => {
     setLoading(true);
@@ -195,6 +199,30 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
       await fetchDownloads();
       setQueueScan(await client.downloadsQueueScan());
       setConfirmDeleteScanned(null);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const openMoveModal = (item: DownloadsQueueScanItem) => {
+    setMoveTarget(item);
+    setMoveDestination(item.suggested_destination || item.path || '');
+    setMoveMode('move');
+  };
+
+  const handleMoveDownload = async () => {
+    if (!moveTarget?.path || !moveDestination.trim()) return;
+    setBusyId(`move:${moveTarget.id}`);
+    try {
+      const res = await client.dispatchAction('downloads', 'move_download', {
+        path: moveTarget.path,
+        destination: moveDestination.trim(),
+        mode: moveMode,
+      });
+      onActionResult(res);
+      setMoveTarget(null);
+      await fetchDownloads();
+      setQueueScan(await client.downloadsQueueScan());
     } finally {
       setBusyId(null);
     }
@@ -719,17 +747,30 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
                                 </p>
                               )}
                             </div>
-                            {deletable && (
-                              <button
-                                type="button"
-                                disabled={busyId !== null}
-                                onClick={() => setConfirmDeleteScanned(u)}
-                                className="rounded-lg border border-[#FF2A85]/35 bg-[#FF2A85]/10 p-1.5 text-[#FF2A85] hover:bg-[#FF2A85]/20"
-                                title="Delete item"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            )}
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {u.path && (
+                                <button
+                                  type="button"
+                                  disabled={busyId !== null}
+                                  onClick={() => openMoveModal(u)}
+                                  className="rounded-lg border border-ng-accent/40 bg-ng-accent/10 p-1.5 text-ng-accent hover:bg-ng-accent/20"
+                                  title="Move / Copy to library"
+                                >
+                                  <FolderInput className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              {deletable && (
+                                <button
+                                  type="button"
+                                  disabled={busyId !== null}
+                                  onClick={() => setConfirmDeleteScanned(u)}
+                                  className="rounded-lg border border-[#FF2A85]/35 bg-[#FF2A85]/10 p-1.5 text-[#FF2A85] hover:bg-[#FF2A85]/20"
+                                  title="Delete item"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
                           </div>
                         );
                       })
@@ -737,6 +778,82 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
                   </div>
                 </>
               ) : null}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Move / Copy Download Modal */}
+      {moveTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-2xl border border-ng-border bg-ng-surface p-5 shadow-2xl">
+            <h3 className="text-base font-bold text-ng-primary">Move Download to Library</h3>
+            <p className="mt-1 text-xs text-ng-secondary">
+              Review the suggested destination path or edit it before moving.
+            </p>
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-ng-muted">
+                  Source File
+                </label>
+                <p className="mt-1 truncate rounded-lg border border-ng-border bg-ng-surface-2 px-3 py-2 font-mono text-xs text-ng-secondary">
+                  {moveTarget.path}
+                </p>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-ng-muted">
+                  Destination Path
+                </label>
+                <input
+                  type="text"
+                  value={moveDestination}
+                  onChange={(e) => setMoveDestination(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-ng-border bg-ng-surface-2 px-3 py-2 font-mono text-xs text-ng-primary focus:border-ng-accent focus:outline-none"
+                  placeholder="/tv/Show Name/Season 01/episode.mkv"
+                />
+              </div>
+              <div className="flex items-center gap-3">
+                <label className="flex items-center gap-1.5 text-xs text-ng-secondary">
+                  <input
+                    type="radio"
+                    name="moveMode"
+                    checked={moveMode === 'move'}
+                    onChange={() => setMoveMode('move')}
+                  />
+                  Move (remove from Downloads)
+                </label>
+                <label className="flex items-center gap-1.5 text-xs text-ng-secondary">
+                  <input
+                    type="radio"
+                    name="moveMode"
+                    checked={moveMode === 'copy'}
+                    onChange={() => setMoveMode('copy')}
+                  />
+                  Copy (keep seeding)
+                </label>
+              </div>
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={busyId !== null}
+                onClick={() => setMoveTarget(null)}
+                className="rounded-lg border border-ng-border bg-ng-surface-2 px-3 py-1.5 text-xs font-semibold text-ng-secondary hover:text-ng-primary"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyId !== null || !moveDestination.trim()}
+                onClick={() => void handleMoveDownload()}
+                className="rounded-lg bg-ng-accent px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+              >
+                {busyId === `move:${moveTarget.id}`
+                  ? 'Working...'
+                  : moveMode === 'copy'
+                    ? 'Copy File'
+                    : 'Move File'}
+              </button>
             </div>
           </div>
         </div>

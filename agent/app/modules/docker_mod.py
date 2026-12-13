@@ -186,6 +186,26 @@ class DockerModule(AgentModule):
                     or (net_mode and any(net_mode == f"container:{gid}" for gid in gluetun_ids | gluetun_short_ids))
                 )
                 env_list = (attrs.get("Config") or {}).get("Env") or []
+                restart_count = int(attrs.get("RestartCount") or 0)
+                oom_killed = bool(state_obj.get("OOMKilled", False))
+                restarting = bool(state_obj.get("Restarting", False))
+                health_obj = state_obj.get("Health") or {}
+                health_status = str(health_obj.get("Status") or "").strip().lower() or None
+                if c.status != "running":
+                    c_healthy = False
+                    c_health_detail = f"Container is {c.status}"
+                elif restarting:
+                    c_healthy = False
+                    c_health_detail = f"Crash-looping (restarts: {restart_count})"
+                elif oom_killed:
+                    c_healthy = False
+                    c_health_detail = "OOMKilled — increase memory limit"
+                elif health_status == "unhealthy":
+                    c_healthy = False
+                    c_health_detail = "Docker healthcheck reported unhealthy"
+                else:
+                    c_healthy = True
+                    c_health_detail = f"Running ({health_status})" if health_status else "Running"
                 result.append(
                     ContainerInfo(
                         id=c.short_id,
@@ -205,6 +225,11 @@ class DockerModule(AgentModule):
                         env=env_list,
                         ports=ports,
                         mounts=mounts,
+                        restart_count=restart_count,
+                        oom_killed=oom_killed,
+                        health_status=health_status,
+                        healthy=c_healthy,
+                        health_detail=c_health_detail,
                     )
                 )
             result.sort(key=lambda item: (item.state != "running", item.name.lower()))
@@ -590,6 +615,139 @@ class DockerModule(AgentModule):
         finally:
             client.close()
 
+    def container_action(self, container_id: str, action: str) -> ActionResult:
+        """Synchronous container lifecycle helper (start/stop/restart) for internal modules."""
+        client = self._client()
+        if not client:
+            return ActionResult(
+                ok=False,
+                module=self.id,
+                action=action,
+                message="Docker socket is not available.",
+            )
+        try:
+            container = client.containers.get(container_id)
+            if action == "start":
+                container.start()
+            elif action == "stop":
+                container.stop(timeout=10)
+            elif action == "restart":
+                container.restart(timeout=10)
+            else:
+                return ActionResult(
+                    ok=False,
+                    module=self.id,
+                    action=action,
+                    message=f"Unsupported container action: {action}",
+                )
+            container.reload()
+            return ActionResult(
+                ok=True,
+                module=self.id,
+                action=action,
+                message=f"Container '{container.name}' {action}ed ({container.status}).",
+                data={"id": container.short_id, "name": container.name, "state": container.status},
+            )
+        except NotFound:
+            return ActionResult(
+                ok=False,
+                module=self.id,
+                action=action,
+                message=f"Container '{container_id}' not found.",
+            )
+        except DockerException as exc:
+            return ActionResult(
+                ok=False,
+                module=self.id,
+                action=action,
+                message=f"Docker error: {exc}",
+            )
+        finally:
+            client.close()
+
+    def _recreate_container_with_overrides(
+        self,
+        client: docker.DockerClient,
+        container: Any,
+        *,
+        new_env: list[str] | None = None,
+        new_network_mode: str | None = None,
+    ) -> Any:
+        """Atomically recreate a container preserving full HostConfig & all networks with rollback."""
+        attrs = container.attrs or {}
+        cfg = attrs.get("Config") or {}
+        hc = dict(attrs.get("HostConfig") or {})
+        net_settings = attrs.get("NetworkSettings") or {}
+        cname = container.name
+        image = cfg.get("Image")
+        was_running = container.status == "running"
+        networks = list((net_settings.get("Networks") or {}).keys())
+        effective_net_mode = new_network_mode if new_network_mode is not None else hc.get("NetworkMode")
+        effective_env = new_env if new_env is not None else (cfg.get("Env") or [])
+
+        recreate_hc = {
+            k: hc[k]
+            for k in (
+                "Binds", "PortBindings", "RestartPolicy", "Devices", "Privileged",
+                "ExtraHosts", "CapAdd", "CapDrop", "Memory", "MemorySwap", "CpuPeriod", "CpuQuota",
+                "NanoCpus", "Dns", "DeviceRequests", "GroupAdd", "SecurityOpt", "ShmSize", "Tmpfs", "Init",
+            )
+            if hc.get(k) is not None
+        }
+        if effective_net_mode:
+            recreate_hc["NetworkMode"] = effective_net_mode
+
+        backup_name = f"{cname}-pos-old"
+        try:
+            stale = client.containers.get(backup_name)
+            stale.remove(force=True)
+        except NotFound:
+            pass
+
+        container.stop(timeout=10)
+        container.rename(backup_name)
+        new_c = None
+        try:
+            created = client.api.create_container(
+                image=image,
+                name=cname,
+                environment=effective_env,
+                ports=list((cfg.get("ExposedPorts") or {}).keys()) or None,
+                volumes=list((cfg.get("Volumes") or {}).keys()) or None,
+                command=cfg.get("Cmd"),
+                entrypoint=cfg.get("Entrypoint"),
+                labels=cfg.get("Labels"),
+                host_config=recreate_hc,
+            )
+            new_c = client.containers.get(created["Id"])
+            net_mode_str = str(effective_net_mode or "")
+            if not net_mode_str.startswith(("service:", "container:")) and net_mode_str not in ("host", "none"):
+                for net_name in networks:
+                    if net_name and net_name != net_mode_str and net_name not in ("bridge", "host", "none"):
+                        try:
+                            client.networks.get(net_name).connect(new_c)
+                        except Exception:
+                            pass
+            if was_running:
+                new_c.start()
+                new_c.reload()
+        except Exception:
+            if new_c is not None:
+                try:
+                    new_c.remove(force=True)
+                except Exception:
+                    pass
+            try:
+                container.rename(cname)
+                if was_running:
+                    container.start()
+            except Exception:
+                pass
+            raise
+
+        container.remove(force=True)
+        return new_c
+
     async def perform_action(self, action: str, payload: dict[str, Any]) -> ActionResult:
         if action == "create_container":
             return await asyncio.to_thread(self._create_container_sync, payload)
@@ -649,70 +807,39 @@ class DockerModule(AgentModule):
                 new_env = payload.get("env")
                 if not isinstance(new_env, list):
                     return ActionResult(ok=False, module=self.id, action=action, message="Invalid env list.")
-                attrs = container.attrs or {}
-                cfg = attrs.get("Config") or {}
-                hc = attrs.get("HostConfig") or {}
-                net_settings = attrs.get("NetworkSettings") or {}
                 cname = container.name
-                image = cfg.get("Image")
-                was_running = container.status == "running"
-                networks = list((net_settings.get("Networks") or {}).keys())
-                primary_net = networks[0] if networks else None
+                old_id = container.id
+                old_short_id = container.short_id
+                # Find any containers sharing this container's network namespace (e.g. qbittorrent -> gluetun)
+                dependents = []
+                for other in client.containers.list(all=True):
+                    if other.id == old_id:
+                        continue
+                    other_nm = str(((other.attrs or {}).get("HostConfig") or {}).get("NetworkMode") or "")
+                    if other_nm in (f"container:{old_id}", f"container:{old_short_id}", f"container:{cname}", f"service:{cname}"):
+                        dependents.append(other)
 
-                host_config = client.api.create_host_config(
-                    binds=hc.get("Binds"),
-                    port_bindings=hc.get("PortBindings"),
-                    restart_policy=hc.get("RestartPolicy"),
-                    network_mode=hc.get("NetworkMode"),
-                    privileged=hc.get("Privileged", False),
-                    cap_add=hc.get("CapAdd"),
-                    devices=hc.get("Devices"),
-                    mem_limit=hc.get("Memory") or 0,
-                    cpu_period=hc.get("CpuPeriod") or 0,
-                    cpu_quota=hc.get("CpuQuota") or 0,
-                    memswap_limit=hc.get("MemorySwap") or None,
-                    device_requests=hc.get("DeviceRequests"),
-                    dns=hc.get("Dns"),
-                    cap_drop=hc.get("CapDrop"),
-                    extra_hosts=hc.get("ExtraHosts"),
-                )
-                # Rename the old container aside so it can be restored if recreation fails.
-                backup_name = f"{cname}-pos-old"
-                container.stop(timeout=10)
-                container.rename(backup_name)
-                try:
-                    created = client.api.create_container(
-                        image=image,
-                        name=cname,
-                        environment=new_env,
-                        ports=list((cfg.get("ExposedPorts") or {}).keys()) or None,
-                        volumes=list((cfg.get("Volumes") or {}).keys()) or None,
-                        command=cfg.get("Cmd"),
-                        entrypoint=cfg.get("Entrypoint"),
-                        labels=cfg.get("Labels"),
-                        host_config=host_config,
-                    )
-                except Exception:
-                    container.rename(cname)
-                    if was_running:
-                        container.start()
-                    raise
-                container.remove()
-                new_c = client.containers.get(created["Id"])
-                if primary_net and primary_net not in ("bridge", "host", "none") and not str(hc.get("NetworkMode", "")).startswith("service:"):
+                new_c = self._recreate_container_with_overrides(client, container, new_env=new_env)
+                reattached: list[str] = []
+                reattach_errors: list[str] = []
+                for dep in dependents:
                     try:
-                        net_obj = client.networks.get(primary_net)
-                        net_obj.connect(new_c)
-                    except Exception:
-                        pass
-                if was_running:
-                    new_c.start()
+                        self._recreate_container_with_overrides(client, dep, new_network_mode=f"container:{new_c.id}")
+                        reattached.append(dep.name)
+                    except Exception as exc:
+                        reattach_errors.append(f"{dep.name}: {exc}")
+
+                msg = f"Recreated '{cname}' with updated environment."
+                if reattached:
+                    msg += f" Reattached dependent container(s): {', '.join(reattached)}."
+                if reattach_errors:
+                    msg += f" Warning: failed to reattach {', '.join(reattach_errors)}."
                 return ActionResult(
                     ok=True,
                     module=self.id,
                     action=action,
-                    message=f"Recreated '{cname}' with updated environment.",
-                    data={"id": new_c.short_id, "name": cname},
+                    message=msg,
+                    data={"id": new_c.short_id, "name": cname, "reattached": reattached},
                 )
             elif action == "remove_container":
                 if container.name == "power-of-simple-agent":
@@ -735,7 +862,7 @@ class DockerModule(AgentModule):
                             and str(s.get("id", "")).lower() != str(payload.get("service_id", "")).lower()
                         ]
                         if len(filtered) != len(svcs):
-                            save_custom_services(self.settings.custom_services_path, filtered)
+                            save_custom_services(filtered, self.settings.custom_services_path)
                     except Exception:
                         pass
                 return ActionResult(

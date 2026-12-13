@@ -42,12 +42,13 @@ def _dict_to_fields(
     *,
     specs: list[tuple[str, str, str, list[str] | None]] | None = None,
     exclude: set[str] | None = None,
+    include_extra: bool = True,
 ) -> list[dict[str, Any]]:
     """Convert a flat/partially-nested dict into UI form fields.
 
     If `specs` is given, those fields come first in order: (key, label, type, options).
-    Any remaining scalar keys in `data` (not in `exclude`) are appended automatically
-    so the user can edit every single setting exposed by the container.
+    When `include_extra` is True, any remaining scalar keys in `data` (not in `exclude`)
+    are appended automatically so every setting exposed by the container is editable.
     """
     skip = exclude or set()
     fields: list[dict[str, Any]] = []
@@ -69,19 +70,20 @@ def _dict_to_fields(
                 }
             )
 
-    for key, val in data.items():
-        if key in seen or key in skip:
-            continue
-        if isinstance(val, (dict, list)):
-            continue
-        fields.append(
-            {
-                "key": key,
-                "label": _human_label(key),
-                "type": _infer_field_type(key, val),
-                "value": val if val is not None else "",
-            }
-        )
+    if include_extra:
+        for key, val in data.items():
+            if key in seen or key in skip:
+                continue
+            if isinstance(val, (dict, list)):
+                continue
+            fields.append(
+                {
+                    "key": key,
+                    "label": _human_label(key),
+                    "type": _infer_field_type(key, val),
+                    "value": val if val is not None else "",
+                }
+            )
     return fields
 
 
@@ -248,10 +250,24 @@ async def save_tool_setting_section(
         return await _seerr_save_section(base, key, section_id, values)
     if adapter == "deemix":
         return await _deemix_save_section(base, values)
+    if adapter == "homeassistant":
+        return await _ha_save_section(base, key, section_id, values)
     if adapter == "gluetun":
         return await _gluetun_save_section(svc, base, section_id, values)
+    if adapter == "portainer":
+        return await _portainer_save_section(base, key, section_id, values)
     if adapter == "kavita":
         return await _kavita_save_section(base, key, section_id, values)
+    if adapter == "bazarr":
+        return await _bazarr_save_section(base, key, section_id, values)
+    if adapter == "sabnzbd":
+        return await _sabnzbd_save_section(base, key, section_id, values)
+    if adapter == "audiobookshelf":
+        return await _audiobookshelf_save_section(base, key, section_id, values)
+    if adapter == "tautulli":
+        return await _tautulli_save_section(base, key, section_id, values)
+    if adapter == "syncthing":
+        return await _syncthing_save_section(base, key, section_id, values)
 
     return {"ok": False, "message": f"Saving section '{section_id}' is not supported for {adapter}"}
 
@@ -280,6 +296,12 @@ async def mutate_tool_setting_item(
         return await _jellyfin_mutate_item(base, key, section_id, op, item_id, data)
     if adapter == "seerr":
         return await _seerr_mutate_item(base, key, section_id, op, item_id, data)
+    if adapter == "sabnzbd":
+        return await _sabnzbd_mutate_item(base, key, section_id, op, item_id, data)
+    if adapter == "syncthing":
+        return await _syncthing_mutate_item(base, key, section_id, op, item_id, data)
+    if adapter == "suwayomi":
+        return await _suwayomi_mutate_item(base, section_id, op, item_id, data)
 
     return {"ok": False, "message": f"Item {op} not supported for {adapter}"}
 
@@ -323,6 +345,12 @@ async def get_tool_system(svc: dict[str, Any]) -> dict[str, Any]:
         return await _bazarr_system(sid, base, key)
     if adapter == "sabnzbd":
         return await _sabnzbd_system(sid, base, key)
+    if adapter == "audiobookshelf":
+        return await _audiobookshelf_system(sid, base, key)
+    if adapter == "tautulli":
+        return await _tautulli_system(sid, base, key)
+    if adapter == "syncthing":
+        return await _syncthing_system(sid, base, key)
 
     return _docker_container_system(sid, adapter)
 
@@ -352,6 +380,16 @@ async def run_tool_system_action(
         return await _ha_system_action(base, key, action)
     if adapter == "gluetun":
         return await _gluetun_system_action(svc, base, action)
+    if adapter == "bazarr":
+        return await _bazarr_system_action(base, key, action)
+    if adapter == "sabnzbd":
+        return await _sabnzbd_system_action(base, key, action)
+    if adapter == "audiobookshelf":
+        return await _audiobookshelf_system_action(base, key, action)
+    if adapter == "tautulli":
+        return await _tautulli_system_action(base, key, action)
+    if adapter == "syncthing":
+        return await _syncthing_system_action(base, key, action)
 
     return {"ok": False, "message": f"Unknown system action '{action}' for {adapter}"}
 
@@ -378,6 +416,7 @@ _ARR_COLLECTION_PATHS: dict[str, str] = {
     "indexer": "/indexer",
     "indexerproxy": "/indexerproxy",
     "downloadclient": "/downloadclient",
+    "remotepathmapping": "/remotepathmapping",
     "importlist": "/importlist",
     "applications": "/applications",
     "notification": "/notification",
@@ -400,6 +439,11 @@ _ARR_SCHEMA_SECTIONS: set[str] = {
 _ARR_CREATE_FIELDS: dict[str, list[dict[str, Any]]] = {
     "tag": [{"key": "label", "label": "Tag Name", "type": "text", "value": ""}],
     "rootfolder": [{"key": "path", "label": "Folder Path", "type": "text", "value": ""}],
+    "remotepathmapping": [
+        {"key": "host", "label": "Host (Download Client)", "type": "text", "value": "gluetun"},
+        {"key": "remotePath", "label": "Remote Path", "type": "text", "value": "/downloads/"},
+        {"key": "localPath", "label": "Local Path", "type": "text", "value": "/downloads/"},
+    ],
     "delayprofile": [
         {"key": "preferredProtocol", "label": "Preferred Protocol", "type": "select", "value": "usenet", "options": ["usenet", "torrent"]},
         {"key": "enableUsenet", "label": "Enable Usenet", "type": "boolean", "value": True},
@@ -754,12 +798,14 @@ async def _arr_settings(kind: str, base: str, key: str) -> dict[str, Any]:
             ("indexer_options", "Indexer Options", "form", "/config/indexer"),
             ("downloadclient", "Download Clients", "collection", "/downloadclient"),
             ("downloadclient_options", "Download Client Options", "form", "/config/downloadclient"),
+            ("remotepathmapping", "Remote Path Mappings", "collection", "/remotepathmapping"),
             ("importlist", "Import Lists", "collection", "/importlist"),
             ("notification", "Connect", "collection", "/notification"),
             ("metadata", "Metadata", "collection", "/metadata"),
             ("tag", "Tags", "collection", "/tag"),
             ("general", "General", "form", "/config/host"),
             ("ui", "UI", "form", "/config/ui"),
+            ("development", "Development", "form", "/config/development"),
         ]
         if kind == "sonarr":
             plan.insert(5, ("releaseprofile", "Release Profiles", "collection", "/releaseprofile"))
@@ -772,6 +818,14 @@ async def _arr_settings(kind: str, base: str, key: str) -> dict[str, Any]:
 
     sections: list[dict[str, Any]] = []
     async with httpx.AsyncClient(timeout=10.0) as client:
+        auth_check = await client.get(f"{base}/api/{ver}/system/status", headers=headers)
+        if auth_check.status_code in (401, 403):
+            return {
+                "adapter": kind,
+                "service_id": kind,
+                "sections": [],
+                "api_prompt": _build_api_prompt(kind, f"{kind.capitalize()} rejected the API key (HTTP {auth_check.status_code})."),
+            }
         plan_coros = [_arr_get(client, base, ver, headers, path) for _, _, _, path in plan]
         schema_coros = [_arr_get(client, base, ver, headers, spath) for _, spath in schema_targets]
         movie_coro = [_arr_get(client, base, ver, headers, "/movie")] if kind == "radarr" else []
@@ -1215,24 +1269,51 @@ _QBIT_GROUPS: list[tuple[str, str, list[tuple[str, str, str, list[str] | None]]]
 async def _qbit_settings(base: str) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=10.0) as client:
         await login_qbittorrent(client, base)
-        prefs_r, cats_r = await asyncio.gather(
+        prefs_r, cats_r, tags_r = await asyncio.gather(
             client.get(f"{base}/api/v2/app/preferences"),
             client.get(f"{base}/api/v2/torrents/categories"),
+            client.get(f"{base}/api/v2/torrents/tags"),
         )
-    prefs = prefs_r.json() if prefs_r.status_code == 200 else {}
+    if prefs_r.status_code in (401, 403):
+        return {
+            "adapter": "qbittorrent",
+            "service_id": "qbittorrent",
+            "message": f"qBittorrent authentication required (HTTP {prefs_r.status_code}). Configure POS_QBITTORRENT_USERNAME/PASSWORD or enable Docker subnet auth bypass in qBittorrent Web UI.",
+            "sections": [],
+        }
+    prefs = prefs_r.json() if prefs_r.status_code == 200 and isinstance(prefs_r.json(), dict) else {}
     cats = cats_r.json() if cats_r.status_code == 200 else {}
+    tags = tags_r.json() if tags_r.status_code == 200 and isinstance(tags_r.json(), list) else []
 
+    grouped_keys: set[str] = set()
     sections: list[dict[str, Any]] = []
     for sec_id, label, specs in _QBIT_GROUPS:
+        for k, _, _, _ in specs:
+            grouped_keys.add(k)
         sections.append(
             {
                 "id": sec_id,
                 "label": label,
                 "kind": "form",
-                "fields": _dict_to_fields(prefs, specs=specs) if prefs else [],
-                "raw": prefs,
+                "fields": _dict_to_fields(prefs, specs=specs, include_extra=False) if prefs else [],
+                "raw": {k: prefs[k] for k, _, _, _ in specs if k in prefs},
             }
         )
+
+    # All remaining scalar preferences from qBittorrent (Advanced / RSS / Proxy / Scheduling / Logging / etc.)
+    if prefs:
+        extra_fields = _dict_to_fields(prefs, exclude=grouped_keys, include_extra=True)
+        if extra_fields:
+            sections.append(
+                {
+                    "id": "qbit_advanced",
+                    "label": "Advanced & Other Preferences",
+                    "kind": "form",
+                    "description": "Every remaining native qBittorrent preference (RSS, proxy, disk cache, scheduler, logging).",
+                    "fields": extra_fields,
+                    "raw": {f["key"]: prefs[f["key"]] for f in extra_fields if f["key"] in prefs},
+                }
+            )
 
     # Categories collection
     cat_items = []
@@ -1261,6 +1342,33 @@ async def _qbit_settings(base: str) -> dict[str, Any]:
             "canTest": False,
             "canToggle": False,
             "items": cat_items,
+            "createFields": [
+                {"key": "category", "label": "Category Name", "type": "text", "value": ""},
+                {"key": "savePath", "label": "Save Path", "type": "text", "value": ""},
+            ],
+        }
+    )
+
+    sections.append(
+        {
+            "id": "qbit_tags",
+            "label": "Tags",
+            "kind": "collection",
+            "canCreate": True,
+            "canDelete": True,
+            "canTest": False,
+            "canToggle": False,
+            "items": [
+                {
+                    "id": str(t),
+                    "title": str(t),
+                    "subtitle": "Torrent tag",
+                    "fields": [{"key": "tags", "label": "Tag Name", "type": "text", "value": str(t)}],
+                    "raw": {"tags": str(t)},
+                }
+                for t in tags
+            ],
+            "createFields": [{"key": "tags", "label": "Tag Name(s) (comma-separated)", "type": "text", "value": ""}],
         }
     )
 
@@ -1270,7 +1378,6 @@ async def _qbit_settings(base: str) -> dict[str, Any]:
 async def _qbit_save_section(base: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
     import json
 
-    # Only send fields belonging to that section (or edited values)
     async with httpx.AsyncClient(timeout=10.0) as client:
         await login_qbittorrent(client, base)
         r = await client.post(
@@ -1280,38 +1387,51 @@ async def _qbit_save_section(base: str, section_id: str, values: dict[str, Any])
         )
     if r.status_code == 200:
         return {"ok": True, "message": f"Saved {section_id} preferences"}
+    if r.status_code in (401, 403):
+        return {"ok": False, "message": f"qBittorrent auth failed (HTTP {r.status_code}) — configure POS_QBITTORRENT_USERNAME/PASSWORD or subnet bypass."}
     return {"ok": False, "message": f"Failed to save preferences (HTTP {r.status_code})"}
 
 
 async def _qbit_mutate_item(
     base: str, section_id: str, op: str, item_id: str | None, payload: dict[str, Any]
 ) -> dict[str, Any]:
-    if section_id != "qbit_categories":
-        return {"ok": False, "message": f"Unsupported section {section_id}"}
     async with httpx.AsyncClient(timeout=10.0) as client:
         await login_qbittorrent(client, base)
-        if op == "create":
-            r = await client.post(
-                f"{base}/api/v2/torrents/createCategory",
-                data={"category": payload.get("category", ""), "savePath": payload.get("savePath", "")},
-                headers={"Referer": base},
-            )
-            return {"ok": r.status_code == 200, "message": "Category created" if r.status_code == 200 else f"HTTP {r.status_code}"}
-        if op == "update":
-            r = await client.post(
-                f"{base}/api/v2/torrents/editCategory",
-                data={"category": payload.get("category") or item_id or "", "savePath": payload.get("savePath", "")},
-                headers={"Referer": base},
-            )
-            return {"ok": r.status_code == 200, "message": "Category updated" if r.status_code == 200 else f"HTTP {r.status_code}"}
-        if op == "delete" and item_id:
-            r = await client.post(
-                f"{base}/api/v2/torrents/removeCategories",
-                data={"categories": item_id},
-                headers={"Referer": base},
-            )
-            return {"ok": r.status_code == 200, "message": f"Removed category {item_id}" if r.status_code == 200 else f"HTTP {r.status_code}"}
-    return {"ok": False, "message": "Invalid category operation"}
+        if section_id == "qbit_categories":
+            if op == "create":
+                r = await client.post(
+                    f"{base}/api/v2/torrents/createCategory",
+                    data={"category": payload.get("category", ""), "savePath": payload.get("savePath", "")},
+                    headers={"Referer": base},
+                )
+                return {"ok": r.status_code == 200, "message": "Category created" if r.status_code == 200 else f"HTTP {r.status_code}"}
+            if op == "update":
+                r = await client.post(
+                    f"{base}/api/v2/torrents/editCategory",
+                    data={"category": payload.get("category") or item_id or "", "savePath": payload.get("savePath", "")},
+                    headers={"Referer": base},
+                )
+                return {"ok": r.status_code == 200, "message": "Category updated" if r.status_code == 200 else f"HTTP {r.status_code}"}
+            if op == "delete" and item_id:
+                r = await client.post(
+                    f"{base}/api/v2/torrents/removeCategories",
+                    data={"categories": item_id},
+                    headers={"Referer": base},
+                )
+                return {"ok": r.status_code == 200, "message": f"Removed category {item_id}" if r.status_code == 200 else f"HTTP {r.status_code}"}
+            return {"ok": False, "message": "Invalid category operation"}
+        if section_id == "qbit_tags":
+            if op == "create":
+                tags_val = str(payload.get("tags") or payload.get("name") or "").strip()
+                if not tags_val:
+                    return {"ok": False, "message": "Tag name is required"}
+                r = await client.post(f"{base}/api/v2/torrents/createTags", data={"tags": tags_val}, headers={"Referer": base})
+                return {"ok": r.status_code == 200, "message": f"Created tag(s): {tags_val}" if r.status_code == 200 else f"HTTP {r.status_code}"}
+            if op == "delete" and item_id:
+                r = await client.post(f"{base}/api/v2/torrents/deleteTags", data={"tags": item_id}, headers={"Referer": base})
+                return {"ok": r.status_code == 200, "message": f"Deleted tag {item_id}" if r.status_code == 200 else f"HTTP {r.status_code}"}
+            return {"ok": False, "message": "Invalid tag operation"}
+    return {"ok": False, "message": f"Unsupported section {section_id}"}
 
 
 async def _qbit_system(base: str) -> dict[str, Any]:
@@ -1323,6 +1443,15 @@ async def _qbit_system(base: str) -> dict[str, Any]:
             client.get(f"{base}/api/v2/transfer/info"),
             client.get(f"{base}/api/v2/log/main?last_known_id=-1"),
         )
+    health: list[dict[str, Any]] = []
+    if ver_r.status_code in (401, 403):
+        health.append(
+            {
+                "source": "qBittorrent Auth",
+                "type": "error",
+                "message": f"Authentication required (HTTP {ver_r.status_code}). Configure POS_QBITTORRENT_USERNAME/PASSWORD or enable Docker subnet auth bypass.",
+            }
+        )
     xfer = xfer_r.json() if xfer_r.status_code == 200 else {}
     logs = log_r.json() if log_r.status_code == 200 else []
     events = [
@@ -1333,12 +1462,12 @@ async def _qbit_system(base: str) -> dict[str, Any]:
         "adapter": "qbittorrent",
         "service_id": "qbittorrent",
         "status": {
-            "version": ver_r.text.strip() if ver_r.status_code == 200 else "unknown",
-            "webapiVersion": webver_r.text.strip() if webver_r.status_code == 200 else "unknown",
+            "version": ver_r.text.strip() if ver_r.status_code == 200 else "auth required",
+            "webapiVersion": webver_r.text.strip() if webver_r.status_code == 200 else "auth required",
             "connectionStatus": xfer.get("connection_status", "unknown"),
             "dhtNodes": xfer.get("dht_nodes", 0),
         },
-        "health": [],
+        "health": health,
         "disks": [],
         "tasks": [],
         "backups": [],
@@ -2078,44 +2207,78 @@ async def _jellyfin_system_action(base: str, key: str, action: str, payload: dic
 # ---------------- SEERR SUITE ----------------
 
 
+_SEERR_FORM_ENDPOINTS: dict[str, tuple[str, str]] = {
+    "seerr_main": ("General", "/api/v1/settings/main"),
+    "seerr_jellyfin": ("Jellyfin", "/api/v1/settings/jellyfin"),
+    "seerr_plex": ("Plex", "/api/v1/settings/plex"),
+    "seerr_tautulli": ("Tautulli", "/api/v1/settings/tautulli"),
+    "seerr_notif_discord": ("Notifications: Discord", "/api/v1/settings/notifications/discord"),
+    "seerr_notif_email": ("Notifications: Email", "/api/v1/settings/notifications/email"),
+    "seerr_notif_webhook": ("Notifications: Webhook", "/api/v1/settings/notifications/webhook"),
+}
+
+
 async def _seerr_settings(base: str, key: str) -> dict[str, Any]:
     headers = {"X-Api-Key": key}
     if not key or not base:
         return {"adapter": "seerr", "service_id": "seerr", "sections": [], "api_prompt": _build_api_prompt("seerr")}
+    form_keys = list(_SEERR_FORM_ENDPOINTS.keys())
     async with httpx.AsyncClient(timeout=10.0) as client:
-        main_r, rad_r, son_r, usr_r = await asyncio.gather(
-            client.get(f"{base}/api/v1/settings/main", headers=headers),
+        all_r = await asyncio.gather(
+            *[client.get(f"{base}{_SEERR_FORM_ENDPOINTS[k][1]}", headers=headers) for k in form_keys],
             client.get(f"{base}/api/v1/settings/radarr", headers=headers),
             client.get(f"{base}/api/v1/settings/sonarr", headers=headers),
             client.get(f"{base}/api/v1/user?take=50", headers=headers),
+            return_exceptions=True,
         )
 
+    form_resps = all_r[: len(form_keys)]
+    rad_r, son_r, usr_r = all_r[len(form_keys) :]
+    if isinstance(form_resps[0], httpx.Response) and form_resps[0].status_code in (401, 403):
+        return {
+            "adapter": "seerr",
+            "service_id": "seerr",
+            "sections": [],
+            "api_prompt": _build_api_prompt("seerr", f"Seerr rejected the API key (HTTP {form_resps[0].status_code})."),
+        }
+
     sections: list[dict[str, Any]] = []
-    if main_r.status_code == 200:
-        main = main_r.json()
-        sections.append(
-            {
-                "id": "seerr_main",
-                "label": "General",
-                "kind": "form",
-                "fields": _dict_to_fields(main),
-                "raw": main,
-            }
-        )
+    for k, resp in zip(form_keys, form_resps):
+        if isinstance(resp, httpx.Response) and resp.status_code == 200 and isinstance(resp.json(), dict):
+            payload = resp.json()
+            # Flatten nested `options` dict on notification agent payloads for clean UI editing
+            if k.startswith("seerr_notif_") and isinstance(payload.get("options"), dict):
+                flat = {kk: vv for kk, vv in payload.items() if kk != "options" and not isinstance(vv, (dict, list))}
+                for ok_k, ok_v in payload["options"].items():
+                    if not isinstance(ok_v, (dict, list)):
+                        flat[f"options.{ok_k}"] = ok_v
+                fields = _dict_to_fields(flat)
+            else:
+                fields = _dict_to_fields(payload)
+            sections.append(
+                {
+                    "id": k,
+                    "label": _SEERR_FORM_ENDPOINTS[k][0],
+                    "kind": "form",
+                    "fields": fields,
+                    "raw": payload,
+                }
+            )
+
     for sec_id, label, resp in [
         ("seerr_radarr", "Radarr Servers", rad_r),
         ("seerr_sonarr", "Sonarr Servers", son_r),
     ]:
-        if resp.status_code == 200:
+        if isinstance(resp, httpx.Response) and resp.status_code == 200:
             arr = resp.json()
             sections.append(
                 {
                     "id": sec_id,
                     "label": label,
                     "kind": "collection",
-                    "canCreate": False,
+                    "canCreate": True,
                     "canDelete": True,
-                    "canTest": False,
+                    "canTest": True,
                     "canToggle": False,
                     "items": [
                         {
@@ -2135,9 +2298,19 @@ async def _seerr_settings(base: str, key: str) -> dict[str, Any]:
                         }
                         for s in (arr if isinstance(arr, list) else [])
                     ],
+                    "createFields": [
+                        {"key": "name", "label": "Name", "type": "text", "value": "Radarr" if sec_id == "seerr_radarr" else "Sonarr"},
+                        {"key": "hostname", "label": "Hostname", "type": "text", "value": "radarr" if sec_id == "seerr_radarr" else "sonarr"},
+                        {"key": "port", "label": "Port", "type": "number", "value": 7878 if sec_id == "seerr_radarr" else 8989},
+                        {"key": "apiKey", "label": "API Key", "type": "password", "value": ""},
+                        {"key": "useSsl", "label": "Use SSL", "type": "boolean", "value": False},
+                        {"key": "activeDirectory", "label": "Root Folder", "type": "text", "value": "/movies" if sec_id == "seerr_radarr" else "/tv"},
+                        {"key": "activeProfileId", "label": "Quality Profile ID", "type": "number", "value": 1},
+                        {"key": "isDefault", "label": "Default Server", "type": "boolean", "value": True},
+                    ],
                 }
             )
-    if usr_r.status_code == 200:
+    if isinstance(usr_r, httpx.Response) and usr_r.status_code == 200:
         users = (usr_r.json() or {}).get("results") or []
         sections.append(
             {
@@ -2164,14 +2337,32 @@ async def _seerr_settings(base: str, key: str) -> dict[str, Any]:
 
 
 async def _seerr_save_section(base: str, key: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
-    if section_id != "seerr_main":
+    spec = _SEERR_FORM_ENDPOINTS.get(section_id)
+    if not spec:
         return {"ok": False, "message": f"Unknown section {section_id}"}
+    label, path = spec
     headers = {"X-Api-Key": key}
     async with httpx.AsyncClient(timeout=10.0) as client:
-        cur = await client.get(f"{base}/api/v1/settings/main", headers=headers)
-        merged = {**(cur.json() if cur.status_code == 200 else {}), **values}
-        r = await client.post(f"{base}/api/v1/settings/main", headers=headers, json=merged)
-        return {"ok": r.status_code == 200, "message": "Saved Seerr general settings" if r.status_code == 200 else f"HTTP {r.status_code}"}
+        cur = await client.get(f"{base}{path}", headers=headers)
+        existing = cur.json() if cur.status_code == 200 and isinstance(cur.json(), dict) else {}
+        merged = dict(existing)
+        if section_id.startswith("seerr_notif_"):
+            opts = dict(existing.get("options") or {})
+            for vk, vv in values.items():
+                if vk.startswith("options."):
+                    opts[vk[len("options."):]] = vv
+                elif vk == "options" and isinstance(vv, dict):
+                    opts.update(vv)
+                else:
+                    merged[vk] = vv
+            merged["options"] = opts
+        else:
+            merged.update(values)
+        r = await client.post(f"{base}{path}", headers=headers, json=merged)
+        return {
+            "ok": r.status_code in (200, 201),
+            "message": f"Saved Seerr {label} settings" if r.status_code in (200, 201) else f"Failed (HTTP {r.status_code}): {r.text[:200]}",
+        }
 
 
 async def _seerr_mutate_item(
@@ -2179,16 +2370,44 @@ async def _seerr_mutate_item(
 ) -> dict[str, Any]:
     ep_map = {"seerr_radarr": "/api/v1/settings/radarr", "seerr_sonarr": "/api/v1/settings/sonarr"}
     ep = ep_map.get(section_id)
-    if not ep or not item_id:
-        return {"ok": False, "message": "Unsupported operation"}
+    if not ep:
+        return {"ok": False, "message": f"Unsupported Seerr section '{section_id}'"}
     headers = {"X-Api-Key": key}
     async with httpx.AsyncClient(timeout=10.0) as client:
+        if op == "create":
+            body = dict(payload["raw"]) if isinstance(payload.get("raw"), dict) else dict(payload)
+            body.pop("__base__", None)
+            r = await client.post(f"{base}{ep}", headers=headers, json=body)
+            return {
+                "ok": r.status_code in (200, 201),
+                "message": "Created Seerr server" if r.status_code in (200, 201) else f"Create failed (HTTP {r.status_code}): {r.text[:200]}",
+            }
+        if not item_id:
+            return {"ok": False, "message": "Missing item_id"}
         if op == "delete":
             r = await client.delete(f"{base}{ep}/{item_id}", headers=headers)
-            return {"ok": r.status_code in (200, 204), "message": "Deleted server"}
-        if op == "update":
-            r = await client.put(f"{base}{ep}/{item_id}", headers=headers, json=payload)
-            return {"ok": r.status_code == 200, "message": "Updated server" if r.status_code == 200 else f"HTTP {r.status_code}"}
+            return {
+                "ok": r.status_code in (200, 204),
+                "message": "Deleted server" if r.status_code in (200, 204) else f"Delete failed (HTTP {r.status_code}): {r.text[:200]}",
+            }
+        if op in ("update", "test"):
+            list_r = await client.get(f"{base}{ep}", headers=headers)
+            existing: dict[str, Any] = {}
+            if list_r.status_code == 200 and isinstance(list_r.json(), list):
+                existing = next((x for x in list_r.json() if str(x.get("id")) == str(item_id)), {})
+            body = dict(payload["raw"]) if isinstance(payload.get("raw"), dict) else {**existing, **payload}
+            body.pop("__base__", None)
+            if op == "test":
+                r = await client.post(f"{base}{ep}/test", headers=headers, json=body)
+                return {
+                    "ok": r.status_code in (200, 201),
+                    "message": "Seerr connection test passed" if r.status_code in (200, 201) else f"Test failed (HTTP {r.status_code}): {r.text[:200]}",
+                }
+            r = await client.put(f"{base}{ep}/{item_id}", headers=headers, json=body)
+            return {
+                "ok": r.status_code == 200,
+                "message": "Updated server" if r.status_code == 200 else f"Update failed (HTTP {r.status_code}): {r.text[:200]}",
+            }
     return {"ok": False, "message": f"Unsupported op {op}"}
 
 
@@ -2235,7 +2454,10 @@ async def _seerr_system_action(base: str, key: str, action: str, payload: dict[s
                 f"{base}/api/v1/settings/jobs/{payload['taskName']}/run",
                 headers={"X-Api-Key": key},
             )
-            return {"ok": r.status_code == 200, "message": f"Triggered job {payload['taskName']}"}
+            return {
+                "ok": r.status_code == 200,
+                "message": f"Triggered job {payload['taskName']}" if r.status_code == 200 else f"Failed (HTTP {r.status_code}): {r.text[:180]}",
+            }
     return {"ok": False, "message": f"Unknown action {action}"}
 
 
@@ -2250,64 +2472,74 @@ async def _deemix_settings(base: str) -> dict[str, Any]:
     if not isinstance(settings, dict):
         settings = {}
 
-    sections = [
-        {
-            "id": "deemix_downloads",
-            "label": "Downloads & Quality",
-            "kind": "form",
-            "fields": _dict_to_fields(
-                settings,
-                specs=[
-                    ("downloadLocation", "Download Location", "text", None),
-                    ("maxBitrate", "Preferred Bitrate", "select", ["9", "3", "1"]),
-                    ("fallbackBitrate", "Fallback Bitrate", "boolean", None),
-                    ("fallbackSearch", "Fallback Search", "boolean", None),
-                    ("overwriteFile", "Overwrite Files", "select", ["n", "y", "e", "b", "l"]),
-                    ("createSingleFolder", "Create Single Folder", "boolean", None),
-                    ("queueConcurrency", "Queue Concurrency", "number", None),
-                ],
-            ),
-            "raw": settings,
-        },
-        {
-            "id": "deemix_folders",
-            "label": "Folders & Naming",
-            "kind": "form",
-            "fields": _dict_to_fields(
-                settings,
-                specs=[
-                    ("createArtistFolder", "Create Artist Folder", "boolean", None),
-                    ("createAlbumFolder", "Create Album Folder", "boolean", None),
-                    ("createCDFolder", "Create CD Folder", "boolean", None),
-                    ("createPlaylistFolder", "Create Playlist Folder", "boolean", None),
-                    ("tracknameTemplate", "Track Name Template", "text", None),
-                    ("albumTracknameTemplate", "Album Track Template", "text", None),
-                    ("playlistTracknameTemplate", "Playlist Track Template", "text", None),
-                    ("artistNameTemplate", "Artist Folder Template", "text", None),
-                ],
-            ),
-            "raw": settings,
-        },
-        {
-            "id": "deemix_covers",
-            "label": "Covers & Tags",
-            "kind": "form",
-            "fields": _dict_to_fields(
-                settings,
-                specs=[
-                    ("saveArtwork", "Save Cover Artwork", "boolean", None),
-                    ("embedArtwork", "Embed Cover Artwork", "boolean", None),
-                    ("localArtworkSize", "Local Artwork Size", "number", None),
-                    ("embeddedArtworkSize", "Embedded Artwork Size", "number", None),
-                    ("saveArtworkArtist", "Save Artist Artwork", "boolean", None),
-                    ("removeAlbumVersion", "Remove Album Version", "boolean", None),
-                    ("titleCasing", "Title Casing", "select", ["nothing", "lower", "upper", "title", "sentence"]),
-                    ("artistCasing", "Artist Casing", "select", ["nothing", "lower", "upper", "title", "sentence"]),
-                ],
-            ),
-            "raw": settings,
-        },
+    deemix_groups: list[tuple[str, str, list[tuple[str, str, str, list[str] | None]]]] = [
+        (
+            "deemix_downloads",
+            "Downloads & Quality",
+            [
+                ("downloadLocation", "Download Location", "text", None),
+                ("maxBitrate", "Preferred Bitrate", "select", ["9", "3", "1"]),
+                ("fallbackBitrate", "Fallback Bitrate", "boolean", None),
+                ("fallbackSearch", "Fallback Search", "boolean", None),
+                ("overwriteFile", "Overwrite Files", "select", ["n", "y", "e", "b", "l"]),
+                ("createSingleFolder", "Create Single Folder", "boolean", None),
+                ("queueConcurrency", "Queue Concurrency", "number", None),
+            ],
+        ),
+        (
+            "deemix_folders",
+            "Folders & Naming",
+            [
+                ("createArtistFolder", "Create Artist Folder", "boolean", None),
+                ("createAlbumFolder", "Create Album Folder", "boolean", None),
+                ("createCDFolder", "Create CD Folder", "boolean", None),
+                ("createPlaylistFolder", "Create Playlist Folder", "boolean", None),
+                ("tracknameTemplate", "Track Name Template", "text", None),
+                ("albumTracknameTemplate", "Album Track Template", "text", None),
+                ("playlistTracknameTemplate", "Playlist Track Template", "text", None),
+                ("artistNameTemplate", "Artist Folder Template", "text", None),
+            ],
+        ),
+        (
+            "deemix_covers",
+            "Covers & Tags",
+            [
+                ("saveArtwork", "Save Cover Artwork", "boolean", None),
+                ("embedArtwork", "Embed Cover Artwork", "boolean", None),
+                ("localArtworkSize", "Local Artwork Size", "number", None),
+                ("embeddedArtworkSize", "Embedded Artwork Size", "number", None),
+                ("saveArtworkArtist", "Save Artist Artwork", "boolean", None),
+                ("removeAlbumVersion", "Remove Album Version", "boolean", None),
+                ("titleCasing", "Title Casing", "select", ["nothing", "lower", "upper", "title", "sentence"]),
+                ("artistCasing", "Artist Casing", "select", ["nothing", "lower", "upper", "title", "sentence"]),
+            ],
+        ),
     ]
+    grouped_keys: set[str] = set()
+    sections: list[dict[str, Any]] = []
+    for sec_id, label, specs in deemix_groups:
+        for k, _, _, _ in specs:
+            grouped_keys.add(k)
+        sections.append(
+            {
+                "id": sec_id,
+                "label": label,
+                "kind": "form",
+                "fields": _dict_to_fields(settings, specs=specs, include_extra=False),
+                "raw": {k: settings[k] for k, _, _, _ in specs if k in settings},
+            }
+        )
+    extra_fields = _dict_to_fields(settings, exclude=grouped_keys, include_extra=True)
+    if extra_fields:
+        sections.append(
+            {
+                "id": "deemix_advanced",
+                "label": "Advanced & Other",
+                "kind": "form",
+                "fields": extra_fields,
+                "raw": {f["key"]: settings[f["key"]] for f in extra_fields if f["key"] in settings},
+            }
+        )
     return {"adapter": "deemix", "service_id": "deemix", "sections": sections}
 
 
@@ -2317,8 +2549,10 @@ async def _deemix_save_section(base: str, values: dict[str, Any]) -> dict[str, A
         cur_data = cur_r.json() if cur_r.status_code == 200 else {}
         cur_settings = cur_data.get("settings") if isinstance(cur_data, dict) and "settings" in cur_data else cur_data
         merged = {**(cur_settings if isinstance(cur_settings, dict) else {}), **values}
-        r = await client.post(f"{base}/api/saveSettings", json={"settings": merged})
-        return {"ok": r.status_code == 200, "message": "Saved Deemix settings" if r.status_code == 200 else f"HTTP {r.status_code}"}
+        r = await client.post(f"{base}/api/changeSettings", json={"settings": merged})
+        if r.status_code == 404:
+            r = await client.post(f"{base}/api/saveSettings", json={"settings": merged})
+        return {"ok": r.status_code == 200, "message": "Saved Deemix settings" if r.status_code == 200 else f"Save failed (HTTP {r.status_code})"}
 
 
 async def _deemix_system(base: str) -> dict[str, Any]:
@@ -2388,6 +2622,28 @@ async def _ha_settings(base: str, key: str) -> dict[str, Any]:
         },
     ]
     return {"adapter": "homeassistant", "service_id": "homeassistant", "sections": sections}
+
+
+async def _ha_save_section(base: str, key: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    if not key:
+        return {"ok": False, "message": "Home Assistant token is required."}
+    if section_id != "ha_core":
+        return {"ok": False, "message": f"Unsupported Home Assistant section '{section_id}'"}
+    allowed_keys = {
+        "location_name", "latitude", "longitude", "elevation",
+        "unit_system", "time_zone", "currency", "country", "language",
+        "external_url", "internal_url",
+    }
+    body = {k: v for k, v in values.items() if k in allowed_keys and v != ""}
+    if not body:
+        return {"ok": False, "message": "No writable Home Assistant core settings in payload."}
+    headers = {"Authorization": f"Bearer {key}"}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        r = await client.post(f"{base}/api/config/core/update", headers=headers, json=body)
+    return {
+        "ok": r.status_code in (200, 201),
+        "message": "Saved Home Assistant core settings" if r.status_code in (200, 201) else f"Save failed (HTTP {r.status_code}): {r.text[:180]}",
+    }
 
 
 async def _ha_system(base: str, key: str) -> dict[str, Any]:
@@ -2554,14 +2810,23 @@ async def _portainer_settings(base: str, key: str) -> dict[str, Any]:
     sections: list[dict[str, Any]] = []
     headers = {"X-API-Key": key} if key else {}
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=6.0) as client:
             st_r = await client.get(f"{base}/api/status", headers=headers)
             if st_r.status_code == 200:
                 st = st_r.json()
                 sections.append({"id": "portainer_status", "label": "Portainer Info", "kind": "form", "fields": _dict_to_fields(st), "raw": st})
             if key:
-                ep_r = await client.get(f"{base}/api/endpoints", headers=headers)
-                if ep_r.status_code == 200 and isinstance(ep_r.json(), list):
+                set_r, ep_r = await asyncio.gather(
+                    client.get(f"{base}/api/settings", headers=headers),
+                    client.get(f"{base}/api/endpoints", headers=headers),
+                    return_exceptions=True,
+                )
+                if isinstance(set_r, httpx.Response) and set_r.status_code in (401, 403):
+                    return {"adapter": "portainer", "service_id": "portainer", "sections": sections, "api_prompt": _build_api_prompt("portainer", f"API key rejected (HTTP {set_r.status_code}).")}
+                if isinstance(set_r, httpx.Response) and set_r.status_code == 200 and isinstance(set_r.json(), dict):
+                    ps = set_r.json()
+                    sections.insert(0, {"id": "portainer_settings", "label": "Global Settings", "kind": "form", "fields": _dict_to_fields(ps), "raw": ps})
+                if isinstance(ep_r, httpx.Response) and ep_r.status_code == 200 and isinstance(ep_r.json(), list):
                     sections.append(
                         {
                             "id": "portainer_endpoints",
@@ -2584,6 +2849,22 @@ async def _portainer_settings(base: str, key: str) -> dict[str, Any]:
         "service_id": "portainer",
         "sections": sections,
         **({"api_prompt": _build_api_prompt("portainer")} if not key else {}),
+    }
+
+
+async def _portainer_save_section(base: str, key: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    if not key:
+        return {"ok": False, "message": "Portainer API key is required."}
+    if section_id != "portainer_settings":
+        return {"ok": False, "message": f"Section '{section_id}' is read-only."}
+    headers = {"X-API-Key": key}
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        cur_r = await client.get(f"{base}/api/settings", headers=headers)
+        merged = {**(cur_r.json() if cur_r.status_code == 200 and isinstance(cur_r.json(), dict) else {}), **values}
+        r = await client.put(f"{base}/api/settings", headers=headers, json=merged)
+    return {
+        "ok": r.status_code == 200,
+        "message": "Saved Portainer settings" if r.status_code == 200 else f"Save failed (HTTP {r.status_code}): {r.text[:180]}",
     }
 
 
@@ -2630,10 +2911,10 @@ async def _flaresolverr_system(sid: str, base: str) -> dict[str, Any]:
 
 
 def _find_docker_container(sid: str):
-    from app.core.config import Settings
+    from app.core.config import get_settings
     from app.modules.docker_mod import DockerModule
 
-    dm = DockerModule(Settings())
+    dm = DockerModule(get_settings())
     containers = dm.list_containers(include_stats=False)
     sl = sid.lower()
     match = next((c for c in containers if c.name.lower() == sl or c.id == sid), None)
@@ -2708,9 +2989,9 @@ def _docker_container_sections(sid: str) -> list[dict[str, Any]]:
         {
             "id": f"mount-{i}",
             "title": str(m.get("destination") or m.get("source") or ""),
-            "subtitle": f"{m.get('source', '')} → {m.get('destination', '')} ({'rw' if m.get('rw', True) else 'ro'})",
+            "subtitle": f"{m.get('source', '')} → {m.get('destination', '')} ({m.get('mode') or ('rw' if m.get('rw', True) else 'ro')})",
             "fields": [],
-            "raw": {"source": m.get("source", ""), "destination": m.get("destination", ""), "rw": bool(m.get("rw", True))},
+            "raw": {"source": m.get("source", ""), "destination": m.get("destination", ""), "mode": m.get("mode", ""), "rw": (m.get("mode") != "ro")},
         }
         for i, m in enumerate(c.mounts or [])
         if isinstance(m, dict)
@@ -2745,7 +3026,7 @@ async def _docker_save_section(sid: str, section_id: str, values: dict[str, Any]
         return {"ok": False, "message": f"Docker container for '{sid}' not found"}
     if section_id == "docker_runtime":
         res = await dm.perform_action(
-            "update_resources",
+            "update_limits",
             {
                 "container_id": c.id,
                 "restart_policy": values.get("restart_policy") or "unless-stopped",
@@ -2987,11 +3268,12 @@ async def _suwayomi_settings(base: str) -> dict[str, Any]:
                     "id": "suwayomi_categories",
                     "label": "Categories",
                     "kind": "collection",
-                    "canCreate": False,
-                    "canDelete": False,
+                    "canCreate": True,
+                    "canDelete": True,
                     "canTest": False,
                     "canToggle": False,
-                    "items": [{"id": str(c.get("id")), "title": str(c.get("name", "Category")), "subtitle": f"Order {c.get('order', 0)}", "fields": _dict_to_fields(c), "raw": c} for c in cat_r.json()],
+                    "items": [{"id": str(c.get("id")), "title": str(c.get("name", "Category")), "subtitle": f"Order {c.get('order', 0)}", "fields": _dict_to_fields(c, exclude={"id"}), "raw": c} for c in cat_r.json()],
+                    "createFields": [{"key": "name", "label": "Category Name", "type": "text", "value": ""}],
                 }
             )
         if isinstance(src_r, httpx.Response) and src_r.status_code == 200 and isinstance(src_r.json(), list):
@@ -3010,6 +3292,28 @@ async def _suwayomi_settings(base: str) -> dict[str, Any]:
     except Exception:
         pass
     return {"adapter": "suwayomi", "service_id": "suwayomi", "sections": sections}
+
+
+async def _suwayomi_mutate_item(
+    base: str, section_id: str, op: str, item_id: str | None, payload: dict[str, Any]
+) -> dict[str, Any]:
+    if section_id != "suwayomi_categories":
+        return {"ok": False, "message": f"Unsupported Suwayomi section '{section_id}'"}
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        if op == "create":
+            name = str(payload.get("name") or "").strip()
+            if not name:
+                return {"ok": False, "message": "Category name is required."}
+            r = await client.post(f"{base}/api/v1/category", data={"name": name})
+            return {"ok": r.status_code in (200, 201), "message": f"Created category '{name}'" if r.status_code in (200, 201) else f"HTTP {r.status_code}"}
+        if op == "update" and item_id:
+            name = str(payload.get("name") or "").strip()
+            r = await client.patch(f"{base}/api/v1/category/{item_id}", data={"name": name})
+            return {"ok": r.status_code in (200, 204), "message": "Updated category" if r.status_code in (200, 204) else f"HTTP {r.status_code}"}
+        if op == "delete" and item_id:
+            r = await client.delete(f"{base}/api/v1/category/{item_id}")
+            return {"ok": r.status_code in (200, 204), "message": f"Deleted category #{item_id}" if r.status_code in (200, 204) else f"HTTP {r.status_code}"}
+    return {"ok": False, "message": f"Unsupported op '{op}'"}
 
 
 async def _suwayomi_system(sid: str, base: str) -> dict[str, Any]:
@@ -3037,14 +3341,34 @@ async def _bazarr_settings(base: str, key: str) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=6.0) as client:
             r = await client.get(f"{base}/api/system/settings", headers=headers)
         if r.status_code in (401, 403):
-            return {"adapter": "bazarr", "service_id": "bazarr", "sections": [], "api_prompt": _build_api_prompt("bazarr", "Key rejected (HTTP 401).")}
+            return {"adapter": "bazarr", "service_id": "bazarr", "sections": [], "api_prompt": _build_api_prompt("bazarr", f"Key rejected (HTTP {r.status_code}).")}
         if r.status_code == 200 and isinstance(r.json(), dict):
             for group_name, group_val in r.json().items():
                 if isinstance(group_val, dict):
                     sections.append({"id": f"bazarr_{group_name}", "label": _human_label(group_name), "kind": "form", "fields": _dict_to_fields(group_val), "raw": group_val})
-    except Exception:
-        pass
+    except Exception as exc:
+        return {"adapter": "bazarr", "service_id": "bazarr", "message": f"Bazarr unreachable at {base}: {exc}", "sections": []}
     return {"adapter": "bazarr", "service_id": "bazarr", "sections": sections}
+
+
+async def _bazarr_save_section(base: str, key: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    if not key:
+        return {"ok": False, "message": "Bazarr API key is required."}
+    if not section_id.startswith("bazarr_"):
+        return {"ok": False, "message": f"Unknown Bazarr section '{section_id}'"}
+    group = section_id[len("bazarr_"):]
+    form_data: dict[str, str] = {}
+    for k, v in values.items():
+        if isinstance(v, bool):
+            form_data[f"settings-{group}-{k}"] = "true" if v else "false"
+        elif v is not None:
+            form_data[f"settings-{group}-{k}"] = str(v)
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        r = await client.post(f"{base}/api/system/settings", headers={"X-API-KEY": key}, data=form_data)
+    return {
+        "ok": r.status_code in (200, 204),
+        "message": f"Saved Bazarr {_human_label(group)} settings" if r.status_code in (200, 204) else f"Save failed (HTTP {r.status_code}): {r.text[:180]}",
+    }
 
 
 async def _bazarr_system(sid: str, base: str, key: str) -> dict[str, Any]:
@@ -3053,13 +3377,29 @@ async def _bazarr_system(sid: str, base: str, key: str) -> dict[str, Any]:
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 r = await client.get(f"{base}/api/system/status", headers={"X-API-KEY": key})
+                h_r = await client.get(f"{base}/api/system/health", headers={"X-API-KEY": key})
                 if r.status_code == 200 and isinstance(r.json(), dict):
                     st = r.json().get("data") or r.json()
                     if isinstance(st, dict):
                         sys_data["status"].update({"bazarrVersion": st.get("bazarr_version"), "sonarrVersion": st.get("sonarr_version"), "radarrVersion": st.get("radarr_version")})
+                        sys_data["actions"] = [{"id": "bazarr_restart", "label": "Restart Bazarr"}, *sys_data.get("actions", [])]
+                if h_r.status_code == 200 and isinstance(h_r.json(), dict):
+                    issues = h_r.json().get("data") or []
+                    if isinstance(issues, list):
+                        sys_data["health"] = [{"source": str(i.get("object", "Bazarr")), "type": "warning", "message": str(i.get("issue", ""))} for i in issues if isinstance(i, dict)]
         except Exception:
             pass
     return sys_data
+
+
+async def _bazarr_system_action(base: str, key: str, action: str) -> dict[str, Any]:
+    if not key:
+        return {"ok": False, "message": "Bazarr API key is required."}
+    if action == "bazarr_restart":
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            r = await client.post(f"{base}/api/system", headers={"X-API-KEY": key}, params={"action": "restart"})
+        return {"ok": r.status_code in (200, 204), "message": "Bazarr restart triggered" if r.status_code in (200, 204) else f"HTTP {r.status_code}"}
+    return {"ok": False, "message": f"Unknown Bazarr action '{action}'"}
 
 
 async def _sabnzbd_settings(base: str, key: str) -> dict[str, Any]:
@@ -3070,16 +3410,98 @@ async def _sabnzbd_settings(base: str, key: str) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=6.0) as client:
             r = await client.get(f"{base}/api", params={"mode": "get_config", "apikey": key, "output": "json"})
         if r.status_code == 200 and isinstance(r.json(), dict):
-            cfg = (r.json().get("config") or {})
-            for sec_name in ("misc", "servers", "categories"):
+            raw = r.json()
+            if raw.get("status") is False:
+                return {"adapter": "sabnzbd", "service_id": "sabnzbd", "sections": [], "api_prompt": _build_api_prompt("sabnzbd", str(raw.get("error") or "SABnzbd rejected API key."))}
+            cfg = raw.get("config") or {}
+            for sec_name in ("misc", "logging", "switches", "servers", "categories"):
                 val = cfg.get(sec_name)
                 if isinstance(val, dict):
                     sections.append({"id": f"sab_{sec_name}", "label": _human_label(sec_name), "kind": "form", "fields": _dict_to_fields(val), "raw": val})
                 elif isinstance(val, list):
-                    sections.append({"id": f"sab_{sec_name}", "label": _human_label(sec_name), "kind": "collection", "canCreate": False, "canDelete": False, "canTest": False, "canToggle": False, "items": [{"id": str(i), "title": str(x.get("name") or x.get("host") or i), "subtitle": "", "fields": _dict_to_fields(x), "raw": x} for i, x in enumerate(val) if isinstance(x, dict)]})
-    except Exception:
-        pass
+                    is_cat = sec_name == "categories"
+                    sections.append(
+                        {
+                            "id": f"sab_{sec_name}",
+                            "label": _human_label(sec_name),
+                            "kind": "collection",
+                            "canCreate": is_cat,
+                            "canDelete": is_cat,
+                            "canTest": False,
+                            "canToggle": False,
+                            "items": [{"id": str(x.get("name") or i), "title": str(x.get("name") or x.get("host") or i), "subtitle": str(x.get("dir") or x.get("host") or ""), "fields": _dict_to_fields(x), "raw": x} for i, x in enumerate(val) if isinstance(x, dict)],
+                            **(
+                                {
+                                    "createFields": [
+                                        {"key": "name", "label": "Category Name", "type": "text", "value": ""},
+                                        {"key": "dir", "label": "Folder / Path", "type": "text", "value": ""},
+                                        {"key": "priority", "label": "Priority", "type": "number", "value": -100},
+                                    ]
+                                }
+                                if is_cat
+                                else {}
+                            ),
+                        }
+                    )
+    except Exception as exc:
+        return {"adapter": "sabnzbd", "service_id": "sabnzbd", "message": f"SABnzbd unreachable at {base}: {exc}", "sections": []}
     return {"adapter": "sabnzbd", "service_id": "sabnzbd", "sections": sections}
+
+
+async def _sabnzbd_save_section(base: str, key: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    if not key:
+        return {"ok": False, "message": "SABnzbd API key is required."}
+    if not section_id.startswith("sab_"):
+        return {"ok": False, "message": f"Unknown SABnzbd section '{section_id}'"}
+    sec = section_id[len("sab_"):]
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        for k, v in values.items():
+            if isinstance(v, (dict, list)):
+                continue
+            val_str = ("1" if v else "0") if isinstance(v, bool) else str(v)
+            r = await client.get(
+                f"{base}/api",
+                params={"mode": "set_config", "section": sec, "keyword": k, "value": val_str, "apikey": key, "output": "json"},
+            )
+            if r.status_code != 200 or (isinstance(r.json(), dict) and r.json().get("status") is False):
+                err = r.json().get("error") if r.status_code == 200 and isinstance(r.json(), dict) else f"HTTP {r.status_code}"
+                return {"ok": False, "message": f"Failed saving {k}: {err}"}
+    return {"ok": True, "message": f"Saved SABnzbd {_human_label(sec)} settings"}
+
+
+async def _sabnzbd_mutate_item(
+    base: str, key: str, section_id: str, op: str, item_id: str | None, payload: dict[str, Any]
+) -> dict[str, Any]:
+    if not key:
+        return {"ok": False, "message": "SABnzbd API key is required."}
+    if section_id != "sab_categories":
+        return {"ok": False, "message": f"Item mutation not supported for {section_id}"}
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        if op in ("create", "update"):
+            name = str(payload.get("name") or item_id or "").strip()
+            if not name:
+                return {"ok": False, "message": "Category name is required."}
+            params = {
+                "mode": "set_config",
+                "section": "categories",
+                "keyword": name,
+                "name": name,
+                "dir": str(payload.get("dir") or ""),
+                "priority": str(payload.get("priority", -100)),
+                "apikey": key,
+                "output": "json",
+            }
+            r = await client.get(f"{base}/api", params=params)
+            ok = r.status_code == 200 and not (isinstance(r.json(), dict) and r.json().get("status") is False)
+            return {"ok": ok, "message": f"Saved category '{name}'" if ok else f"Failed (HTTP {r.status_code})"}
+        if op == "delete" and item_id:
+            r = await client.get(
+                f"{base}/api",
+                params={"mode": "del_config", "section": "categories", "keyword": item_id, "apikey": key, "output": "json"},
+            )
+            ok = r.status_code == 200 and not (isinstance(r.json(), dict) and r.json().get("status") is False)
+            return {"ok": ok, "message": f"Deleted category '{item_id}'" if ok else f"Failed (HTTP {r.status_code})"}
+    return {"ok": False, "message": f"Unsupported op '{op}'"}
 
 
 async def _sabnzbd_system(sid: str, base: str, key: str) -> dict[str, Any]:
@@ -3089,28 +3511,116 @@ async def _sabnzbd_system(sid: str, base: str, key: str) -> dict[str, Any]:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 r = await client.get(f"{base}/api", params={"mode": "queue", "apikey": key, "output": "json"})
                 if r.status_code == 200:
-                    q = r.json().get("queue") or {}
-                    sys_data["status"].update({"sabnzbdVersion": q.get("version"), "diskspace1": q.get("diskspace1"), "speed": q.get("speed")})
+                    raw = r.json()
+                    if isinstance(raw, dict) and raw.get("status") is False:
+                        sys_data["health"] = [{"source": "SABnzbd Auth", "type": "error", "message": str(raw.get("error") or "Invalid API key")}]
+                    else:
+                        q = (raw or {}).get("queue") or {}
+                        sys_data["status"].update({"sabnzbdVersion": q.get("version"), "diskspace1": q.get("diskspace1"), "speed": q.get("speed"), "paused": q.get("paused")})
+                        sys_data["actions"] = [
+                            {"id": "sab_pause", "label": "Pause Queue"},
+                            {"id": "sab_resume", "label": "Resume Queue"},
+                            {"id": "sab_restart", "label": "Restart SABnzbd"},
+                            *sys_data.get("actions", []),
+                        ]
         except Exception:
             pass
     return sys_data
 
 
+async def _sabnzbd_system_action(base: str, key: str, action: str) -> dict[str, Any]:
+    if not key:
+        return {"ok": False, "message": "SABnzbd API key is required."}
+    mode = {"sab_pause": "pause", "sab_resume": "resume", "sab_restart": "restart"}.get(action)
+    if not mode:
+        return {"ok": False, "message": f"Unknown SABnzbd action '{action}'"}
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        r = await client.get(f"{base}/api", params={"mode": mode, "apikey": key, "output": "json"})
+    ok = r.status_code == 200 and not (isinstance(r.json(), dict) and r.json().get("status") is False)
+    return {"ok": ok, "message": f"SABnzbd {mode} executed" if ok else f"Failed (HTTP {r.status_code})"}
+
+
 async def _audiobookshelf_settings(base: str, key: str) -> dict[str, Any]:
     if not key or not base:
         return {"adapter": "audiobookshelf", "service_id": "audiobookshelf", "sections": [], "api_prompt": _build_api_prompt("audiobookshelf")}
+    headers = {"Authorization": f"Bearer {key}"}
     sections: list[dict[str, Any]] = []
     try:
         async with httpx.AsyncClient(timeout=6.0) as client:
-            r = await client.get(f"{base}/api/libraries", headers={"Authorization": f"Bearer {key}"})
-        if r.status_code in (401, 403):
-            return {"adapter": "audiobookshelf", "service_id": "audiobookshelf", "sections": [], "api_prompt": _build_api_prompt("audiobookshelf", "Token rejected (HTTP 401).")}
-        if r.status_code == 200:
-            libs = (r.json() or {}).get("libraries") or []
+            auth_r, lib_r = await asyncio.gather(
+                client.post(f"{base}/api/authorize", headers=headers),
+                client.get(f"{base}/api/libraries", headers=headers),
+                return_exceptions=True,
+            )
+        if isinstance(lib_r, httpx.Response) and lib_r.status_code in (401, 403):
+            return {"adapter": "audiobookshelf", "service_id": "audiobookshelf", "sections": [], "api_prompt": _build_api_prompt("audiobookshelf", f"Token rejected (HTTP {lib_r.status_code}).")}
+        if isinstance(auth_r, httpx.Response) and auth_r.status_code == 200 and isinstance(auth_r.json(), dict):
+            srv_settings = auth_r.json().get("serverSettings") or {}
+            if isinstance(srv_settings, dict) and srv_settings:
+                sections.append(
+                    {
+                        "id": "abs_settings",
+                        "label": "Server Settings",
+                        "kind": "form",
+                        "fields": _dict_to_fields(srv_settings, exclude={"id", "version"}),
+                        "raw": srv_settings,
+                    }
+                )
+        if isinstance(lib_r, httpx.Response) and lib_r.status_code == 200:
+            libs = (lib_r.json() or {}).get("libraries") or []
             sections.append({"id": "abs_libraries", "label": "Libraries", "kind": "collection", "canCreate": False, "canDelete": False, "canTest": False, "canToggle": False, "items": [{"id": str(l.get("id")), "title": str(l.get("name")), "subtitle": str(l.get("mediaType", "")), "fields": _dict_to_fields(l), "raw": l} for l in libs]})
-    except Exception:
-        pass
+    except Exception as exc:
+        return {"adapter": "audiobookshelf", "service_id": "audiobookshelf", "message": f"Audiobookshelf unreachable at {base}: {exc}", "sections": []}
     return {"adapter": "audiobookshelf", "service_id": "audiobookshelf", "sections": sections}
+
+
+async def _audiobookshelf_save_section(base: str, key: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    if not key:
+        return {"ok": False, "message": "Audiobookshelf API token is required."}
+    if section_id != "abs_settings":
+        return {"ok": False, "message": f"Unsupported Audiobookshelf section '{section_id}'"}
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        r = await client.patch(f"{base}/api/settings", headers={"Authorization": f"Bearer {key}"}, json=values)
+    return {
+        "ok": r.status_code in (200, 204),
+        "message": "Saved Audiobookshelf server settings" if r.status_code in (200, 204) else f"Save failed (HTTP {r.status_code}): {r.text[:180]}",
+    }
+
+
+async def _audiobookshelf_system(sid: str, base: str, key: str) -> dict[str, Any]:
+    sys_data = _docker_container_system(sid, "audiobookshelf")
+    if base:
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                r = await client.get(f"{base}/status")
+                if r.status_code == 200 and isinstance(r.json(), dict):
+                    st = r.json()
+                    sys_data["status"].update({"serverVersion": st.get("serverVersion"), "isInit": st.get("isInit")})
+                if key:
+                    sys_data["actions"] = [{"id": "abs_scan_all", "label": "Scan All Libraries"}, *sys_data.get("actions", [])]
+        except Exception:
+            pass
+    return sys_data
+
+
+async def _audiobookshelf_system_action(base: str, key: str, action: str) -> dict[str, Any]:
+    if not key:
+        return {"ok": False, "message": "Audiobookshelf API token is required."}
+    if action == "abs_scan_all":
+        headers = {"Authorization": f"Bearer {key}"}
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            lib_r = await client.get(f"{base}/api/libraries", headers=headers)
+            if lib_r.status_code != 200:
+                return {"ok": False, "message": f"Failed listing libraries (HTTP {lib_r.status_code})"}
+            libs = (lib_r.json() or {}).get("libraries") or []
+            scanned = 0
+            for l in libs:
+                if l.get("id"):
+                    sr = await client.post(f"{base}/api/libraries/{l['id']}/scan", headers=headers)
+                    if sr.status_code < 400:
+                        scanned += 1
+        return {"ok": True, "message": f"Triggered scan for {scanned} library/libraries."}
+    return {"ok": False, "message": f"Unknown Audiobookshelf action '{action}'"}
 
 
 async def _tautulli_settings(base: str, key: str) -> dict[str, Any]:
@@ -3121,14 +3631,74 @@ async def _tautulli_settings(base: str, key: str) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=6.0) as client:
             r = await client.get(f"{base}/api/v2", params={"apikey": key, "cmd": "get_settings"})
         if r.status_code == 200:
-            data = ((r.json() or {}).get("response") or {}).get("data") or {}
+            resp_obj = (r.json() or {}).get("response") or {}
+            if resp_obj.get("result") == "error":
+                return {"adapter": "tautulli", "service_id": "tautulli", "sections": [], "api_prompt": _build_api_prompt("tautulli", str(resp_obj.get("message") or "Invalid API key."))}
+            data = resp_obj.get("data") or {}
             if isinstance(data, dict):
                 for g, gv in data.items():
                     if isinstance(gv, dict):
                         sections.append({"id": f"tautulli_{g}", "label": _human_label(g), "kind": "form", "fields": _dict_to_fields(gv), "raw": gv})
-    except Exception:
-        pass
+    except Exception as exc:
+        return {"adapter": "tautulli", "service_id": "tautulli", "message": f"Tautulli unreachable at {base}: {exc}", "sections": []}
     return {"adapter": "tautulli", "service_id": "tautulli", "sections": sections}
+
+
+async def _tautulli_save_section(base: str, key: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    if not key:
+        return {"ok": False, "message": "Tautulli API key is required."}
+    if not section_id.startswith("tautulli_"):
+        return {"ok": False, "message": f"Unknown Tautulli section '{section_id}'"}
+    section_name = section_id[len("tautulli_"):]
+    params: dict[str, str] = {"apikey": key, "cmd": "set_config", "section": section_name}
+    for k, v in values.items():
+        if isinstance(v, (dict, list)):
+            continue
+        params[k] = ("1" if v else "0") if isinstance(v, bool) else str(v)
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        r = await client.post(f"{base}/api/v2", data=params)
+    if r.status_code == 200:
+        resp_obj = (r.json() or {}).get("response") or {}
+        if resp_obj.get("result") == "success":
+            return {"ok": True, "message": f"Saved Tautulli {_human_label(section_name)} settings"}
+        return {"ok": False, "message": str(resp_obj.get("message") or "Tautulli rejected settings update")}
+    return {"ok": False, "message": f"Save failed (HTTP {r.status_code})"}
+
+
+async def _tautulli_system(sid: str, base: str, key: str) -> dict[str, Any]:
+    sys_data = _docker_container_system(sid, "tautulli")
+    if key and base:
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                r = await client.get(f"{base}/api/v2", params={"apikey": key, "cmd": "get_tautulli_info"})
+                if r.status_code == 200:
+                    resp_obj = (r.json() or {}).get("response") or {}
+                    if resp_obj.get("result") == "error":
+                        sys_data["health"] = [{"source": "Tautulli Auth", "type": "error", "message": str(resp_obj.get("message") or "Invalid API key")}]
+                    else:
+                        info = resp_obj.get("data") or {}
+                        if isinstance(info, dict):
+                            sys_data["status"].update({"tautulliVersion": info.get("tautulli_version"), "branch": info.get("tautulli_branch")})
+                            sys_data["actions"] = [
+                                {"id": "tautulli_refresh_libs", "label": "Refresh Libraries List"},
+                                {"id": "tautulli_restart", "label": "Restart Tautulli"},
+                                *sys_data.get("actions", []),
+                            ]
+        except Exception:
+            pass
+    return sys_data
+
+
+async def _tautulli_system_action(base: str, key: str, action: str) -> dict[str, Any]:
+    if not key:
+        return {"ok": False, "message": "Tautulli API key is required."}
+    cmd = {"tautulli_refresh_libs": "refresh_libraries_list", "tautulli_restart": "restart"}.get(action)
+    if not cmd:
+        return {"ok": False, "message": f"Unknown Tautulli action '{action}'"}
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        r = await client.get(f"{base}/api/v2", params={"apikey": key, "cmd": cmd})
+    ok = r.status_code == 200 and ((r.json() or {}).get("response") or {}).get("result") == "success"
+    return {"ok": ok, "message": f"Tautulli {cmd} executed" if ok else f"Failed (HTTP {r.status_code})"}
 
 
 async def _syncthing_settings(base: str, key: str) -> dict[str, Any]:
@@ -3139,13 +3709,118 @@ async def _syncthing_settings(base: str, key: str) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=6.0) as client:
             r = await client.get(f"{base}/rest/config", headers={"X-API-Key": key})
         if r.status_code in (401, 403):
-            return {"adapter": "syncthing", "service_id": "syncthing", "sections": [], "api_prompt": _build_api_prompt("syncthing", "Key rejected (HTTP 403).")}
+            return {"adapter": "syncthing", "service_id": "syncthing", "sections": [], "api_prompt": _build_api_prompt("syncthing", f"Key rejected (HTTP {r.status_code}).")}
         if r.status_code == 200 and isinstance(r.json(), dict):
             cfg = r.json()
             if isinstance(cfg.get("options"), dict):
                 sections.append({"id": "syncthing_options", "label": "Options", "kind": "form", "fields": _dict_to_fields(cfg["options"]), "raw": cfg["options"]})
+            if isinstance(cfg.get("gui"), dict):
+                sections.append({"id": "syncthing_gui", "label": "Web GUI", "kind": "form", "fields": _dict_to_fields(cfg["gui"]), "raw": cfg["gui"]})
             if isinstance(cfg.get("folders"), list):
-                sections.append({"id": "syncthing_folders", "label": "Folders", "kind": "collection", "canCreate": False, "canDelete": False, "canTest": False, "canToggle": False, "items": [{"id": str(f.get("id")), "title": str(f.get("label") or f.get("id")), "subtitle": str(f.get("path", "")), "fields": _dict_to_fields(f), "raw": f} for f in cfg["folders"]]})
-    except Exception:
-        pass
+                sections.append(
+                    {
+                        "id": "syncthing_folders",
+                        "label": "Folders",
+                        "kind": "collection",
+                        "canCreate": True,
+                        "canDelete": True,
+                        "canTest": False,
+                        "canToggle": True,
+                        "items": [
+                            {
+                                "id": str(f.get("id")),
+                                "title": str(f.get("label") or f.get("id")),
+                                "subtitle": str(f.get("path", "")),
+                                "enabled": not bool(f.get("paused", False)),
+                                "fields": _dict_to_fields(f),
+                                "raw": f,
+                            }
+                            for f in cfg["folders"]
+                        ],
+                        "createFields": [
+                            {"key": "id", "label": "Folder ID", "type": "text", "value": ""},
+                            {"key": "label", "label": "Label", "type": "text", "value": ""},
+                            {"key": "path", "label": "Path", "type": "text", "value": "/data"},
+                        ],
+                    }
+                )
+    except Exception as exc:
+        return {"adapter": "syncthing", "service_id": "syncthing", "message": f"Syncthing unreachable at {base}: {exc}", "sections": []}
     return {"adapter": "syncthing", "service_id": "syncthing", "sections": sections}
+
+
+async def _syncthing_save_section(base: str, key: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    if not key:
+        return {"ok": False, "message": "Syncthing API key is required."}
+    ep_map = {"syncthing_options": "/rest/config/options", "syncthing_gui": "/rest/config/gui"}
+    ep = ep_map.get(section_id)
+    if not ep:
+        return {"ok": False, "message": f"Unknown Syncthing section '{section_id}'"}
+    headers = {"X-API-Key": key}
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        r = await client.patch(f"{base}{ep}", headers=headers, json=values)
+    return {
+        "ok": r.status_code in (200, 204),
+        "message": f"Saved Syncthing {section_id.replace('syncthing_', '')}" if r.status_code in (200, 204) else f"Save failed (HTTP {r.status_code}): {r.text[:180]}",
+    }
+
+
+async def _syncthing_mutate_item(
+    base: str, key: str, section_id: str, op: str, item_id: str | None, payload: dict[str, Any]
+) -> dict[str, Any]:
+    if not key:
+        return {"ok": False, "message": "Syncthing API key is required."}
+    if section_id != "syncthing_folders":
+        return {"ok": False, "message": f"Unsupported Syncthing section '{section_id}'"}
+    headers = {"X-API-Key": key}
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        if op == "create":
+            body = dict(payload["raw"]) if isinstance(payload.get("raw"), dict) else dict(payload)
+            body.pop("__base__", None)
+            if not body.get("id") or not body.get("path"):
+                return {"ok": False, "message": "Folder ID and path are required."}
+            r = await client.post(f"{base}/rest/config/folders", headers=headers, json=body)
+            return {"ok": r.status_code in (200, 201, 204), "message": f"Added Syncthing folder '{body['id']}'" if r.status_code in (200, 201, 204) else f"HTTP {r.status_code}: {r.text[:180]}"}
+        if op == "update" and item_id:
+            body = dict(payload["raw"]) if isinstance(payload.get("raw"), dict) else dict(payload)
+            if "enabled" in body:
+                body["paused"] = not bool(body.pop("enabled"))
+            r = await client.patch(f"{base}/rest/config/folders/{quote(item_id, safe='')}", headers=headers, json=body)
+            return {"ok": r.status_code in (200, 204), "message": f"Updated folder '{item_id}'" if r.status_code in (200, 204) else f"HTTP {r.status_code}: {r.text[:180]}"}
+        if op == "delete" and item_id:
+            r = await client.delete(f"{base}/rest/config/folders/{quote(item_id, safe='')}", headers=headers)
+            return {"ok": r.status_code in (200, 204), "message": f"Deleted folder '{item_id}'" if r.status_code in (200, 204) else f"HTTP {r.status_code}: {r.text[:180]}"}
+    return {"ok": False, "message": f"Unsupported op '{op}'"}
+
+
+async def _syncthing_system(sid: str, base: str, key: str) -> dict[str, Any]:
+    sys_data = _docker_container_system(sid, "syncthing")
+    if key and base:
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                r = await client.get(f"{base}/rest/system/status", headers={"X-API-Key": key})
+                v_r = await client.get(f"{base}/rest/system/version", headers={"X-API-Key": key})
+                if r.status_code == 200 and isinstance(r.json(), dict):
+                    st = r.json()
+                    sys_data["status"].update({"myID": st.get("myID"), "uptime": st.get("uptime")})
+                if v_r.status_code == 200 and isinstance(v_r.json(), dict):
+                    sys_data["status"]["syncthingVersion"] = v_r.json().get("version")
+                sys_data["actions"] = [
+                    {"id": "syncthing_rescan", "label": "Rescan All Folders"},
+                    {"id": "syncthing_restart", "label": "Restart Syncthing"},
+                    *sys_data.get("actions", []),
+                ]
+        except Exception:
+            pass
+    return sys_data
+
+
+async def _syncthing_system_action(base: str, key: str, action: str) -> dict[str, Any]:
+    if not key:
+        return {"ok": False, "message": "Syncthing API key is required."}
+    ep = {"syncthing_rescan": "/rest/db/scan", "syncthing_restart": "/rest/system/restart"}.get(action)
+    if not ep:
+        return {"ok": False, "message": f"Unknown Syncthing action '{action}'"}
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        r = await client.post(f"{base}{ep}", headers={"X-API-Key": key})
+    return {"ok": r.status_code in (200, 204), "message": f"Executed {action}" if r.status_code in (200, 204) else f"HTTP {r.status_code}"}

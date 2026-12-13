@@ -13,7 +13,7 @@ import httpx
 from app.core.config import Settings, create_docker_client, load_custom_services, save_custom_services
 from app.core.models import ActionResult, CapabilityItem, DiagnosticCheck
 from app.modules.base import AgentModule
-from app.modules.connections_mod import KNOWN_ENDPOINTS
+from app.modules.connections_mod import KNOWN_ENDPOINTS, _infer_target_id, _test_endpoint
 
 TAILSCALE_SOCK = "/var/run/tailscale/tailscaled.sock"
 
@@ -492,32 +492,27 @@ class DiagnosticsModule(AgentModule):
             for idx, (name, target) in enumerate(self._collect_targets()):
                 if target.startswith(("http://", "https://")):
                     start = time.perf_counter()
-                    try:
-                        resp = await client.get(target)
-                        ms = round((time.perf_counter() - start) * 1000, 1)
-                        ok = resp.status_code < 500
-                        checks.append(
-                            DiagnosticCheck(
-                                id=f"target-{idx}",
-                                name=name,
-                                kind="http",
-                                ok=ok,
-                                latency_ms=ms,
-                                detail=f"HTTP {resp.status_code} from {target}",
-                            )
+                    parsed_t = urlparse(target)
+                    tid = _infer_target_id(name, target, parsed_t.port or 0)
+                    known_tid = tid if tid in KNOWN_ENDPOINTS else None
+                    api_key: str | None = None
+                    if known_tid == "sonarr" and self.settings.sonarr_api_key:
+                        api_key = self.settings.sonarr_api_key
+                    elif known_tid == "radarr" and self.settings.radarr_api_key:
+                        api_key = self.settings.radarr_api_key
+                    res = await _test_endpoint(target, api_key=api_key, target_id=known_tid)
+                    ms = round((time.perf_counter() - start) * 1000, 1)
+                    checks.append(
+                        DiagnosticCheck(
+                            id=f"target-{idx}",
+                            name=name,
+                            kind="http",
+                            ok=bool(res.get("ok")),
+                            latency_ms=ms,
+                            detail=f"{res.get('detail', 'Unknown')} ({target})",
+                            meta={"status_code": res.get("status_code"), "target_id": known_tid or tid},
                         )
-                    except Exception as exc:
-                        ms = round((time.perf_counter() - start) * 1000, 1)
-                        checks.append(
-                            DiagnosticCheck(
-                                id=f"target-{idx}",
-                                name=name,
-                                kind="http",
-                                ok=False,
-                                latency_ms=ms,
-                                detail=f"Unreachable ({target}): {exc}",
-                            )
-                        )
+                    )
                 elif ":" in target:
                     parsed = urlparse(f"tcp://{target}")
                     host = parsed.hostname or target.split(":")[0]

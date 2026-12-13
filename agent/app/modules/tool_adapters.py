@@ -500,6 +500,18 @@ async def _qbit_dashboard(svc: dict[str, Any], base: str) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=5.0) as client:
         await login_qbittorrent(client, base)
         r = await client.get(f"{base}/api/v2/torrents/info")
+        if r.status_code in (401, 403):
+            return {
+                "id": svc["id"],
+                "name": svc["name"],
+                "adapter": "qbittorrent",
+                "needs_api_key": False,
+                "message": f"qBittorrent rejected unauthenticated API access (HTTP {r.status_code}). Configure POS_QBITTORRENT_USERNAME / POS_QBITTORRENT_PASSWORD or enable subnet auth bypass in qBittorrent Web UI.",
+                "stats": [],
+                "actions": [],
+                "items": [],
+                "settings": [],
+            }
         p_r = await client.get(f"{base}/api/v2/app/preferences")
         torrents = r.json() if r.status_code == 200 else []
         prefs = p_r.json() if p_r.status_code == 200 and isinstance(p_r.json(), dict) else {}

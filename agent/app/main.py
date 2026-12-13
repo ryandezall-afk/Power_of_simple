@@ -439,12 +439,13 @@ async def overview(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
         diagnostics_mod.run_checks(),
     )
     running = sum(1 for c in containers if c.state == "running")
+    healthy_containers = sum(1 for c in containers if c.state == "running" and c.healthy)
     total_containers = len(containers)
     max_disk_pct = max((d.percent for d in drives), default=0.0)
     checks_ok = sum(1 for c in checks if c.ok)
     checks_total = len(checks)
     healthy = (
-        (total_containers == 0 or running == total_containers)
+        (total_containers == 0 or healthy_containers == total_containers)
         and (checks_total == 0 or checks_ok == checks_total)
         and max_disk_pct < 90.0
     )

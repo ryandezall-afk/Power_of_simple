@@ -187,6 +187,12 @@ class TestQbitConnectionsAndAuth(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             seen_urls.append(str(request.url))
+            if request.url.host == "prowlarr":
+                return httpx.Response(200, json={"appName": "Prowlarr", "version": "1.25.0"})
+            if request.url.host == "plex":
+                return httpx.Response(200, text='<MediaContainer size="0" machineIdentifier="abc123" version="1.40"/>')
+            if request.url.host == "tautulli":
+                return httpx.Response(200, json={"response": {"result": "success", "data": {}}})
             return httpx.Response(200, json={})
 
         with (

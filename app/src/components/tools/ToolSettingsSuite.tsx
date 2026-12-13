@@ -379,7 +379,7 @@ export function ToolSettingsSuite({
     );
   }
 
-  if (!suite || suite.sections.length === 0) {
+  if (!suite || (suite.sections.length === 0 && !suite.api_prompt)) {
     return (
       <div className="glass-panel rounded-2xl p-6 text-center text-xs text-ng-secondary">
         {suite?.message || `No native settings suite available for ${serviceName}. Use Service Config or Env & Volumes to manage this container.`}
@@ -458,6 +458,7 @@ export function ToolSettingsSuite({
           {suite.message}
         </div>
       )}
+    {suite.sections.length > 0 && (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
       {/* Left Section Navigator */}
       <div className="glass-panel rounded-2xl p-3 lg:col-span-3">
@@ -869,6 +870,7 @@ export function ToolSettingsSuite({
         }}
       />
     </div>
+    )}
     </div>
   );
 }

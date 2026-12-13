@@ -27,7 +27,43 @@ class CustomServicesModule(AgentModule):
         return load_custom_services(self.settings.custom_services_path)
 
     def _find_service(self, service_id: str) -> dict[str, Any] | None:
-        return next((s for s in self.list_services() if s.get("id") == service_id), None)
+        sid = (service_id or "").strip().lower()
+        existing = next((s for s in self.list_services() if str(s.get("id", "")).lower() == sid), None)
+        if existing:
+            return existing
+        ep = KNOWN_ENDPOINTS.get(sid)
+        if ep:
+            return {
+                "id": sid,
+                "name": ep["name"],
+                "category": "Container",
+                "internal_url": f"{ep['scheme']}://{ep['host']}:{ep['port']}",
+                "url": "",
+            }
+        # Synthesize virtual service entry for any live Docker container so App Settings/System never 404
+        try:
+            from app.modules.docker_mod import DockerModule
+
+            dm = DockerModule(self.settings)
+            for c in dm.list_containers(include_stats=False):
+                if c.name.lower() == sid or c.id == service_id:
+                    port = ""
+                    for p in c.ports:
+                        rhs = p.split("->")[-1].split("/")[0]
+                        if rhs.isdigit():
+                            port = rhs
+                            break
+                    internal_url = f"http://{c.name}:{port}" if port else f"http://{c.name}"
+                    return {
+                        "id": c.name.lower(),
+                        "name": c.name.replace("-", " ").title(),
+                        "category": "Container",
+                        "internal_url": internal_url,
+                        "url": "",
+                    }
+        except Exception:
+            pass
+        return None
 
     async def tool_dashboard(self, service_id: str) -> dict[str, Any] | None:
         svc = self._find_service(service_id)
@@ -133,7 +169,7 @@ class CustomServicesModule(AgentModule):
             svc["internal_url"] = internal_url
             updated = [s for s in services if s.get("id") != svc["id"]]
             updated.append(svc)
-            save_custom_services(updated)
+            save_custom_services(updated, self.settings.custom_services_path)
             return ActionResult(
                 ok=True,
                 module=self.id,
@@ -162,7 +198,7 @@ class CustomServicesModule(AgentModule):
                     updated.append(s)
             if not found:
                 updated.append({"id": service_id, "name": service_id.title(), "api_key": api_key})
-            save_custom_services(updated)
+            save_custom_services(updated, self.settings.custom_services_path)
             return ActionResult(
                 ok=True,
                 module=self.id,
@@ -174,7 +210,7 @@ class CustomServicesModule(AgentModule):
         if action == "delete_service":
             service_id = payload.get("service_id")
             updated = [s for s in services if s.get("id") != service_id]
-            save_custom_services(updated)
+            save_custom_services(updated, self.settings.custom_services_path)
             return ActionResult(
                 ok=True,
                 module=self.id,

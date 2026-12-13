@@ -376,6 +376,95 @@ async def _test_arr_resource(
         return None
 
 
+def _validate_probe_payload(tid: str, resp: httpx.Response) -> tuple[bool, str]:
+    """Verify the HTTP 2xx/3xx response is a real service API payload, not an auth/error page."""
+    ctype = (resp.headers.get("content-type") or "").lower()
+    text = (resp.text or "").strip()
+
+    if tid in ("radarr", "sonarr", "prowlarr", "lidarr", "readarr"):
+        try:
+            data = resp.json()
+            if isinstance(data, dict) and (data.get("version") or data.get("appName")):
+                ver = data.get("version") or "ok"
+                return True, f"Connected (v{ver}, HTTP {resp.status_code})"
+            return False, "Invalid Arr API payload (expected JSON system status — check URL/proxy)"
+        except Exception:
+            return False, f"Expected JSON from {tid.capitalize()} API, received {ctype or 'non-JSON'} (HTTP {resp.status_code})"
+
+    if tid == "jellyfin":
+        try:
+            data = resp.json()
+            if isinstance(data, dict) and (data.get("ServerName") or data.get("Version") or data.get("Id")):
+                return True, f"Connected ({data.get('ServerName') or 'Jellyfin'} v{data.get('Version', '?')}, HTTP {resp.status_code})"
+            return False, "Invalid Jellyfin response (missing ServerName/Version)"
+        except Exception:
+            return False, f"Expected JSON from Jellyfin, received {ctype or 'non-JSON'}"
+
+    if tid in ("seerr", "jellyseerr", "overseerr"):
+        try:
+            data = resp.json()
+            if isinstance(data, dict) and ("version" in data or "status" in data):
+                return True, f"Connected (v{data.get('version', '?')}, HTTP {resp.status_code})"
+            return False, "Invalid Seerr status payload"
+        except Exception:
+            return False, f"Expected JSON from Seerr, received {ctype or 'non-JSON'}"
+
+    if tid == "qbittorrent":
+        if text.lower().startswith("<!doctype") or text.lower().startswith("<html") or not text:
+            return False, "Unexpected HTML/empty response from qBittorrent WebUI API"
+        return True, f"Connected (qBittorrent {text[:32]}, HTTP {resp.status_code})"
+
+    if tid == "tautulli":
+        try:
+            data = resp.json()
+            r_obj = (data.get("response") or {}) if isinstance(data, dict) else {}
+            if r_obj.get("result") == "error":
+                return False, f"Tautulli auth/API error: {r_obj.get('message') or 'Invalid apikey'}"
+            if r_obj.get("result") == "success":
+                return True, f"Connected (Tautulli API OK, HTTP {resp.status_code})"
+            return False, "Unexpected Tautulli API response"
+        except Exception:
+            return False, f"Expected JSON from Tautulli, received {ctype or 'non-JSON'}"
+
+    if tid == "sabnzbd":
+        try:
+            data = resp.json()
+            if isinstance(data, dict):
+                if data.get("status") is False:
+                    return False, f"SABnzbd error: {data.get('error') or 'Auth/API rejected'}"
+                if data.get("version") or "status" in data:
+                    ver = data.get("version") or "ok"
+                    return True, f"Connected (SABnzbd {ver}, HTTP {resp.status_code})"
+            return False, "Unexpected SABnzbd API response"
+        except Exception:
+            return False, f"Expected JSON from SABnzbd, received {ctype or 'non-JSON'}"
+
+    if tid == "plex":
+        if "MachineIdentifier" in text or "machineIdentifier" in text or "MediaContainer" in text:
+            return True, f"Connected (Plex identity verified, HTTP {resp.status_code})"
+        return False, "Unexpected response from Plex /identity"
+
+    if tid == "flaresolverr":
+        try:
+            data = resp.json()
+            if isinstance(data, dict) and (data.get("status") == "ok" or data.get("version")):
+                return True, f"Connected (FlareSolverr OK, HTTP {resp.status_code})"
+            return False, "Unexpected FlareSolverr health payload"
+        except Exception:
+            return False, f"Expected JSON from FlareSolverr, received {ctype or 'non-JSON'}"
+
+    if tid == "bazarr":
+        try:
+            data = resp.json()
+            if isinstance(data, dict) and ("data" in data or "bazarr_version" in data):
+                return True, f"Connected (Bazarr OK, HTTP {resp.status_code})"
+            return False, "Unexpected Bazarr status payload"
+        except Exception:
+            return False, f"Expected JSON from Bazarr, received {ctype or 'non-JSON'}"
+
+    return True, f"Connected (HTTP {resp.status_code})"
+
+
 async def _test_endpoint(
     url: str,
     api_key: str | None = None,
@@ -403,15 +492,22 @@ async def _test_endpoint(
         headers["X-Api-Key"] = effective_key
         if tid == "jellyfin":
             headers["Authorization"] = f'MediaBrowser Token="{effective_key}"'
+        elif tid == "bazarr":
+            headers["X-API-KEY"] = effective_key
+        elif tid == "audiobookshelf":
+            headers["Authorization"] = f"Bearer {effective_key}"
         else:
             headers["X-Emby-Token"] = effective_key
     try:
-        async with httpx.AsyncClient(timeout=3.5, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=4.0, follow_redirects=True) as client:
             if tid == "qbittorrent":
-                await login_qbittorrent(client, clean)
+                parsed_q = urlparse(clean)
+                q_origin = f"{parsed_q.scheme}://{parsed_q.netloc}" if parsed_q.scheme and parsed_q.netloc else clean
+                await login_qbittorrent(client, q_origin)
             resp = await client.get(probe_url, headers=headers)
-            if resp.status_code < 400:
-                return {"ok": True, "status_code": resp.status_code, "detail": f"Connected (HTTP {resp.status_code})"}
+            if 200 <= resp.status_code < 400:
+                valid, msg = _validate_probe_payload(tid, resp)
+                return {"ok": valid, "status_code": resp.status_code, "detail": msg}
             if resp.status_code in (401, 403):
                 if tid == "qbittorrent":
                     return {
@@ -421,7 +517,12 @@ async def _test_endpoint(
                     }
                 return {"ok": False, "status_code": resp.status_code, "detail": f"Auth failed (HTTP {resp.status_code}) — check API key"}
             return {"ok": False, "status_code": resp.status_code, "detail": f"HTTP {resp.status_code}"}
+    except httpx.TimeoutException:
+        return {"ok": False, "status_code": None, "detail": f"Timed out connecting to {probe_url}"}
     except httpx.ConnectError as exc:
+        err_s = str(exc)
+        if "Name or service not known" in err_s or "Temporary failure in name resolution" in err_s or "getaddrinfo" in err_s:
+            return {"ok": False, "status_code": None, "detail": f"DNS resolution failed — container/host unreachable on Docker network ({exc})"}
         return {"ok": False, "status_code": None, "detail": f"Connection refused / unreachable ({exc})"}
     except Exception as exc:
         return {"ok": False, "status_code": None, "detail": str(exc)}
@@ -1375,6 +1476,7 @@ async def autowire_targets(
     if sid == "prowlarr":
         base = _service_base_url("prowlarr")
         headers = {"X-Api-Key": my_key, "Host": "localhost"}
+        errors: list[str] = []
         async with httpx.AsyncClient(timeout=6.0) as client:
             apps_resp = await client.get(f"{base}/api/v1/applications", headers=headers)
             if apps_resp.status_code == 200:
@@ -1384,26 +1486,49 @@ async def autowire_targets(
                     if tid in targets and tid in KNOWN_ENDPOINTS:
                         ep = KNOWN_ENDPOINTS[tid]
                         t_key = read_service_api_key(tid).get("api_key")
+                        changed = False
                         for f in app.get("fields") or []:
                             if f.get("name") == "baseUrl":
-                                f["value"] = f"http://{ep['host']}:{ep['port']}"
+                                desired = f"http://{ep['host']}:{ep['port']}"
+                                if f.get("value") != desired:
+                                    f["value"] = desired
+                                    changed = True
                             elif f.get("name") == "prowlarrUrl":
-                                f["value"] = base
-                            elif f.get("name") == "apiKey" and t_key:
+                                if f.get("value") != base:
+                                    f["value"] = base
+                                    changed = True
+                            elif f.get("name") == "apiKey" and t_key and f.get("value") != t_key:
                                 f["value"] = t_key
-                        await client.put(f"{base}/api/v1/applications/{app['id']}", headers=headers, json=app)
-                        updated_names.append(f"{ep['name']} ({ep['host']}:{ep['port']})")
+                                changed = True
+                        if changed:
+                            put_r = await client.put(f"{base}/api/v1/applications/{app['id']}", headers=headers, json=app)
+                            if put_r.status_code >= 400:
+                                errors.append(f"{ep['name']}: HTTP {put_r.status_code} ({put_r.text[:160]})")
+                            else:
+                                updated_names.append(f"{ep['name']} ({ep['host']}:{ep['port']})")
+                        else:
+                            updated_names.append(f"{ep['name']} (already configured)")
 
             if "flaresolverr" in targets:
                 prx_resp = await client.get(f"{base}/api/v1/indexerproxy", headers=headers)
                 if prx_resp.status_code == 200:
                     for prx in prx_resp.json():
+                        changed = False
                         for f in prx.get("fields") or []:
-                            if f.get("name") == "host":
+                            if f.get("name") == "host" and f.get("value") != "http://flaresolverr:8191":
                                 f["value"] = "http://flaresolverr:8191"
-                        await client.put(f"{base}/api/v1/indexerproxy/{prx['id']}", headers=headers, json=prx)
-                        updated_names.append("FlareSolverr (flaresolverr:8191)")
+                                changed = True
+                        if changed:
+                            put_r = await client.put(f"{base}/api/v1/indexerproxy/{prx['id']}", headers=headers, json=prx)
+                            if put_r.status_code >= 400:
+                                errors.append(f"FlareSolverr: HTTP {put_r.status_code} ({put_r.text[:160]})")
+                            else:
+                                updated_names.append("FlareSolverr (flaresolverr:8191)")
+                        else:
+                            updated_names.append("FlareSolverr (already configured)")
 
+        if errors:
+            return {"ok": False, "message": f"Auto-wire failed: {'; '.join(errors)}"}
         return {
             "ok": True,
             "message": (
@@ -1417,6 +1542,7 @@ async def autowire_targets(
         api_ver = "v1" if sid in ("lidarr", "readarr") else "v3"
         base = _service_base_url(sid)
         headers = {"X-Api-Key": my_key, "Host": "localhost"}
+        errors: list[str] = []
         async with httpx.AsyncClient(timeout=6.0) as client:
             if "qbittorrent" in targets or "sabnzbd" in targets:
                 dc_resp = await client.get(f"{base}/api/{api_ver}/downloadclient", headers=headers)
@@ -1425,15 +1551,25 @@ async def autowire_targets(
                         tid = _infer_target_id(str(dc.get("implementation") or dc.get("name") or ""))
                         if tid in targets and tid in KNOWN_ENDPOINTS:
                             ep = KNOWN_ENDPOINTS[tid]
+                            changed = False
                             for f in dc.get("fields") or []:
-                                if f.get("name") == "host":
+                                if f.get("name") == "host" and f.get("value") != ep["host"]:
                                     f["value"] = ep["host"]
-                                elif f.get("name") == "port":
+                                    changed = True
+                                elif f.get("name") == "port" and f.get("value") != ep["port"]:
                                     f["value"] = ep["port"]
-                                elif f.get("name") == "useSsl":
+                                    changed = True
+                                elif f.get("name") == "useSsl" and f.get("value") is not False:
                                     f["value"] = False
-                            await client.put(f"{base}/api/{api_ver}/downloadclient/{dc['id']}", headers=headers, json=dc)
-                            updated_names.append(f"{ep['name']} ({ep['host']}:{ep['port']})")
+                                    changed = True
+                            if changed:
+                                put_r = await client.put(f"{base}/api/{api_ver}/downloadclient/{dc['id']}", headers=headers, json=dc)
+                                if put_r.status_code >= 400:
+                                    errors.append(f"{ep['name']}: HTTP {put_r.status_code} ({put_r.text[:160]})")
+                                else:
+                                    updated_names.append(f"{ep['name']} ({ep['host']}:{ep['port']})")
+                            else:
+                                updated_names.append(f"{ep['name']} (already configured)")
 
             if "prowlarr" in targets:
                 idx_resp = await client.get(f"{base}/api/{api_ver}/indexer", headers=headers)
@@ -1446,9 +1582,14 @@ async def autowire_targets(
                             new_url = re.sub(r"https?://[^/:]+:9696", "http://prowlarr:9696", cur_url)
                             if new_url != cur_url:
                                 base_field["value"] = new_url
-                                await client.put(f"{base}/api/{api_ver}/indexer/{idx['id']}", headers=headers, json=idx)
-                                updated_names.append("Prowlarr (prowlarr:9696)")
+                                put_r = await client.put(f"{base}/api/{api_ver}/indexer/{idx['id']}", headers=headers, json=idx)
+                                if put_r.status_code >= 400:
+                                    errors.append(f"Prowlarr indexer #{idx['id']}: HTTP {put_r.status_code}")
+                                else:
+                                    updated_names.append("Prowlarr (prowlarr:9696)")
 
+        if errors:
+            return {"ok": False, "message": f"Auto-wire failed: {'; '.join(errors)}"}
         return {
             "ok": True,
             "message": (

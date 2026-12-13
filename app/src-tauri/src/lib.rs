@@ -30,55 +30,118 @@ async fn download_and_install_update(app: tauri::AppHandle, url: String, filenam
         use std::os::windows::process::CommandExt;
         use std::process::Command;
 
-        let dest = std::env::temp_dir().join(&final_name);
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x01000000;
+
+        let temp_dir = std::env::temp_dir();
+        let dest = temp_dir.join(&final_name);
         let dest_str = dest.to_string_lossy().to_string();
-        let download_script = format!(
-            "$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing",
-            url.replace('\'', "''"),
-            dest_str.replace('\'', "''")
-        );
+        let url_clone = url.clone();
+        let dest_clone = dest.clone();
+        let dest_str_clone = dest_str.clone();
 
-        let status = Command::new("powershell")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &download_script])
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .status()
-            .map_err(|e| format!("Failed to download Windows update: {e}"))?;
+        tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+            let download_script = format!(
+                "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing",
+                url_clone.replace('\'', "''"),
+                dest_str_clone.replace('\'', "''")
+            );
 
-        if !status.success() || !dest.exists() {
-            return Err("Failed to download Windows installer.".to_string());
-        }
+            let output = Command::new("powershell")
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &download_script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("Failed to download Windows update: {e}"))?;
+
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                return Err(if stderr.is_empty() {
+                    "Failed to download Windows installer.".to_string()
+                } else {
+                    format!("Failed to download Windows installer: {stderr}")
+                });
+            }
+
+            let meta = std::fs::metadata(&dest_clone)
+                .map_err(|_| "Downloaded Windows installer was not found.".to_string())?;
+            if meta.len() == 0 {
+                let _ = std::fs::remove_file(&dest_clone);
+                return Err("Downloaded Windows installer was empty.".to_string());
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("Update download task failed: {e}"))??;
 
         let pid = std::process::id();
         let current_exe = std::env::current_exe()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
-        let launch_script = format!(
-            "Wait-Process -Id {} -Timeout 15 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 400; Start-Process -FilePath '{}' -Wait; $exe = @(\"$env:LOCALAPPDATA\\Power of Simple\\*.exe\", \"$env:ProgramFiles\\Power of Simple\\*.exe\") | ForEach-Object {{ Get-Item $_ -ErrorAction SilentlyContinue }} | Where-Object {{ $_.Name -notlike '*uninstall*' }} | Select-Object -First 1 -ExpandProperty FullName; if (-not $exe) {{ $exe = '{}' }}; if ($exe -and (Test-Path $exe)) {{ Start-Process -FilePath $exe }}",
+        let is_msi = final_name.to_ascii_lowercase().ends_with(".msi");
+        let install_stmt = if is_msi {
+            format!(
+                "Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', '{}', '/passive', '/norestart') -Wait",
+                dest_str.replace('\'', "''")
+            )
+        } else {
+            format!(
+                "Start-Process -FilePath '{}' -ArgumentList '/S' -Wait",
+                dest_str.replace('\'', "''")
+            )
+        };
+
+        let log_path = temp_dir.join("pos-updater.log");
+        let ps1_path = temp_dir.join("pos-updater.ps1");
+        let script_body = format!(
+            "$ErrorActionPreference = 'Continue'\r\n\
+             $log = '{}'\r\n\
+             try {{\r\n\
+               Wait-Process -Id {} -Timeout 20 -ErrorAction SilentlyContinue\r\n\
+               Get-Process -Name 'power-of-simple' -ErrorAction SilentlyContinue | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue\r\n\
+               Start-Sleep -Milliseconds 500\r\n\
+               {}\r\n\
+               $exe = @(\"$env:LOCALAPPDATA\\Power of Simple\\*.exe\", \"$env:ProgramFiles\\Power of Simple\\*.exe\") | ForEach-Object {{ Get-Item $_ -ErrorAction SilentlyContinue }} | Where-Object {{ $_.Name -notlike '*uninstall*' }} | Select-Object -First 1 -ExpandProperty FullName\r\n\
+               if (-not $exe) {{ $exe = '{}' }}\r\n\
+               if ($exe -and (Test-Path $exe)) {{ Start-Process -FilePath $exe }}\r\n\
+             }} catch {{\r\n\
+               $_ | Out-String | Set-Content -Path $log -Encoding UTF8\r\n\
+             }}\r\n",
+            log_path.to_string_lossy().replace('\'', "''"),
             pid,
-            dest_str.replace('\'', "''"),
+            install_stmt,
             current_exe.replace('\'', "''")
         );
 
-        Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                &launch_script,
-            ])
-            .creation_flags(0x00000200 | 0x00000008 | 0x08000000) // CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | CREATE_NO_WINDOW
-            .spawn()
+        std::fs::write(&ps1_path, script_body)
+            .map_err(|e| format!("Failed to write Windows updater script: {e}"))?;
+
+        let ps1_str = ps1_path.to_string_lossy().to_string();
+        let spawn_updater = |flags: u32| {
+            Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-File",
+                    &ps1_str,
+                ])
+                .creation_flags(flags)
+                .spawn()
+        };
+
+        spawn_updater(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
+            .or_else(|_| spawn_updater(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW))
             .map_err(|e| format!("Failed to launch Windows installer: {e}"))?;
 
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(150));
+            std::thread::sleep(std::time::Duration::from_millis(200));
             app.exit(0);
         });
 
-        return Ok(format!("Closing app and launching installer: {final_name}"));
+        return Ok(format!("Closing app and installing update: {final_name}"));
     }
 
     #[cfg(target_os = "macos")]

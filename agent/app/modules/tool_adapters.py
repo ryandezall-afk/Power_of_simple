@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 import httpx
 
 from app.core.models import ActionResult
-from app.modules.connections_mod import KNOWN_ENDPOINTS, read_service_api_key
+from app.modules.connections_mod import KNOWN_ENDPOINTS, login_qbittorrent, read_service_api_key
 
 
 def _is_lan_or_local(url: str) -> bool:
@@ -498,6 +498,7 @@ async def _arr_action(
 # ---------------- QBITTORRENT ----------------
 async def _qbit_dashboard(svc: dict[str, Any], base: str) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=5.0) as client:
+        await login_qbittorrent(client, base)
         r = await client.get(f"{base}/api/v2/torrents/info")
         p_r = await client.get(f"{base}/api/v2/app/preferences")
         torrents = r.json() if r.status_code == 200 else []
@@ -551,6 +552,7 @@ async def _qbit_action(
     _svc: dict[str, Any], base: str, action: str, payload: dict[str, Any]
 ) -> ActionResult | None:
     async with httpx.AsyncClient(timeout=6.0) as client:
+        await login_qbittorrent(client, base)
         if action == "update_settings":
             updates = dict(payload.get("settings") or {})
             prefs_payload: dict[str, Any] = {}
@@ -564,6 +566,7 @@ async def _qbit_action(
             r = await client.post(
                 f"{base}/api/v2/app/setPreferences",
                 data={"json": json.dumps(prefs_payload)},
+                headers={"Referer": base},
             )
             return ActionResult(
                 ok=r.status_code == 200,
@@ -586,7 +589,7 @@ async def _qbit_action(
             hashes = str(payload.get("item_id") or "all")
         if not endpoint:
             return None
-        r = await client.post(f"{base}{endpoint}", data={"hashes": hashes})
+        r = await client.post(f"{base}{endpoint}", data={"hashes": hashes}, headers={"Referer": base})
         return ActionResult(
             ok=r.status_code == 200,
             module="custom",

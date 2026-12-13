@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 import httpx
 
+from app.modules.connections_mod import login_qbittorrent
 from app.modules.tool_adapters import _api_key, _base_url, _resolve_adapter
 
 
@@ -1213,6 +1214,7 @@ _QBIT_GROUPS: list[tuple[str, str, list[tuple[str, str, str, list[str] | None]]]
 
 async def _qbit_settings(base: str) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=10.0) as client:
+        await login_qbittorrent(client, base)
         prefs_r, cats_r = await asyncio.gather(
             client.get(f"{base}/api/v2/app/preferences"),
             client.get(f"{base}/api/v2/torrents/categories"),
@@ -1270,9 +1272,11 @@ async def _qbit_save_section(base: str, section_id: str, values: dict[str, Any])
 
     # Only send fields belonging to that section (or edited values)
     async with httpx.AsyncClient(timeout=10.0) as client:
+        await login_qbittorrent(client, base)
         r = await client.post(
             f"{base}/api/v2/app/setPreferences",
             data={"json": json.dumps(values)},
+            headers={"Referer": base},
         )
     if r.status_code == 200:
         return {"ok": True, "message": f"Saved {section_id} preferences"}
@@ -1285,26 +1289,34 @@ async def _qbit_mutate_item(
     if section_id != "qbit_categories":
         return {"ok": False, "message": f"Unsupported section {section_id}"}
     async with httpx.AsyncClient(timeout=10.0) as client:
+        await login_qbittorrent(client, base)
         if op == "create":
             r = await client.post(
                 f"{base}/api/v2/torrents/createCategory",
                 data={"category": payload.get("category", ""), "savePath": payload.get("savePath", "")},
+                headers={"Referer": base},
             )
             return {"ok": r.status_code == 200, "message": "Category created" if r.status_code == 200 else f"HTTP {r.status_code}"}
         if op == "update":
             r = await client.post(
                 f"{base}/api/v2/torrents/editCategory",
                 data={"category": payload.get("category") or item_id or "", "savePath": payload.get("savePath", "")},
+                headers={"Referer": base},
             )
             return {"ok": r.status_code == 200, "message": "Category updated" if r.status_code == 200 else f"HTTP {r.status_code}"}
         if op == "delete" and item_id:
-            r = await client.post(f"{base}/api/v2/torrents/removeCategories", data={"categories": item_id})
+            r = await client.post(
+                f"{base}/api/v2/torrents/removeCategories",
+                data={"categories": item_id},
+                headers={"Referer": base},
+            )
             return {"ok": r.status_code == 200, "message": f"Removed category {item_id}" if r.status_code == 200 else f"HTTP {r.status_code}"}
     return {"ok": False, "message": "Invalid category operation"}
 
 
 async def _qbit_system(base: str) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=10.0) as client:
+        await login_qbittorrent(client, base)
         ver_r, webver_r, xfer_r, log_r = await asyncio.gather(
             client.get(f"{base}/api/v2/app/version"),
             client.get(f"{base}/api/v2/app/webapiVersion"),
@@ -1350,7 +1362,8 @@ async def _qbit_system_action(base: str, action: str) -> dict[str, Any]:
         return {"ok": False, "message": f"Unknown action {action}"}
     data = {"hashes": "all"} if action in ("pause_all", "resume_all") else None
     async with httpx.AsyncClient(timeout=10.0) as client:
-        r = await client.post(f"{base}{ep}", data=data)
+        await login_qbittorrent(client, base)
+        r = await client.post(f"{base}{ep}", data=data, headers={"Referer": base})
     return {"ok": r.status_code == 200, "message": f"Executed {action} (HTTP {r.status_code})"}
 
 

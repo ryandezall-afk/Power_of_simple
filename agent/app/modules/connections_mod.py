@@ -27,6 +27,7 @@ KNOWN_ENDPOINTS: dict[str, dict[str, Any]] = {
     "seerr": {"name": "Seerr", "host": "seerr", "port": 5055, "scheme": "http", "health_path": "/api/v1/status"},
     "jellyseerr": {"name": "Jellyseerr", "host": "jellyseerr", "port": 5055, "scheme": "http", "health_path": "/api/v1/status"},
     "jellyfin": {"name": "Jellyfin", "host": "jellyfin", "port": 8096, "scheme": "http", "health_path": "/System/Info/Public"},
+    "plex": {"name": "Plex", "host": "plex", "port": 32400, "scheme": "http", "health_path": "/identity"},
     "qbittorrent": {"name": "qBittorrent", "host": "gluetun", "port": 8080, "scheme": "http", "health_path": "/api/v2/app/version"},
     "flaresolverr": {"name": "FlareSolverr", "host": "flaresolverr", "port": 8191, "scheme": "http", "health_path": "/health"},
     "deemix": {"name": "Deemix", "host": "deemix", "port": 6595, "scheme": "http", "health_path": "/"},
@@ -307,6 +308,74 @@ def _recommended_url_for(target_id: str, fallback_url: str) -> str:
     return fallback_url
 
 
+async def login_qbittorrent(
+    client: httpx.AsyncClient,
+    base_url: str,
+    username: str | None = None,
+    password: str | None = None,
+) -> bool:
+    """Authenticate an httpx client against qBittorrent WebUI API v2 when credentials are available."""
+    base = (base_url or "").strip().rstrip("/")
+    if not base:
+        return False
+    settings = get_settings()
+    user = (username if username is not None else settings.qbittorrent_username) or ""
+    pwd = (password if password is not None else settings.qbittorrent_password) or ""
+    user = user.strip()
+    if not user or not pwd or set(pwd.strip()) <= {"*", "•"}:
+        return False
+    try:
+        resp = await client.post(
+            f"{base}/api/v2/auth/login",
+            data={"username": user, "password": pwd},
+            headers={"Referer": base},
+        )
+        return resp.status_code == 200 and resp.text.strip() == "Ok."
+    except Exception:
+        return False
+
+
+async def _test_arr_resource(
+    client: httpx.AsyncClient,
+    base: str,
+    api_ver: str,
+    headers: dict[str, str],
+    resource: str,
+    payload: dict[str, Any],
+    fallback_label: str = "Connection test failed",
+) -> dict[str, Any] | None:
+    """Ask Sonarr/Radarr/Prowlarr to test a configured resource using its stored credentials."""
+    try:
+        resp = await client.post(
+            f"{base}/api/{api_ver}/{resource}/test",
+            headers=headers,
+            json=payload,
+            timeout=6.0,
+        )
+        if resp.status_code in (200, 202):
+            return {
+                "ok": True,
+                "status_code": resp.status_code,
+                "detail": f"Connected (verified by app, HTTP {resp.status_code})",
+            }
+        if resp.status_code == 400:
+            detail = fallback_label
+            try:
+                body = resp.json()
+                if isinstance(body, list) and body:
+                    first = body[0]
+                    if isinstance(first, dict) and first.get("errorMessage"):
+                        detail = str(first["errorMessage"]).strip()
+                elif isinstance(body, dict) and body.get("message"):
+                    detail = str(body["message"]).strip()
+            except Exception:
+                pass
+            return {"ok": False, "status_code": 400, "detail": detail}
+        return None
+    except Exception:
+        return None
+
+
 async def _test_endpoint(
     url: str,
     api_key: str | None = None,
@@ -317,10 +386,18 @@ async def _test_endpoint(
         return {"ok": False, "status_code": None, "detail": "No host configured"}
     tid = (target_id or "").lower()
     probe_path = (KNOWN_ENDPOINTS.get(tid) or {}).get("health_path", "")
-    probe_url = f"{clean}{probe_path}" if probe_path and not clean.endswith(probe_path) else clean
+    if probe_path and not clean.endswith(probe_path):
+        parsed = urlparse(clean)
+        origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else clean
+        probe_url = f"{origin}{probe_path}"
+    else:
+        probe_url = clean
     effective_key = api_key
     if (not effective_key or set(effective_key.strip()) <= {"*", "•"}) and tid:
         effective_key = read_service_api_key(tid).get("api_key")
+    if effective_key and tid in ("tautulli", "sabnzbd") and "apikey=" not in probe_url.lower():
+        sep = "&" if "?" in probe_url else "?"
+        probe_url = f"{probe_url}{sep}apikey={effective_key}"
     headers: dict[str, str] = {"Host": "localhost"} if tid in ("radarr", "sonarr", "prowlarr", "lidarr", "readarr") else {}
     if effective_key:
         headers["X-Api-Key"] = effective_key
@@ -330,10 +407,18 @@ async def _test_endpoint(
             headers["X-Emby-Token"] = effective_key
     try:
         async with httpx.AsyncClient(timeout=3.5, follow_redirects=True) as client:
+            if tid == "qbittorrent":
+                await login_qbittorrent(client, clean)
             resp = await client.get(probe_url, headers=headers)
             if resp.status_code < 400:
                 return {"ok": True, "status_code": resp.status_code, "detail": f"Connected (HTTP {resp.status_code})"}
             if resp.status_code in (401, 403):
+                if tid == "qbittorrent":
+                    return {
+                        "ok": False,
+                        "status_code": resp.status_code,
+                        "detail": f"Auth failed (HTTP {resp.status_code}) — configure POS_QBITTORRENT_USERNAME/PASSWORD or whitelist Docker subnet in qBittorrent Web UI",
+                    }
                 return {"ok": False, "status_code": resp.status_code, "detail": f"Auth failed (HTTP {resp.status_code}) — check API key"}
             return {"ok": False, "status_code": resp.status_code, "detail": f"HTTP {resp.status_code}"}
     except httpx.ConnectError as exc:
@@ -540,7 +625,7 @@ async def _collect_prowlarr_connections(
     connections: list[dict[str, Any]] = []
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            headers = {"X-Api-Key": api_key}
+            headers = {"X-Api-Key": api_key, "Host": "localhost"}
             apps_resp = await client.get(f"{base}/api/v1/applications", headers=headers)
             if apps_resp.status_code in (401, 403):
                 return [], "Prowlarr API", "Prowlarr rejected the API key (HTTP 401/403)."
@@ -554,7 +639,9 @@ async def _collect_prowlarr_connections(
                     tid = _infer_target_id(impl, target_url)
                     default_port = (KNOWN_ENDPOINTS.get(tid) or {}).get("port", 80)
                     host, port, ssl = _extract_host_port(target_url, default_port)
-                    test = await _test_endpoint(target_url, app_key, tid)
+                    test = await _test_arr_resource(client, base, "v1", headers, "applications", app, "Sync app test failed")
+                    if test is None:
+                        test = await _test_endpoint(target_url, app_key, tid)
                     connections.append({
                         "conn_id": f"prowlarr:app:{app['id']}",
                         "target_id": tid,
@@ -611,7 +698,9 @@ async def _collect_prowlarr_connections(
                     ssl = bool(fields.get("useSsl"))
                     url = f"{'https' if ssl else 'http'}://{host}:{port}"
                     tid = _infer_target_id(str(dc.get("implementation") or dc.get("name") or ""), host, port)
-                    test = await _test_endpoint(url, None, tid)
+                    test = await _test_arr_resource(client, base, "v1", headers, "downloadclient", dc, "Download client test failed")
+                    if test is None:
+                        test = await _test_endpoint(url, None, tid)
                     connections.append({
                         "conn_id": f"prowlarr:dc:{dc['id']}",
                         "target_id": tid,
@@ -647,7 +736,7 @@ async def _collect_arr_connections(
     source_label = f"{sid.capitalize()} API"
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            headers = {"X-Api-Key": api_key}
+            headers = {"X-Api-Key": api_key, "Host": "localhost"}
 
             # 1. Download Clients
             dc_resp = await client.get(f"{base}/api/{api_ver}/downloadclient", headers=headers)
@@ -661,7 +750,9 @@ async def _collect_arr_connections(
                     ssl = bool(fields.get("useSsl"))
                     url = f"{'https' if ssl else 'http'}://{host}:{port}"
                     tid = _infer_target_id(str(dc.get("implementation") or dc.get("name") or ""), host, port)
-                    test = await _test_endpoint(url, None, tid)
+                    test = await _test_arr_resource(client, base, api_ver, headers, "downloadclient", dc, "Download client test failed")
+                    if test is None:
+                        test = await _test_endpoint(url, None, tid)
                     connections.append({
                         "conn_id": f"{sid}:dc:{dc['id']}",
                         "target_id": tid,
@@ -1019,7 +1110,7 @@ async def update_service_connection(
         kind = parts[1] if len(parts) >= 3 else ""
         item_id = parts[2] if len(parts) >= 3 else ""
         base = _service_base_url("prowlarr")
-        headers = {"X-Api-Key": my_key}
+        headers = {"X-Api-Key": my_key, "Host": "localhost"}
         async with httpx.AsyncClient(timeout=6.0) as client:
             if kind == "app":
                 r = await client.get(f"{base}/api/v1/applications/{item_id}", headers=headers)
@@ -1069,7 +1160,7 @@ async def update_service_connection(
     if sid in ("sonarr", "radarr", "lidarr", "readarr"):
         api_ver = "v1" if sid in ("lidarr", "readarr") else "v3"
         base = _service_base_url(sid)
-        headers = {"X-Api-Key": my_key}
+        headers = {"X-Api-Key": my_key, "Host": "localhost"}
         parts = conn_id.split(":")
         kind = parts[1] if len(parts) >= 3 else ""
         item_id = parts[2] if len(parts) >= 3 else ""
@@ -1143,7 +1234,7 @@ async def delete_service_connection(
             return {"ok": False, "message": f"Removing '{conn_id}' is not supported."}
         base = _service_base_url("prowlarr")
         async with httpx.AsyncClient(timeout=6.0) as client:
-            r = await client.delete(f"{base}/api/v1/{resource}/{item_id}", headers={"X-Api-Key": my_key})
+            r = await client.delete(f"{base}/api/v1/{resource}/{item_id}", headers={"X-Api-Key": my_key, "Host": "localhost"})
             if r.status_code >= 400:
                 return {"ok": False, "message": f"Prowlarr rejected delete: {r.text}"}
             return {"ok": True, "message": "Removed connection from Prowlarr."}
@@ -1155,7 +1246,7 @@ async def delete_service_connection(
             return {"ok": False, "message": f"Removing '{conn_id}' is not supported."}
         base = _service_base_url(sid)
         async with httpx.AsyncClient(timeout=6.0) as client:
-            r = await client.delete(f"{base}/api/{api_ver}/{resource}/{item_id}", headers={"X-Api-Key": my_key})
+            r = await client.delete(f"{base}/api/{api_ver}/{resource}/{item_id}", headers={"X-Api-Key": my_key, "Host": "localhost"})
             if r.status_code >= 400:
                 return {"ok": False, "message": f"Failed to remove {resource}: {r.text}"}
             return {"ok": True, "message": f"Removed {resource} connection from {sid.capitalize()}."}
@@ -1283,7 +1374,7 @@ async def autowire_targets(
 
     if sid == "prowlarr":
         base = _service_base_url("prowlarr")
-        headers = {"X-Api-Key": my_key}
+        headers = {"X-Api-Key": my_key, "Host": "localhost"}
         async with httpx.AsyncClient(timeout=6.0) as client:
             apps_resp = await client.get(f"{base}/api/v1/applications", headers=headers)
             if apps_resp.status_code == 200:
@@ -1325,7 +1416,7 @@ async def autowire_targets(
     if sid in ("sonarr", "radarr", "lidarr", "readarr"):
         api_ver = "v1" if sid in ("lidarr", "readarr") else "v3"
         base = _service_base_url(sid)
-        headers = {"X-Api-Key": my_key}
+        headers = {"X-Api-Key": my_key, "Host": "localhost"}
         async with httpx.AsyncClient(timeout=6.0) as client:
             if "qbittorrent" in targets or "sabnzbd" in targets:
                 dc_resp = await client.get(f"{base}/api/{api_ver}/downloadclient", headers=headers)

@@ -224,11 +224,8 @@ export async function installUpdateInApp(info: AppUpdateInfo): Promise<{
         filename,
       });
       return { ok: true, message: msg };
-    } catch (err) {
-      const errStr = String(err);
-      if (!errStr.includes('DIRECT_DOWNLOAD_FALLBACK')) {
-        return { ok: false, message: errStr };
-      }
+    } catch {
+      // Fall back to opening the direct release asset in the system browser below.
     }
   }
 

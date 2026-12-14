@@ -39,9 +39,28 @@ def _default_db_path() -> str:
 
 
 def _default_owner_state_path() -> str:
+    legacy_dir = Path("/data")
     modern_dir = Path("/config")
+    legacy_file = legacy_dir / "server_owner.json"
+    modern_file = modern_dir / "server_owner.json"
+
+    if legacy_file.exists() and not modern_file.exists():
+        return str(legacy_file)
+    if modern_file.exists():
+        return str(modern_file)
+
+    # Prefer /data when it is the mounted persistent volume (e.g. legacy docker-compose)
+    # so server_owner.json survives container recreates/updates instead of being lost in ephemeral /config.
+    if legacy_dir.exists() and os.access(legacy_dir, os.W_OK):
+        data_is_persistent = (
+            (legacy_dir / "agent.db").exists()
+            or (os.path.ismount(str(legacy_dir)) and not os.path.ismount(str(modern_dir)))
+        )
+        if data_is_persistent:
+            return str(legacy_file)
+
     if modern_dir.exists() and os.access(modern_dir, os.W_OK):
-        return str(modern_dir / "server_owner.json")
+        return str(modern_file)
     return str(Path("data") / "server_owner.json")
 
 

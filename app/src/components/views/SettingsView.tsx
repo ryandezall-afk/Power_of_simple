@@ -26,7 +26,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import type { AgentClient } from '../../lib/api';
+import { isUnreachableError, type AgentClient } from '../../lib/api';
 import { buildSupportDiagnostics } from '../../lib/diagnostics';
 import {
   createQrSignInSession,
@@ -75,6 +75,7 @@ interface SettingsViewProps {
   checkingUpdate: boolean;
   onCheckUpdates: () => Promise<void>;
   agentVersion?: string | null;
+  onServerUpdated?: () => void;
   enabledModules?: string[];
   onActionResult: (res: ActionResult) => void;
 }
@@ -101,6 +102,7 @@ export function SettingsView({
   checkingUpdate,
   onCheckUpdates,
   agentVersion = null,
+  onServerUpdated,
   enabledModules = [],
   onActionResult,
 }: SettingsViewProps) {
@@ -191,20 +193,59 @@ export function SettingsView({
   const handleUpdateServerContainer = async () => {
     if (!client || isDemo) return;
     setUpdatingServer(true);
+    let triggered = false;
     try {
       const res = await client.dispatchAction('docker', 'update_self_container', {});
       onActionResult(res);
+      triggered = res.ok;
     } catch (err) {
-      onActionResult({
-        ok: false,
-        module: 'docker',
-        action: 'update_self_container',
-        message: err instanceof Error ? err.message : 'Failed to update server container.',
-        data: {},
-      });
-    } finally {
-      setUpdatingServer(false);
+      if (isUnreachableError(err)) {
+        // Container may have stopped mid-response while restarting with the new image
+        triggered = true;
+        onActionResult({
+          ok: true,
+          module: 'docker',
+          action: 'update_self_container',
+          message: 'Server container is restarting with the new image...',
+          data: {},
+        });
+      } else {
+        onActionResult({
+          ok: false,
+          module: 'docker',
+          action: 'update_self_container',
+          message: err instanceof Error ? err.message : 'Failed to update server container.',
+          data: {},
+        });
+      }
     }
+
+    if (triggered) {
+      // Wait for the helper container to recreate & start pos-agent, then refresh version
+      await new Promise((r) => window.setTimeout(r, 4000));
+      for (let attempt = 0; attempt < 12; attempt++) {
+        try {
+          const h = await client.health();
+          if (h?.ok) {
+            onServerUpdated?.();
+            onActionResult({
+              ok: true,
+              module: 'docker',
+              action: 'update_self_container',
+              message: h.version
+                ? `Server Agent is back online (v${h.version}).`
+                : 'Server Agent is back online.',
+              data: {},
+            });
+            break;
+          }
+        } catch {
+          // Still restarting
+        }
+        await new Promise((r) => window.setTimeout(r, 2500));
+      }
+    }
+    setUpdatingServer(false);
   };
 
   const generateQuickSignInQr = async () => {

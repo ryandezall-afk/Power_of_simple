@@ -535,7 +535,7 @@ class DockerModule(AgentModule):
             recreate_host_cfg = {
                 k: host_cfg[k]
                 for k in (
-                    "Binds", "PortBindings", "RestartPolicy", "NetworkMode", "Devices", "Privileged",
+                    "Binds", "Mounts", "PortBindings", "RestartPolicy", "NetworkMode", "Devices", "Privileged",
                     "ExtraHosts", "CapAdd", "CapDrop", "Memory", "MemorySwap", "CpuPeriod", "CpuQuota",
                     "NanoCpus", "Dns", "DeviceRequests", "GroupAdd", "SecurityOpt", "ShmSize", "Tmpfs", "Init",
                 )
@@ -553,12 +553,22 @@ class DockerModule(AgentModule):
                 e for e in (cfg.get("Env") or [])
                 if e not in image_env and not str(e).startswith("POS_AGENT_VERSION=")
             ]
-            networks = list(((attrs.get("NetworkSettings") or {}).get("Networks") or {}).keys())
+            exposed_ports = list((cfg.get("ExposedPorts") or {}).keys())
+            networks_dict = (attrs.get("NetworkSettings") or {}).get("Networks") or {}
+            networks = [
+                {
+                    "name": net_name,
+                    "aliases": list((net_info or {}).get("Aliases") or []),
+                }
+                for net_name, net_info in networks_dict.items()
+                if net_name
+            ]
             spec = {
                 "name": container.name,
                 "image": target_image,
                 "env": user_env,
                 "labels": cfg.get("Labels") or {},
+                "exposed_ports": exposed_ports,
                 "host_config": recreate_host_cfg,
                 "networks": networks,
             }
@@ -567,28 +577,54 @@ class DockerModule(AgentModule):
                 "time.sleep(1.5)\n"
                 "spec = json.loads(os.environ['POS_RECREATE_SPEC'])\n"
                 "c = docker.from_env()\n"
+                "name = spec['name']\n"
+                "backup_name = f'{name}-updating-backup'\n"
+                "old = None\n"
                 "try:\n"
-                "    old = c.containers.get(spec['name'])\n"
-                "    old.stop(timeout=10)\n"
-                "    old.remove(force=True)\n"
+                "    c.containers.get(backup_name).remove(force=True)\n"
                 "except Exception:\n"
                 "    pass\n"
-                "created = c.api.create_container(\n"
-                "    image=spec['image'],\n"
-                "    name=spec['name'],\n"
-                "    environment=spec['env'],\n"
-                "    labels=spec['labels'],\n"
-                "    host_config=spec['host_config'],\n"
-                ")\n"
-                "cid = created['Id']\n"
-                "c.api.start(cid)\n"
-                "primary = (spec.get('host_config') or {}).get('NetworkMode')\n"
-                "for net in spec.get('networks') or []:\n"
-                "    if net and net != primary and net not in ('bridge', 'host', 'none'):\n"
+                "try:\n"
+                "    old = c.containers.get(name)\n"
+                "    old.rename(backup_name)\n"
+                "    old.stop(timeout=10)\n"
+                "except Exception:\n"
+                "    old = None\n"
+                "try:\n"
+                "    create_kwargs = {\n"
+                "        'image': spec['image'],\n"
+                "        'name': name,\n"
+                "        'environment': spec['env'],\n"
+                "        'labels': spec['labels'],\n"
+                "        'host_config': spec['host_config'],\n"
+                "    }\n"
+                "    if spec.get('exposed_ports'):\n"
+                "        create_kwargs['ports'] = spec['exposed_ports']\n"
+                "    created = c.api.create_container(**create_kwargs)\n"
+                "    cid = created['Id']\n"
+                "    primary = (spec.get('host_config') or {}).get('NetworkMode')\n"
+                "    for net_entry in spec.get('networks') or []:\n"
+                "        net = net_entry.get('name') if isinstance(net_entry, dict) else net_entry\n"
+                "        aliases = net_entry.get('aliases') if isinstance(net_entry, dict) else None\n"
+                "        if net and net != primary and net not in ('bridge', 'host', 'none'):\n"
+                "            try:\n"
+                "                c.networks.get(net).connect(cid, aliases=aliases or None)\n"
+                "            except Exception:\n"
+                "                pass\n"
+                "    c.api.start(cid)\n"
+                "    if old is not None:\n"
                 "        try:\n"
-                "            c.networks.get(net).connect(cid)\n"
+                "            old.remove(force=True)\n"
                 "        except Exception:\n"
                 "            pass\n"
+                "except Exception:\n"
+                "    if old is not None:\n"
+                "        try:\n"
+                "            old.rename(name)\n"
+                "            old.start()\n"
+                "        except Exception:\n"
+                "            pass\n"
+                "    raise\n"
             )
             client.containers.run(
                 target_image,

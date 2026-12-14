@@ -99,7 +99,8 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             echo "agent_version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
           else
-            echo "agent_version=1.0.12" >> "$GITHUB_OUTPUT"
+            PKG_VER=$(node -p "require('./app/package.json').version")
+            echo "agent_version=${PKG_VER}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Extract Docker metadata (tags & labels)

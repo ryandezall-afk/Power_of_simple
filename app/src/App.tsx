@@ -253,6 +253,9 @@ export function App() {
       setCachedEcosystemAccessToken(session?.access_token ?? null);
       setEcosystemSession(session);
       setAuthCallbackState('idle');
+      if (session) {
+        setRetryNonce((n) => n + 1);
+      }
     })();
 
     const unsubscribe = onAuthStateChange((_event, session) => {
@@ -296,14 +299,16 @@ export function App() {
       })
       .catch(() => {});
 
-    // 2. Discover linked Home Servers from user_servers (and publish local active server if none in cloud yet)
+    // 2. Discover linked Home Servers from user_servers (and publish local active server if not in cloud yet)
     void getLinkedServers()
       .then((remoteServers) => {
         if (cancelled) return;
+        const currentReal = servers.find((s) => s.id === activeId && s.url !== 'demo://local');
         if (remoteServers.length > 0) {
+          let discoveredPrimaryId: string | null = null;
+          let shouldSwitchActive = false;
           setServers((prev) => {
             const next = [...prev.filter((s) => s.url !== 'demo://local')];
-            let firstDiscoveredId: string | null = null;
             for (const remote of remoteServers) {
               const cleanRemote = normalizeAgentUrl(remote.server_url);
               const existing = next.find((s) => normalizeAgentUrl(s.url) === cleanRemote);
@@ -316,27 +321,41 @@ export function App() {
                   createdAt: Date.now(),
                 };
                 next.push(created);
-                if (!firstDiscoveredId || remote.is_primary) {
-                  firstDiscoveredId = created.id;
+                if (!discoveredPrimaryId || remote.is_primary) {
+                  discoveredPrimaryId = created.id;
                 }
-              } else if (remote.is_primary && !firstDiscoveredId) {
-                firstDiscoveredId = existing.id;
+              } else if (remote.is_primary || !discoveredPrimaryId) {
+                discoveredPrimaryId = existing.id;
               }
             }
-            if (!activeId && firstDiscoveredId) {
-              setActiveId(firstDiscoveredId);
+            if (!activeId || !next.some((s) => s.id === activeId)) {
+              shouldSwitchActive = true;
             }
             return next;
           });
-        } else {
-          const currentReal = servers.find((s) => s.id === activeId && s.url !== 'demo://local');
-          if (currentReal) {
-            void upsertUserServer({
-              server_name: currentReal.name,
-              server_url: currentReal.url,
-              is_primary: true,
-            }).catch(() => {});
+          if (shouldSwitchActive && discoveredPrimaryId) {
+            setActiveId(discoveredPrimaryId);
           }
+          // If the user is already connected to a real local server not yet in user_servers, link it too
+          if (currentReal) {
+            const cleanLocal = normalizeAgentUrl(currentReal.url);
+            const alreadyLinked = remoteServers.some(
+              (r) => normalizeAgentUrl(r.server_url) === cleanLocal
+            );
+            if (!alreadyLinked) {
+              void upsertUserServer({
+                server_name: currentReal.name,
+                server_url: cleanLocal,
+                is_primary: true,
+              }).catch(() => {});
+            }
+          }
+        } else if (currentReal) {
+          void upsertUserServer({
+            server_name: currentReal.name,
+            server_url: normalizeAgentUrl(currentReal.url),
+            is_primary: true,
+          }).catch(() => {});
         }
       })
       .catch(() => {});
@@ -676,18 +695,38 @@ export function App() {
     setClaimError(null);
     try {
       const res = await client.claimServer();
+      const canonicalName = res.server_name || activeServer.name;
+      const canonicalUrl = normalizeAgentUrl(activeServer.url);
       setServerClaimStatus({
         claimed: true,
         supabase_auth_enabled: true,
-        server_name: res.server_name,
+        server_name: canonicalName,
       });
       setConnError(null);
+
+      // Update local server profile with canonical name/URL
+      setServers((prev) =>
+        prev.map((s) =>
+          s.id === activeServer.id
+            ? { ...s, name: canonicalName, url: canonicalUrl }
+            : s
+        )
+      );
+
+      let cloudLinked = false;
+      let cloudLinkError: string | null = null;
       if (ecosystemSession) {
-        await upsertUserServer({
-          server_name: res.server_name || activeServer.name,
-          server_url: activeServer.url,
-          is_primary: true,
-        }).catch(() => {});
+        try {
+          await upsertUserServer({
+            server_name: canonicalName,
+            server_url: canonicalUrl,
+            is_primary: true,
+          });
+          cloudLinked = true;
+        } catch (linkErr) {
+          cloudLinkError =
+            linkErr instanceof Error ? linkErr.message : 'Unable to sync server to Ecosystem cloud.';
+        }
         if (ecosystemSession.user) {
           setAuthState({
             initialized: true,
@@ -704,7 +743,11 @@ export function App() {
         ok: true,
         module: 'auth',
         action: 'claim_server',
-        message: `Claimed '${res.server_name || activeServer.name}' and linked to your ecosystem account.`,
+        message: cloudLinked
+          ? `Claimed '${canonicalName}' and linked to your ecosystem account.`
+          : cloudLinkError
+            ? `Claimed '${canonicalName}' on server, but cloud sync failed: ${cloudLinkError}`
+            : `Claimed '${canonicalName}'.`,
         data: {},
       });
       setRetryNonce((n) => n + 1);
@@ -1282,6 +1325,7 @@ export function App() {
                 checkingUpdate={checkingUpdate}
                 onCheckUpdates={handleManualUpdateCheck}
                 agentVersion={agentVersion}
+                onServerUpdated={() => setRetryNonce((n) => n + 1)}
                 enabledModules={
                   caps?.modules.filter((m) => m.enabled).map((m) => m.id) ?? []
                 }

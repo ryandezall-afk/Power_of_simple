@@ -1,5 +1,10 @@
 import { recordDiagnosticError } from './diagnostics';
-import { getCachedEcosystemAccessToken } from './ecosystem';
+import {
+  getAccessToken,
+  getCachedEcosystemAccessToken,
+  isEcosystemConfigured,
+  setCachedEcosystemAccessToken,
+} from './ecosystem';
 import { getCachedSessionToken, setCachedSessionToken } from './secureStorage';
 import type {
   ActionResult,
@@ -191,7 +196,14 @@ export class AgentClient {
 
   private async request<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
     const headers = new Headers(init?.headers);
-    const ecosystemToken = getCachedEcosystemAccessToken();
+    let ecosystemToken = getCachedEcosystemAccessToken();
+    if (!headers.has('Authorization') && isEcosystemConfigured()) {
+      const freshToken = await getAccessToken().catch(() => null);
+      if (freshToken) {
+        ecosystemToken = freshToken;
+        setCachedEcosystemAccessToken(freshToken);
+      }
+    }
     if (!headers.has('Authorization')) {
       if (ecosystemToken) {
         headers.set('Authorization', `Bearer ${ecosystemToken}`);

@@ -91,7 +91,10 @@ class ServerOwnerStore:
                     "Server ownership is already configured via ALLOWED_OWNER_USER_IDS."
                 )
             current = self._read_unlocked()
-            if current.get("owner_user_id"):
+            existing_owner = (current.get("owner_user_id") or "").strip()
+            if existing_owner:
+                if existing_owner.lower() == clean_uid.lower():
+                    return current
                 raise ServerAlreadyClaimedError("This Home Server has already been claimed.")
 
             next_state = {

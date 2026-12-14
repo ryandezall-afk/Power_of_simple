@@ -100,6 +100,9 @@ class Settings(BaseSettings):
     readarr_url: str | None = None
     readarr_api_key: str | None = None
 
+    prowlarr_url: str | None = None
+    prowlarr_api_key: str | None = None
+
     audiobookshelf_url: str | None = None
     audiobookshelf_api_key: str | None = None
 

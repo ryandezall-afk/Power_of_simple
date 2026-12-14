@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import base64
 from typing import Any
 from urllib.parse import urljoin
 
 import httpx
+from fastapi.responses import StreamingResponse
 
 from app.core.config import Settings, load_custom_services
 from app.modules.connections_mod import KNOWN_ENDPOINTS
@@ -15,6 +17,13 @@ ALLOWED_COMPANION_SERVICES: dict[str, dict[str, Any]] = {
         "category": "books",
         "url_attr": "readarr_url",
         "key_attr": "readarr_api_key",
+        "auth_style": "x-api-key",
+    },
+    "prowlarr": {
+        "name": "Prowlarr",
+        "category": "indexers",
+        "url_attr": "prowlarr_url",
+        "key_attr": "prowlarr_api_key",
         "auth_style": "x-api-key",
     },
     "audiobookshelf": {
@@ -136,19 +145,14 @@ def get_companion_media_storage(storage_mod: StorageModule, settings: Settings) 
     }
 
 
-async def proxy_companion_request(
+def _prepare_companion_request(
     service_id: str,
     *,
     method: str,
     path: str,
-    params: dict[str, Any] | None,
-    body: Any,
     settings: Settings,
-) -> dict[str, Any]:
-    """
-    Forward an authenticated companion app request to a whitelisted internal container,
-    injecting server-side API keys strictly on the backend.
-    """
+    extra_headers: dict[str, str] | None = None,
+) -> tuple[str, str, str, dict[str, str], dict[str, str]]:
     sid = service_id.strip().lower()
     if sid not in ALLOWED_COMPANION_SERVICES:
         raise ValueError(f"Unsupported companion service: {service_id}")
@@ -166,7 +170,9 @@ async def proxy_companion_request(
         raise ValueError(f"Service '{sid}' is not configured on this Home Server.")
 
     target_url = urljoin(base_url + "/", clean_path.lstrip("/"))
-    headers: dict[str, str] = {"Accept": "application/json"}
+    headers: dict[str, str] = {}
+    if extra_headers:
+        headers.update(extra_headers)
     cookies: dict[str, str] = {}
 
     if api_key:
@@ -180,29 +186,145 @@ async def proxy_companion_request(
         elif style == "cookie-arl":
             cookies["arl"] = api_key
 
-    async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
-        resp = await client.request(
-            upper_method,
-            target_url,
-            params=params or None,
-            json=body if upper_method in {"POST", "PUT", "PATCH"} and body is not None else None,
-            headers=headers,
-            cookies=cookies or None,
-        )
+    return sid, upper_method, target_url, headers, cookies
 
-    content_type = resp.headers.get("content-type", "")
+
+async def proxy_companion_request(
+    service_id: str,
+    *,
+    method: str,
+    path: str,
+    params: dict[str, Any] | None,
+    body: Any,
+    settings: Settings,
+    content_type: str | None = None,
+) -> dict[str, Any]:
+    """
+    Forward an authenticated companion app request to a whitelisted internal container,
+    injecting server-side API keys strictly on the backend.
+    """
+    sid, upper_method, target_url, headers, cookies = _prepare_companion_request(
+        service_id,
+        method=method,
+        path=path,
+        settings=settings,
+        extra_headers={"Accept": "application/json, */*"},
+    )
+
+    request_kwargs: dict[str, Any] = {
+        "params": params or None,
+        "headers": headers,
+        "cookies": cookies or None,
+    }
+    if upper_method in {"POST", "PUT", "PATCH"} and body is not None:
+        if content_type == "application/x-www-form-urlencoded" and isinstance(body, dict):
+            request_kwargs["data"] = body
+        else:
+            request_kwargs["json"] = body
+
+    async with httpx.AsyncClient(timeout=25.0, follow_redirects=False) as client:
+        resp = await client.request(upper_method, target_url, **request_kwargs)
+
+    resp_ct = resp.headers.get("content-type", "")
+    lower_ct = resp_ct.lower()
     parsed_data: Any
-    if "application/json" in content_type.lower():
+    is_binary = False
+    if "application/json" in lower_ct:
         try:
             parsed_data = resp.json()
         except Exception:
             parsed_data = resp.text
-    else:
+    elif lower_ct.startswith(("text/", "application/xml", "application/xhtml", "application/javascript")) or not resp.content:
         parsed_data = resp.text
+    else:
+        parsed_data = base64.b64encode(resp.content).decode("ascii")
+        is_binary = True
 
-    return {
+    result: dict[str, Any] = {
         "ok": 200 <= resp.status_code < 300,
         "status_code": resp.status_code,
         "service": sid,
         "data": parsed_data,
     }
+    if is_binary:
+        result["encoding"] = "base64"
+        result["content_type"] = resp_ct
+    return result
+
+
+_FORWARDED_REQUEST_HEADERS = ("range", "if-range", "accept", "content-type")
+_FORWARDED_RESPONSE_HEADERS = (
+    "content-type",
+    "content-length",
+    "content-range",
+    "accept-ranges",
+    "etag",
+    "last-modified",
+    "cache-control",
+    "content-disposition",
+)
+
+
+async def stream_companion_request(
+    service_id: str,
+    *,
+    method: str,
+    path: str,
+    params: dict[str, Any] | None,
+    raw_body: bytes | None,
+    incoming_headers: dict[str, str],
+    settings: Settings,
+) -> StreamingResponse:
+    """
+    Stream a companion proxy request (supporting GET/POST/PUT/PATCH/DELETE, binary media,
+    and HTTP Range requests for audio seeking, EPUB/CBZ downloads, and manga pages).
+    """
+    extra_headers: dict[str, str] = {}
+    for h_name in _FORWARDED_REQUEST_HEADERS:
+        val = incoming_headers.get(h_name)
+        if val:
+            extra_headers[h_name] = val
+
+    _sid, upper_method, target_url, headers, cookies = _prepare_companion_request(
+        service_id,
+        method=method,
+        path=path,
+        settings=settings,
+        extra_headers=extra_headers,
+    )
+
+    client = httpx.AsyncClient(timeout=60.0, follow_redirects=False)
+    try:
+        req = client.build_request(
+            upper_method,
+            target_url,
+            params=params or None,
+            content=raw_body if upper_method in {"POST", "PUT", "PATCH"} and raw_body else None,
+            headers=headers,
+            cookies=cookies or None,
+        )
+        upstream = await client.send(req, stream=True)
+    except Exception:
+        await client.aclose()
+        raise
+
+    resp_headers: dict[str, str] = {}
+    for h_name in _FORWARDED_RESPONSE_HEADERS:
+        val = upstream.headers.get(h_name)
+        if val:
+            resp_headers[h_name] = val
+
+    async def _iter_stream():
+        try:
+            async for chunk in upstream.aiter_bytes(chunk_size=65536):
+                yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    return StreamingResponse(
+        _iter_stream(),
+        status_code=upstream.status_code,
+        headers=resp_headers,
+        media_type=upstream.headers.get("content-type"),
+    )

@@ -15,10 +15,12 @@ from fastapi.staticfiles import StaticFiles
 
 from app.core.auth import (
     authenticate_websocket,
+    create_companion_stream_token,
     get_owner_store,
     get_session_user_from_request,
     require_admin,
     require_auth,
+    require_companion_media_auth,
     require_owner,
     require_supabase_identity,
     set_auth_manager,
@@ -31,6 +33,7 @@ from app.modules.companion_proxy import (
     get_companion_media_storage,
     list_companion_services,
     proxy_companion_request,
+    stream_companion_request,
 )
 from app.core.db import AgentDB
 from app.core.events import EventBus
@@ -254,6 +257,7 @@ app.add_middleware(
     allow_credentials=not _cors_wildcard_only,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition"],
 )
 
 
@@ -913,6 +917,15 @@ async def companion_media_storage(cfg: Settings = Depends(get_settings)) -> dict
     return await asyncio.to_thread(get_companion_media_storage, storage_mod, cfg)
 
 
+@app.post("/api/companion/stream-token", dependencies=[Depends(require_auth)])
+async def companion_stream_token(
+    user: dict[str, Any] = Depends(require_auth),
+    cfg: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    token, expires_at = create_companion_stream_token(user, cfg)
+    return {"stream_token": token, "expires_at": expires_at}
+
+
 @app.post("/api/companion/proxy/{service_id}", dependencies=[Depends(require_auth)])
 async def companion_proxy(
     service_id: str,
@@ -926,6 +939,41 @@ async def companion_proxy(
             path=str(body.get("path") or "/"),
             params=body.get("params") if isinstance(body.get("params"), dict) else None,
             body=body.get("body"),
+            settings=cfg,
+            content_type=str(body.get("content_type")) if body.get("content_type") else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+@app.api_route(
+    "/api/companion/proxy/{service_id}/{proxy_path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    dependencies=[Depends(require_companion_media_auth)],
+)
+async def companion_proxy_stream(
+    service_id: str,
+    proxy_path: str,
+    request: Request,
+    cfg: Settings = Depends(get_settings),
+):
+    raw_body = await request.body() if request.method in {"POST", "PUT", "PATCH"} else None
+    params = {
+        k: v
+        for k, v in request.query_params.items()
+        if k not in {"token", "stream_token"}
+    }
+    incoming_headers = {k.lower(): v for k, v in request.headers.items()}
+    try:
+        return await stream_companion_request(
+            service_id,
+            method=request.method,
+            path="/" + proxy_path,
+            params=params or None,
+            raw_body=raw_body,
+            incoming_headers=incoming_headers,
             settings=cfg,
         )
     except ValueError as exc:

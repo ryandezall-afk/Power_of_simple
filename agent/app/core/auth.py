@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import hmac
+import json
+import time
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request, Security, status
@@ -232,3 +236,79 @@ async def require_owner(user: dict[str, Any] = Depends(require_auth)) -> dict[st
             detail="Server owner privileges required for this action.",
         )
     return user
+
+
+def _stream_signing_key(settings: Settings) -> bytes:
+    secret = (settings.supabase_jwt_secret or settings.api_key or "nocturne-stream").encode("utf-8")
+    return hashlib.sha256(b"companion-stream:" + secret).digest()
+
+
+def create_companion_stream_token(
+    user: dict[str, Any], settings: Settings, ttl_seconds: int = 14400
+) -> tuple[str, int]:
+    """Issue a short-lived HMAC-signed token for <audio>/<img> companion media GET requests."""
+    expires_at = int(time.time()) + max(60, min(ttl_seconds, 86400))
+    payload = {
+        "uid": str(user.get("id") or "user"),
+        "exp": expires_at,
+        "scope": "companion_stream",
+    }
+    raw = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8")).rstrip(b"=")
+    sig = hmac.new(_stream_signing_key(settings), raw, hashlib.sha256).digest()
+    sig_b64 = base64.urlsafe_b64encode(sig).rstrip(b"=")
+    return f"{raw.decode('ascii')}.{sig_b64.decode('ascii')}", expires_at
+
+
+def verify_companion_stream_token(token: str | None, settings: Settings) -> dict[str, Any] | None:
+    if not token or "." not in token:
+        return None
+    try:
+        raw_part, sig_part = token.split(".", 1)
+        expected_sig = hmac.new(
+            _stream_signing_key(settings), raw_part.encode("ascii"), hashlib.sha256
+        ).digest()
+        padded_sig = sig_part + "=" * (-len(sig_part) % 4)
+        provided_sig = base64.urlsafe_b64decode(padded_sig.encode("ascii"))
+        if not hmac.compare_digest(expected_sig, provided_sig):
+            return None
+        padded_raw = raw_part + "=" * (-len(raw_part) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded_raw.encode("ascii")).decode("utf-8"))
+        if payload.get("scope") != "companion_stream":
+            return None
+        if int(payload.get("exp", 0)) <= int(time.time()):
+            return None
+        return {"id": str(payload.get("uid") or "user"), "scope": "companion_stream", "role": "user"}
+    except Exception:
+        return None
+
+
+async def require_companion_media_auth(
+    request: Request,
+    bearer: HTTPAuthorizationCredentials | None = Security(_bearer),
+    x_api_key: str | None = Security(_api_key_header),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """
+    Authenticate companion proxy requests.
+    For GET requests (e.g. <audio src>, <img src>, hls.js), also accepts a short-lived
+    `stream_token` or `token` query parameter when headers cannot be attached.
+    All mutating methods strictly require header authentication.
+    """
+    if request.method.upper() == "GET" and not (bearer and bearer.credentials) and not x_api_key:
+        q_stream = request.query_params.get("stream_token")
+        if q_stream:
+            stream_user = verify_companion_stream_token(q_stream, settings)
+            if stream_user:
+                return stream_user
+        q_token = request.query_params.get("token")
+        if q_token:
+            stream_user = verify_companion_stream_token(q_token, settings)
+            if stream_user:
+                return stream_user
+            sb_user, _err, _code = _try_verify_supabase_token(q_token, settings)
+            if sb_user:
+                return sb_user
+            if is_legacy_auth_enabled(settings) and verify_token(q_token, settings):
+                return {"id": "query-token", "role": "user", "is_owner": False}
+
+    return await require_auth(request, bearer=bearer, x_api_key=x_api_key, settings=settings)

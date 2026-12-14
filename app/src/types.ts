@@ -9,7 +9,10 @@ export interface ServerProfile {
 export interface AuthUser {
   id: string;
   username: string;
+  email?: string | null;
   role: 'admin' | 'user';
+  is_owner?: boolean;
+  auth_provider?: string;
   created_at?: number;
 }
 
@@ -17,6 +20,19 @@ export interface AuthStatusResponse {
   initialized: boolean;
   authenticated: boolean;
   user: AuthUser | null;
+  claimed?: boolean;
+  supabase_auth_enabled?: boolean;
+  legacy_auth_enabled?: boolean;
+  access_denied?: boolean;
+  detail?: string | null;
+}
+
+export interface AllowedUsersResponse {
+  owner_user_id: string | null;
+  owner_email: string | null;
+  claimed_at: string | null;
+  allowed_user_ids: string[];
+  env_override_user_ids?: string[];
 }
 
 export interface CapabilityItem {

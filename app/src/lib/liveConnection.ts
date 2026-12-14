@@ -10,7 +10,7 @@ export interface WebSocketLike {
 }
 
 export interface LiveConnectionOptions {
-  url: string;
+  url: string | (() => string);
   onMessage: (data: unknown) => void;
   onStatusChange: (connected: boolean) => void;
   onRefreshNeeded?: (reason: RefreshReason) => void;
@@ -148,7 +148,8 @@ export class LiveConnectionManager {
 
     let socket: WebSocketLike;
     try {
-      socket = factory(this.opts.url);
+      const targetUrl = typeof this.opts.url === 'function' ? this.opts.url() : this.opts.url;
+      socket = factory(targetUrl);
     } catch {
       this.opts.onStatusChange(false);
       this.scheduleRetry();

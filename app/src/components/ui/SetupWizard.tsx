@@ -24,6 +24,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { AgentClient, normalizeAgentUrl } from '../../lib/api';
+import { parseEcosystemQrPayload } from '../../lib/ecosystem';
 import { isDesktopOS } from '../../lib/platform';
 import { decodeQrFromImageFile } from '../../lib/qrImage';
 import { generateId, parsePairingPayload } from '../../lib/storage';
@@ -289,9 +290,23 @@ export function SetupWizard({
     if (!file) return;
     try {
       const decoded = await decodeQrFromImageFile(file);
+      if (parseEcosystemQrPayload(decoded) && onQrSignIn) {
+        setConnecting(true);
+        try {
+          await onQrSignIn(decoded);
+        } finally {
+          setConnecting(false);
+        }
+        return;
+      }
       const parsed = parsePairingPayload(decoded);
       if (parsed?.qrToken && onQrSignIn) {
-        await onQrSignIn(decoded);
+        setConnecting(true);
+        try {
+          await onQrSignIn(decoded);
+        } finally {
+          setConnecting(false);
+        }
         return;
       }
       applyPairingPayload(decoded);
@@ -395,14 +410,22 @@ export function SetupWizard({
       let resolvedKey = apiKey.trim();
       let resolvedName = serverName.trim();
 
-      if (!resolvedKey) {
-        const paired = await AgentClient.autoPair(cleanUrl);
-        resolvedKey = paired.api_key;
-        if (!resolvedName) resolvedName = paired.server_name;
+      const probeClient = new AgentClient({ url: cleanUrl, apiKey: resolvedKey });
+      const health = await probeClient.health();
+      if (!resolvedName && health.server_name) {
+        resolvedName = health.server_name;
       }
 
-      const client = new AgentClient({ url: cleanUrl, apiKey: resolvedKey });
-      const health = await client.health();
+      if (!resolvedKey && health.auto_pair) {
+        try {
+          const paired = await AgentClient.autoPair(cleanUrl);
+          resolvedKey = paired.api_key;
+          if (!resolvedName) resolvedName = paired.server_name;
+        } catch {
+          // Auto-pair may be disabled; Supabase Ecosystem account handles authentication.
+        }
+      }
+
       const profile: ServerProfile = {
         id: generateId(),
         name: resolvedName || health.server_name || 'Home Server',
@@ -967,6 +990,18 @@ export function SetupWizard({
         onClose={() => setScannerOpen(false)}
         onScan={async (payload) => {
           setScannerOpen(false);
+          if (parseEcosystemQrPayload(payload) && onQrSignIn) {
+            setConnecting(true);
+            setPairError(null);
+            try {
+              await onQrSignIn(payload);
+            } catch (err) {
+              setPairError(err instanceof Error ? err.message : 'QR sign-in failed');
+            } finally {
+              setConnecting(false);
+            }
+            return;
+          }
           const parsed = parsePairingPayload(payload);
           if (!parsed) {
             setPairError('Unrecognized QR code format.');

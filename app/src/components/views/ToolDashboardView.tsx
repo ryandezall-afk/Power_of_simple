@@ -151,6 +151,8 @@ export function ToolDashboardView({
     setLogsLoading(true);
     try {
       setLogs(await client.containerLogs(container.id, tail));
+    } catch (err) {
+      setLogs(`(Unable to load logs: ${err instanceof Error ? err.message : 'unknown error'})`);
     } finally {
       setLogsLoading(false);
     }
@@ -197,6 +199,14 @@ export function ToolDashboardView({
       });
       onActionResult(res);
       await loadApiDashboard();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'custom',
+        action: actionId,
+        message: err instanceof Error ? err.message : `Action '${actionId}' failed.`,
+        data: {},
+      });
     } finally {
       setBusyAction(null);
     }
@@ -210,6 +220,14 @@ export function ToolDashboardView({
       onActionResult(res);
       await onRefreshParent();
       await loadApiDashboard();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action,
+        message: err instanceof Error ? err.message : `Failed to ${action} container.`,
+        data: {},
+      });
     } finally {
       setBusyAction(null);
     }
@@ -230,6 +248,14 @@ export function ToolDashboardView({
         await onRefreshParent();
         onBack();
       }
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action: 'remove_container',
+        message: err instanceof Error ? err.message : 'Failed to delete container.',
+        data: {},
+      });
     } finally {
       setBusyAction(null);
     }
@@ -245,6 +271,14 @@ export function ToolDashboardView({
       });
       onActionResult(res);
       if (res.ok) await loadApiDashboard();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'custom',
+        action: 'update_settings',
+        message: err instanceof Error ? err.message : 'Failed to save API settings.',
+        data: {},
+      });
     } finally {
       setSavingSettings(false);
     }
@@ -265,6 +299,14 @@ export function ToolDashboardView({
       });
       onActionResult(res);
       if (res.ok) await onRefreshParent();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action: 'update_limits',
+        message: err instanceof Error ? err.message : 'Failed to update container limits.',
+        data: {},
+      });
     } finally {
       setSavingSettings(false);
     }
@@ -285,6 +327,14 @@ export function ToolDashboardView({
       });
       onActionResult(res);
       if (res.ok) await onRefreshParent();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action: 'update_env',
+        message: err instanceof Error ? err.message : 'Failed to update environment variables.',
+        data: {},
+      });
     } finally {
       setSavingSettings(false);
     }
@@ -602,6 +652,14 @@ export function ToolDashboardView({
                             data: {},
                           });
                           await loadConnections();
+                        } catch (err) {
+                          onActionResult({
+                            ok: false,
+                            module: 'connections',
+                            action: 'regenerate_api_key',
+                            message: err instanceof Error ? err.message : 'Failed to regenerate API key.',
+                            data: {},
+                          });
                         } finally {
                           setBusyAction(null);
                         }
@@ -788,10 +846,10 @@ export function ToolDashboardView({
                             try {
                               const res = await client.updateServiceConnection(service.id, {
                                 conn_id: conn.conn_id,
-                                host: editHost,
+                                host: editHost.trim(),
                                 port: Number(editPort) || conn.port,
                                 use_ssl: editSsl,
-                                api_key: editConnKey,
+                                api_key: editConnKey.trim(),
                               });
                               onActionResult({
                                 ok: res.ok,
@@ -804,6 +862,14 @@ export function ToolDashboardView({
                                 setEditingConn(null);
                                 await loadConnections();
                               }
+                            } catch (err) {
+                              onActionResult({
+                                ok: false,
+                                module: 'connections',
+                                action: 'update_connection',
+                                message: err instanceof Error ? err.message : 'Failed to update service connection.',
+                                data: {},
+                              });
                             } finally {
                               setBusyAction(null);
                             }
@@ -916,6 +982,14 @@ export function ToolDashboardView({
                           data: {},
                         });
                         await loadConnections();
+                      } catch (err) {
+                        onActionResult({
+                          ok: false,
+                          module: 'connections',
+                          action: 'autowire',
+                          message: err instanceof Error ? err.message : 'Auto-wiring failed.',
+                          data: {},
+                        });
                       } finally {
                         setBusyAction(null);
                       }
@@ -1230,10 +1304,10 @@ export function ToolDashboardView({
               )}
             </div>
           </div>
-        ) : connError ? (
+        ) : apiError ? (
           <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl border-[#FF2A85]/40 p-5 text-xs text-[#FF2A85]">
-            <span>{connError}</span>
-            <button onClick={loadConnections} className="btn-glass rounded-xl px-3 py-1.5 text-xs font-semibold">
+            <span>{apiError}</span>
+            <button onClick={loadApiDashboard} className="btn-glass rounded-xl px-3 py-1.5 text-xs font-semibold">
               Retry
             </button>
           </div>
@@ -1511,6 +1585,14 @@ export function ToolDashboardView({
               await loadConnections();
             }
             setConfirmDeleteConn(null);
+          } catch (err) {
+            onActionResult({
+              ok: false,
+              module: 'connections',
+              action: 'delete_connection',
+              message: err instanceof Error ? err.message : 'Failed to remove connection.',
+              data: {},
+            });
           } finally {
             setBusyAction(null);
           }

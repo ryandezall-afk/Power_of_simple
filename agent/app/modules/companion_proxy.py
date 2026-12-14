@@ -216,7 +216,7 @@ async def proxy_companion_request(
         "headers": headers,
         "cookies": cookies or None,
     }
-    if upper_method in {"POST", "PUT", "PATCH"} and body is not None:
+    if upper_method in {"POST", "PUT", "PATCH", "DELETE"} and body is not None:
         if content_type == "application/x-www-form-urlencoded" and isinstance(body, dict):
             request_kwargs["data"] = body
         else:
@@ -299,7 +299,7 @@ async def stream_companion_request(
             upper_method,
             target_url,
             params=params or None,
-            content=raw_body if upper_method in {"POST", "PUT", "PATCH"} and raw_body else None,
+            content=raw_body if upper_method in {"POST", "PUT", "PATCH", "DELETE"} and raw_body else None,
             headers=headers,
             cookies=cookies or None,
         )

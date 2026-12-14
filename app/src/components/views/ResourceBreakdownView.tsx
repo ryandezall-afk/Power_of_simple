@@ -42,11 +42,15 @@ export function ResourceBreakdownView({
   const [windowFilter, setWindowFilter] = useState<MetricsWindow>('live');
   const [data, setData] = useState<MetricsBreakdownResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const loadBreakdown = async (win: MetricsWindow) => {
     setLoading(true);
+    setError(null);
     try {
       setData(await client.metricsBreakdown(win));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load resource breakdown');
     } finally {
       setLoading(false);
     }
@@ -163,8 +167,32 @@ export function ResourceBreakdownView({
         <div className="glass-panel rounded-2xl p-8 text-center text-sm text-ng-secondary">
           Loading breakdown...
         </div>
+      ) : !data && error ? (
+        <div className="glass-panel flex flex-col items-center justify-center gap-3 rounded-2xl p-8 text-center">
+          <p className="text-sm font-semibold text-ng-primary">Breakdown unavailable</p>
+          <p className="max-w-md text-xs text-ng-secondary">{error}</p>
+          <button
+            type="button"
+            onClick={() => void loadBreakdown(windowFilter)}
+            className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+          >
+            <RefreshCw className="h-3.5 w-3.5 text-[#8B5CF6] dark:text-[#00F0FF]" /> Retry
+          </button>
+        </div>
       ) : data ? (
         <div className="space-y-4">
+          {error && (
+            <div className="glass-panel flex items-center justify-between gap-3 rounded-2xl border-amber-500/35 px-4 py-3 text-xs">
+              <span className="text-ng-secondary">{error}</span>
+              <button
+                type="button"
+                onClick={() => void loadBreakdown(windowFilter)}
+                className="btn-glass shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold"
+              >
+                Retry
+              </button>
+            </div>
+          )}
           {/* System Total Banner + Containers vs Host OS Split */}
           {category !== 'health' && (
             <div className="glass-panel overflow-hidden rounded-2xl border-[#8B5CF6]/35 p-5">

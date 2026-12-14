@@ -13,6 +13,7 @@ import {
   isEcosystemConfigured,
   onAuthStateChange,
   parseEcosystemQrPayload,
+  refreshAccessToken,
   removeUserServer,
   serverFetch,
   signIn,
@@ -31,6 +32,8 @@ import {
   type UserServer,
 } from '@pos/ecosystem-core';
 
+import { createPersistentEcosystemStorage } from './secureStorage';
+
 // Public Supabase client config (RLS-protected; overridable via VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY)
 const DEFAULT_SUPABASE_URL = 'https://uxbazomlsrvzqohlfylz.supabase.co';
 const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_g1BMoA8VwB8JWIwyNWzMnQ_u_ryhwui';
@@ -38,8 +41,8 @@ const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_g1BMoA8VwB8JWIwyNWzMnQ_
 let cachedAccessToken: string | null = null;
 let tokenSubscriptionInitialized = false;
 
-function ensureEcosystemInitialized(): void {
-  if (!isEcosystemConfigured()) {
+function ensureEcosystemInitialized(forceReinit = false): void {
+  if (forceReinit || !isEcosystemConfigured()) {
     const envUrl = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env
       ?.VITE_SUPABASE_URL;
     const envKey = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env
@@ -47,6 +50,7 @@ function ensureEcosystemInitialized(): void {
     initEcosystem({
       supabaseUrl: envUrl?.trim() || DEFAULT_SUPABASE_URL,
       supabaseAnonKey: envKey?.trim() || DEFAULT_SUPABASE_PUBLISHABLE_KEY,
+      storage: createPersistentEcosystemStorage(),
     });
   }
 }
@@ -57,7 +61,8 @@ export function initPowerOfSimpleEcosystem(): void {
   if (tokenSubscriptionInitialized) return;
   tokenSubscriptionInitialized = true;
 
-  ensureEcosystemInitialized();
+  // Re-initialize after initSecureStorage() has hydrated native Keystore/Keychain values
+  ensureEcosystemInitialized(true);
   if (!isEcosystemConfigured()) {
     return;
   }
@@ -98,6 +103,7 @@ export {
   isEcosystemConfigured,
   onAuthStateChange,
   parseEcosystemQrPayload,
+  refreshAccessToken,
   removeUserServer,
   serverFetch,
   signIn,

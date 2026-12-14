@@ -157,4 +157,18 @@ describe('api.ts auth, error, and offline handling', () => {
       (err: unknown) => err instanceof AgentUnreachableError && err.isTimeout
     );
   });
+
+  it('trims whitespace/trailing slashes on baseUrl & apiKey and appends token to fileRawUrl', () => {
+    const client = new AgentClient({
+      url: '  https://mybox.tail1234.ts.net///  ',
+      apiKey: '  secret_key_123  ',
+    });
+    assert.equal(client.baseUrl, 'https://mybox.tail1234.ts.net');
+    assert.equal(client.apiKey, 'secret_key_123');
+    const raw = client.fileRawUrl('/media/movie.mp4');
+    assert.equal(
+      raw,
+      'https://mybox.tail1234.ts.net/api/storage/raw?path=%2Fmedia%2Fmovie.mp4&token=secret_key_123'
+    );
+  });
 });

@@ -1,8 +1,10 @@
 import type { ServerProfile } from '../types';
 import {
   getCachedApiKey,
+  getCachedLastServerUrl,
   isUsingNativeSecretStore,
   SERVERS_STORAGE_KEY,
+  setCachedLastServerUrl,
   syncApiKeysToSecureStore,
 } from './secureStorage';
 
@@ -48,6 +50,14 @@ export function saveActiveServerId(id: string | null): void {
   } else {
     localStorage.removeItem(ACTIVE_ID_KEY);
   }
+}
+
+export function loadLastServerUrl(): string | null {
+  return getCachedLastServerUrl();
+}
+
+export function saveLastServerUrl(url: string | null): void {
+  setCachedLastServerUrl(url);
 }
 
 export interface ParsedPairingPayload extends Pick<ServerProfile, 'name' | 'url' | 'apiKey'> {

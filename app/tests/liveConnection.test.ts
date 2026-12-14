@@ -162,4 +162,47 @@ describe('liveConnection.ts exponential backoff and mobile lifecycle', () => {
       manager.stop();
     }
   });
+
+  it('resolves dynamic URL provider on every connect and reconnect for fresh auth tokens', () => {
+    const win = new FakeEventTarget() as FakeEventTarget & { navigator: { onLine: boolean } };
+    win.navigator = { onLine: true };
+    const doc = new FakeEventTarget() as FakeEventTarget & {
+      visibilityState: DocumentVisibilityState;
+    };
+    doc.visibilityState = 'visible';
+
+    let currentToken = 'tok_1';
+    const seenUrls: string[] = [];
+    const sockets: FakeWebSocket[] = [];
+
+    const manager = new LiveConnectionManager({
+      url: () => `wss://mybox.ts.net/api/events?token=${currentToken}`,
+      baseDelayMs: 20,
+      maxDelayMs: 100,
+      handshakeTimeoutMs: 50,
+      targetWindow: win as unknown as Window,
+      targetDocument: doc as unknown as Document,
+      createWebSocket: (resolvedUrl) => {
+        seenUrls.push(resolvedUrl);
+        const ws = new FakeWebSocket();
+        sockets.push(ws);
+        return ws;
+      },
+      onMessage: () => {},
+      onStatusChange: () => {},
+    });
+
+    try {
+      manager.start();
+      sockets[0].open();
+      currentToken = 'tok_2_refreshed';
+      win.emit('online');
+      assert.deepEqual(seenUrls, [
+        'wss://mybox.ts.net/api/events?token=tok_1',
+        'wss://mybox.ts.net/api/events?token=tok_2_refreshed',
+      ]);
+    } finally {
+      manager.stop();
+    }
+  });
 });

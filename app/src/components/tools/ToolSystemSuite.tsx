@@ -68,6 +68,14 @@ export function ToolSystemSuite({
       const res = await client.runToolSystemAction(serviceId, action, payload);
       onActionResult({ ok: res.ok, module: 'system', action, message: res.message, data: {} });
       await loadSystem();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'system',
+        action,
+        message: err instanceof Error ? err.message : `System action '${action}' failed.`,
+        data: {},
+      });
     } finally {
       setBusy(null);
     }

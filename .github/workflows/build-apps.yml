@@ -289,6 +289,10 @@ jobs:
         run: |
           APK_PATH=$(find app/src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
           echo "Found APK: $APK_PATH"
+          if [[ -z "$APK_PATH" ]]; then
+            echo "ERROR: No APK found under app/src-tauri/gen/android/app/build/outputs/apk"
+            exit 1
+          fi
           if [[ "$APK_PATH" == *"unsigned"* ]]; then
             if [[ -n "$ANDROID_KEYSTORE_BASE64" ]]; then
               echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/pos-release.keystore
@@ -305,14 +309,18 @@ jobs:
                 -storepass "$KS_PASS" -keypass "$KEY_PASS" \
                 -dname "CN=PowerOfSimple, O=SelfHosted, C=US"
             fi
-            "$ANDROID_HOME/build-tools/35.0.0/zipalign" -v 4 "$APK_PATH" /tmp/PowerOfSimple-aligned.apk
+            "$ANDROID_HOME/build-tools/35.0.0/zipalign" -P 16 -f -v 4 "$APK_PATH" /tmp/PowerOfSimple-aligned.apk
             "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
               --ks /tmp/pos-release.keystore --ks-key-alias "$KEY_ALIAS" \
               --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
               --out app/PowerOfSimple-android-arm64.apk /tmp/PowerOfSimple-aligned.apk
           else
             cp "$APK_PATH" app/PowerOfSimple-android-arm64.apk
           fi
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/PowerOfSimple-android-arm64.apk
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v7
@@ -451,6 +459,10 @@ jobs:
         run: |
           APK_PATH=$(find app/src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
           echo "Found Play test APK: $APK_PATH"
+          if [[ -z "$APK_PATH" ]]; then
+            echo "ERROR: No Play test APK found under app/src-tauri/gen/android/app/build/outputs/apk"
+            exit 1
+          fi
           if [[ "$APK_PATH" == *"unsigned"* ]]; then
             if [[ -n "$ANDROID_KEYSTORE_BASE64" ]]; then
               echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/play-test.keystore
@@ -466,14 +478,18 @@ jobs:
                 -storepass "$KS_PASS" -keypass "$KEY_PASS" \
                 -dname "CN=PowerOfSimple, O=SelfHosted, C=US"
             fi
-            "$ANDROID_HOME/build-tools/35.0.0/zipalign" -v 4 "$APK_PATH" /tmp/PowerOfSimple-play-aligned.apk
+            "$ANDROID_HOME/build-tools/35.0.0/zipalign" -P 16 -f -v 4 "$APK_PATH" /tmp/PowerOfSimple-play-aligned.apk
             "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
               --ks /tmp/play-test.keystore --ks-key-alias "$KEY_ALIAS" \
               --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
               --out app/PowerOfSimple-play-test.apk /tmp/PowerOfSimple-play-aligned.apk
           else
             cp "$APK_PATH" app/PowerOfSimple-play-test.apk
           fi
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/PowerOfSimple-play-test.apk
 
       - name: Upload Play-channel test APK
         uses: actions/upload-artifact@v7

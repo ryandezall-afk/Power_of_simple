@@ -8,6 +8,7 @@ import {
 import { getCachedSessionToken, setCachedSessionToken } from './secureStorage';
 import type {
   ActionResult,
+  AllowedUsersResponse,
   AuthStatusResponse,
   AuthUser,
   CapabilitiesResponse,
@@ -171,8 +172,9 @@ export class AgentClient {
   private apiKey: string;
 
   constructor(server: Pick<ServerProfile, 'url' | 'apiKey'>) {
-    this.baseUrl = server.url.replace(/\/+$/, '');
-    this.apiKey = server.apiKey;
+    const trimmed = server.url.trim();
+    this.baseUrl = trimmed.startsWith('demo://') ? trimmed : normalizeAgentUrl(trimmed) || trimmed.replace(/\/+$/, '');
+    this.apiKey = server.apiKey.trim();
   }
 
   static subscribeReachability(listener: ReachabilityListener): () => void {
@@ -194,9 +196,14 @@ export class AgentClient {
     return JSON.parse(bodyText) as { server_name: string; api_key: string };
   }
 
-  private async request<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
+  private async request<T>(
+    path: string,
+    init?: RequestInit & { timeoutMs?: number },
+    allowAuthRetry = true
+  ): Promise<T> {
     const headers = new Headers(init?.headers);
     let ecosystemToken = getCachedEcosystemAccessToken();
+    let usedSupabaseToken = false;
     if (!headers.has('Authorization') && isEcosystemConfigured()) {
       const freshToken = await getAccessToken().catch(() => null);
       if (freshToken) {
@@ -207,6 +214,7 @@ export class AgentClient {
     if (!headers.has('Authorization')) {
       if (ecosystemToken) {
         headers.set('Authorization', `Bearer ${ecosystemToken}`);
+        usedSupabaseToken = true;
       } else if (this.apiKey) {
         headers.set('Authorization', `Bearer ${this.apiKey}`);
       }
@@ -260,6 +268,16 @@ export class AgentClient {
 
     notifyReachability(this.baseUrl, true);
 
+    if (resp.status === 401 && allowAuthRetry && usedSupabaseToken && isEcosystemConfigured()) {
+      const refreshed = await getAccessToken({ forceRefresh: true }).catch(() => null);
+      if (refreshed && refreshed !== ecosystemToken) {
+        setCachedEcosystemAccessToken(refreshed);
+        const retryHeaders = new Headers(init?.headers);
+        retryHeaders.set('Authorization', `Bearer ${refreshed}`);
+        return this.request<T>(path, { ...init, headers: retryHeaders }, false);
+      }
+    }
+
     if (!resp.ok) {
       const rawDetail = rawBody || resp.statusText;
       let detail = rawDetail;
@@ -301,6 +319,23 @@ export class AgentClient {
     return this.request('/api/auth/claim', {
       method: 'POST',
       body: JSON.stringify({}),
+    });
+  }
+
+  listAllowedUsers(): Promise<AllowedUsersResponse> {
+    return this.request('/api/auth/allowed-users');
+  }
+
+  addAllowedUser(userId: string): Promise<{ ok: boolean } & AllowedUsersResponse> {
+    return this.request('/api/auth/allowed-users', {
+      method: 'POST',
+      body: JSON.stringify({ user_id: userId.trim() }),
+    });
+  }
+
+  removeAllowedUser(userId: string): Promise<{ ok: boolean } & AllowedUsersResponse> {
+    return this.request(`/api/auth/allowed-users/${encodeURIComponent(userId.trim())}`, {
+      method: 'DELETE',
     });
   }
 
@@ -421,7 +456,8 @@ export class AgentClient {
   }
 
   fileRawUrl(path: string): string {
-    return `${this.baseUrl}/api/storage/raw?path=${encodeURIComponent(path)}&token=${encodeURIComponent(this.apiKey)}`;
+    const token = getCachedEcosystemAccessToken() || this.apiKey;
+    return `${this.baseUrl}/api/storage/raw?path=${encodeURIComponent(path)}&token=${encodeURIComponent(token)}`;
   }
 
   downloadsCleanupPreview(path?: string): Promise<DownloadsCleanupPreview> {

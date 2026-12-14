@@ -7,6 +7,7 @@ import {
   Download,
   HardDrive,
   LayoutDashboard,
+  Loader2,
   LogIn,
   LogOut,
   Pencil,
@@ -27,11 +28,22 @@ import { DemoAgentClient } from './lib/demoClient';
 import {
   generateId,
   loadActiveServerId,
+  loadLastServerUrl,
   loadServers,
   parsePairingPayload,
   saveActiveServerId,
+  saveLastServerUrl,
   saveServers,
 } from './lib/storage';
+import {
+  createDemoServerProfile,
+  DEMO_SERVER_URL,
+  determineLandingStage,
+  exitDemoServerList,
+  resolvePostLoginServers,
+  type OnboardingMode,
+  type WizardStep,
+} from './lib/onboarding';
 import { useTheme, type ThemePreference } from './lib/theme';
 import { applyTextSize, saveTextSize, type TextSizePreference } from './lib/textSize';
 import {
@@ -69,8 +81,8 @@ import type {
   ServerProfile,
 } from './types';
 import { PairingModal } from './components/modals/PairingModal';
-import { LazyQrScannerModal } from './components/modals/LazyQrScannerModal';
-import { SetupWizard } from './components/ui/SetupWizard';
+import { ConfirmModal } from './components/ui/ConfirmModal';
+import { WelcomeOnboardingView } from './components/views/WelcomeOnboardingView';
 import type { SettingsSection } from './components/views/SettingsView';
 
 const SettingsView = lazy(() =>
@@ -102,6 +114,16 @@ const MODULE_SHORT_LABELS: Record<string, string> = {
 export function App() {
   const { preference: themePreference, setPreference: setThemePreferenceLocal, resolvedTheme } = useTheme();
   const [ecosystemSession, setEcosystemSession] = useState<EcosystemSession | null>(null);
+  const [sessionBootstrapping, setSessionBootstrapping] = useState<boolean>(() =>
+    isEcosystemConfigured()
+  );
+  const [discoveringServers, setDiscoveringServers] = useState(false);
+  const [onboardingStart, setOnboardingStart] = useState<{
+    mode: OnboardingMode;
+    step: WizardStep;
+    nonce: number;
+  }>({ mode: 'welcome', step: 1, nonce: 0 });
+  const [demoBannerDismissed, setDemoBannerDismissed] = useState(false);
   const [authCallbackState, setAuthCallbackState] = useState<'idle' | 'processing' | 'error'>(() => {
     if (typeof window === 'undefined') return 'idle';
     const { search, hash } = window.location;
@@ -125,13 +147,19 @@ export function App() {
     const saved = loadActiveServerId();
     const list = loadServers();
     if (saved && list.some((s) => s.id === saved)) return saved;
+    const lastUrl = loadLastServerUrl();
+    if (lastUrl) {
+      const normalizedLast = normalizeAgentUrl(lastUrl);
+      const matched = list.find((s) => s.url !== DEMO_SERVER_URL && normalizeAgentUrl(s.url) === normalizedLast);
+      if (matched) return matched.id;
+    }
     return list[0]?.id ?? null;
   });
 
   const [pairingOpen, setPairingOpen] = useState(false);
-  const [welcomeScannerOpen, setWelcomeScannerOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
   const [editingServer, setEditingServer] = useState<ServerProfile | null>(null);
+  const [confirmRemoveServer, setConfirmRemoveServer] = useState<ServerProfile | null>(null);
   const [mobileServerMenuOpen, setMobileServerMenuOpen] = useState(false);
   const [authState, setAuthState] = useState<AuthStatusResponse | null>(null);
   const [serverClaimStatus, setServerClaimStatus] = useState<{
@@ -209,52 +237,78 @@ export function App() {
     initPowerOfSimpleEcosystem();
     if (!isEcosystemConfigured()) {
       setAuthCallbackState('idle');
+      setSessionBootstrapping(false);
       return;
     }
 
     let cancelled = false;
     void (async () => {
       try {
-        const cb = await handleAuthCallbackFromUrl();
-        if (cancelled) return;
-        if (cb.handled) {
-          if (cb.error) {
-            setAuthCallbackError(cb.error);
-            setAuthCallbackState('error');
-          } else if (cb.session) {
-            setCachedEcosystemAccessToken(cb.session.access_token);
-            setEcosystemSession(cb.session);
-            setRetryNonce((n) => n + 1);
-            setAuthCallbackState('idle');
-            showToast({
-              ok: true,
-              module: 'auth',
-              action: 'ecosystem_confirmed',
-              message: 'Account confirmed — signed in.',
-              data: {},
-            });
-          } else {
-            setAuthCallbackState('idle');
+        try {
+          const cb = await handleAuthCallbackFromUrl();
+          if (cancelled) return;
+          if (cb.handled) {
+            if (cb.error) {
+              setAuthCallbackError(cb.error);
+              setAuthCallbackState('error');
+            } else if (cb.session) {
+              setCachedEcosystemAccessToken(cb.session.access_token);
+              setEcosystemSession(cb.session);
+              setRetryNonce((n) => n + 1);
+              setAuthCallbackState('idle');
+              showToast({
+                ok: true,
+                module: 'auth',
+                action: 'ecosystem_confirmed',
+                message: 'Account confirmed — signed in.',
+                data: {},
+              });
+            } else {
+              setAuthCallbackState('idle');
+            }
+            return;
           }
-          return;
+        } catch (err) {
+          if (!cancelled && authCallbackState === 'processing') {
+            setAuthCallbackError(
+              err instanceof Error ? err.message : 'Unable to complete email confirmation.'
+            );
+            setAuthCallbackState('error');
+            return;
+          }
         }
-      } catch (err) {
-        if (!cancelled && authCallbackState === 'processing') {
-          setAuthCallbackError(
-            err instanceof Error ? err.message : 'Unable to complete email confirmation.'
-          );
-          setAuthCallbackState('error');
-          return;
-        }
-      }
 
-      const session = await getSession().catch(() => null);
-      if (cancelled) return;
-      setCachedEcosystemAccessToken(session?.access_token ?? null);
-      setEcosystemSession(session);
-      setAuthCallbackState('idle');
-      if (session) {
-        setRetryNonce((n) => n + 1);
+        const session = await getSession().catch(() => null);
+        if (cancelled) return;
+        setCachedEcosystemAccessToken(session?.access_token ?? null);
+        setEcosystemSession(session);
+        setAuthCallbackState('idle');
+        if (session) {
+          // If WebView storage lost server list during an app update but native store kept lastServerUrl,
+          // restore it immediately so returning users reconnect seamlessly without seeing Welcome.
+          const persistedLastUrl = loadLastServerUrl();
+          if (persistedLastUrl) {
+            const normalizedLast = normalizeAgentUrl(persistedLastUrl);
+            setServers((prev) => {
+              const realPrev = prev.filter((s) => s.url !== DEMO_SERVER_URL);
+              if (realPrev.length > 0) return prev;
+              const restored: ServerProfile = {
+                id: generateId(),
+                name: 'Home Server',
+                url: normalizedLast,
+                apiKey: '',
+                createdAt: Date.now(),
+              };
+              setActiveId(restored.id);
+              return [restored];
+            });
+          }
+          setRetryNonce((n) => n + 1);
+        }
+      } finally {
+        if (!cancelled) {
+          setSessionBootstrapping(false);
+        }
       }
     })();
 
@@ -272,7 +326,10 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!ecosystemSession) return;
+    if (!ecosystemSession) {
+      setDiscoveringServers(false);
+      return;
+    }
     let cancelled = false;
 
     // 1. Pull shared profile preferences (theme + text size) across apps
@@ -300,41 +357,28 @@ export function App() {
       .catch(() => {});
 
     // 2. Discover linked Home Servers from user_servers (and publish local active server if not in cloud yet)
+    const hasRealLocal = servers.some((s) => s.url !== DEMO_SERVER_URL);
+    if (!hasRealLocal) {
+      setDiscoveringServers(true);
+    }
+
     void getLinkedServers()
       .then((remoteServers) => {
         if (cancelled) return;
-        const currentReal = servers.find((s) => s.id === activeId && s.url !== 'demo://local');
+        const currentReal = servers.find((s) => s.id === activeId && s.url !== DEMO_SERVER_URL);
         if (remoteServers.length > 0) {
-          let discoveredPrimaryId: string | null = null;
-          let shouldSwitchActive = false;
-          setServers((prev) => {
-            const next = [...prev.filter((s) => s.url !== 'demo://local')];
-            for (const remote of remoteServers) {
-              const cleanRemote = normalizeAgentUrl(remote.server_url);
-              const existing = next.find((s) => normalizeAgentUrl(s.url) === cleanRemote);
-              if (!existing) {
-                const created: ServerProfile = {
-                  id: generateId(),
-                  name: remote.server_name || 'My Home Server',
-                  url: cleanRemote,
-                  apiKey: '',
-                  createdAt: Date.now(),
-                };
-                next.push(created);
-                if (!discoveredPrimaryId || remote.is_primary) {
-                  discoveredPrimaryId = created.id;
-                }
-              } else if (remote.is_primary || !discoveredPrimaryId) {
-                discoveredPrimaryId = existing.id;
-              }
-            }
-            if (!activeId || !next.some((s) => s.id === activeId)) {
-              shouldSwitchActive = true;
-            }
-            return next;
+          const resolved = resolvePostLoginServers({
+            remoteServers,
+            localServers: servers,
+            activeServerId: activeId,
+            lastServerUrl: loadLastServerUrl(),
           });
-          if (shouldSwitchActive && discoveredPrimaryId) {
-            setActiveId(discoveredPrimaryId);
+          setServers(resolved.servers);
+          if (resolved.activeServerId) {
+            setActiveId(resolved.activeServerId);
+          }
+          if (resolved.activeServer) {
+            saveLastServerUrl(resolved.activeServer.url);
           }
           // If the user is already connected to a real local server not yet in user_servers, link it too
           if (currentReal) {
@@ -356,9 +400,17 @@ export function App() {
             server_url: normalizeAgentUrl(currentReal.url),
             is_primary: true,
           }).catch(() => {});
+        } else {
+          // Account has no linked servers yet — route straight to Step 2 of the guided setup wizard
+          setOnboardingStart((prev) => ({ mode: 'wizard', step: 2, nonce: prev.nonce + 1 }));
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) {
+          setDiscoveringServers(false);
+        }
+      });
 
     return () => {
       cancelled = true;
@@ -384,7 +436,10 @@ export function App() {
 
   useEffect(() => {
     saveActiveServerId(activeId);
-  }, [activeId]);
+    if (activeServer && activeServer.url !== DEMO_SERVER_URL) {
+      saveLastServerUrl(normalizeAgentUrl(activeServer.url) || activeServer.url);
+    }
+  }, [activeId, activeServer]);
 
   useEffect(() => {
     if (servers.length > 0) return;
@@ -409,7 +464,7 @@ export function App() {
       setServerUnreachable(false);
       return;
     }
-    const targetBase = activeServer.url.replace(/\/+$/, '');
+    const targetBase = normalizeAgentUrl(activeServer.url) || activeServer.url.trim().replace(/\/+$/, '');
     return AgentClient.subscribeReachability((baseUrl, reachable) => {
       if (baseUrl === targetBase) {
         setServerUnreachable(!reachable);
@@ -527,12 +582,19 @@ export function App() {
   }, [client, retryNonce]);
 
   useEffect(() => {
+    setLiveDownloads(null);
+    setLiveSystem(null);
+    setLiveEvents([]);
     if (!client || isDemo) {
       setWsConnected(isDemo);
       return;
     }
+    if (!authState?.authenticated) {
+      setWsConnected(false);
+      return;
+    }
     const manager = new LiveConnectionManager({
-      url: client.eventsWebSocketUrl(),
+      url: () => client.eventsWebSocketUrl(),
       onStatusChange: (connected) => setWsConnected(connected),
       onRefreshNeeded: () => setRetryNonce((n) => n + 1),
       onMessage: (raw) => {
@@ -558,27 +620,113 @@ export function App() {
     return () => {
       manager.stop();
     };
-  }, [client, isDemo]);
+  }, [client, isDemo, authState?.authenticated, ecosystemSession?.access_token]);
 
   const showToast = (res: ActionResult) => {
     setToast({ ok: res.ok, msg: res.message });
     window.setTimeout(() => setToast(null), 3500);
   };
 
+  const handleSignOut = async () => {
+    if (ecosystemSession) {
+      await ecosystemSignOut().catch(() => {});
+    }
+    setCachedEcosystemAccessToken(null);
+    setEcosystemSession(null);
+    if (client && !isDemo) {
+      await client.authLogout().catch(() => {});
+    }
+    setWsConnected(false);
+    setCaps(null);
+    setLiveDownloads(null);
+    setLiveSystem(null);
+    setLiveEvents([]);
+    setConnError(null);
+    setActiveTab('overview');
+    setOnboardingStart((prev) => ({ mode: 'welcome', step: 1, nonce: prev.nonce + 1 }));
+    setAuthState((prev) =>
+      prev ? { ...prev, authenticated: false, user: null, access_denied: false, detail: null } : null
+    );
+  };
+
+  const handleEcosystemSessionReady = async (
+    session: EcosystemSession,
+    opts?: { fromWizard?: boolean }
+  ): Promise<'home' | 'wizard_step_2'> => {
+    setCachedEcosystemAccessToken(session.access_token);
+    setEcosystemSession(session);
+
+    if (opts?.fromWizard) {
+      return 'wizard_step_2';
+    }
+
+    let remoteServers: Awaited<ReturnType<typeof getLinkedServers>> = [];
+    try {
+      remoteServers = await getLinkedServers();
+    } catch {
+      remoteServers = [];
+    }
+
+    const resolved = resolvePostLoginServers({
+      remoteServers,
+      localServers: servers,
+      activeServerId: activeId,
+      lastServerUrl: loadLastServerUrl(),
+    });
+
+    if (resolved.route === 'home' && resolved.activeServer && resolved.activeServerId) {
+      setServers(resolved.servers);
+      setActiveId(resolved.activeServerId);
+      saveLastServerUrl(resolved.activeServer.url);
+      setActiveTab('overview');
+      setConnError(null);
+
+      // Verify reachability right away so the user gets immediate feedback on reconnect
+      const probe = new AgentClient(resolved.activeServer);
+      try {
+        await probe.health();
+        setServerUnreachable(false);
+        showToast({
+          ok: true,
+          module: 'auth',
+          action: 'auto_reconnect',
+          message: `Reconnected to ${resolved.activeServer.name}.`,
+          data: {},
+        });
+      } catch {
+        setServerUnreachable(true);
+      }
+
+      setRetryNonce((n) => n + 1);
+      return 'home';
+    }
+
+    setOnboardingStart((prev) => ({ mode: 'wizard', step: 2, nonce: prev.nonce + 1 }));
+    return 'wizard_step_2';
+  };
+
   const handleSaveServer = (profile: ServerProfile) => {
     const isReal = profile.url !== 'demo://local';
+    const normalizedProfile: ServerProfile = isReal
+      ? {
+          ...profile,
+          name: profile.name.trim() || 'Home Server',
+          url: normalizeAgentUrl(profile.url) || profile.url.trim().replace(/\/+$/, ''),
+          apiKey: profile.apiKey.trim(),
+        }
+      : profile;
     setServers((prev) => {
       const cleaned = isReal ? prev.filter((s) => s.url !== 'demo://local') : prev;
-      const exists = cleaned.some((s) => s.id === profile.id);
+      const exists = cleaned.some((s) => s.id === normalizedProfile.id);
       return exists
-        ? cleaned.map((s) => (s.id === profile.id ? profile : s))
-        : [...cleaned, profile];
+        ? cleaned.map((s) => (s.id === normalizedProfile.id ? normalizedProfile : s))
+        : [...cleaned, normalizedProfile];
     });
-    setActiveId(profile.id);
+    setActiveId(normalizedProfile.id);
     if (isReal && ecosystemSession) {
       void upsertUserServer({
-        server_name: profile.name,
-        server_url: profile.url,
+        server_name: normalizedProfile.name,
+        server_url: normalizedProfile.url,
         is_primary: true,
       }).catch(() => {});
     }
@@ -589,9 +737,9 @@ export function App() {
     const ecoQr = parseEcosystemQrPayload(rawPayload);
     if (ecoQr) {
       const { session, user } = await claimQrSignInSession(rawPayload);
-      setCachedEcosystemAccessToken(session?.access_token ?? null);
-      setEcosystemSession(session);
-      setRetryNonce((n) => n + 1);
+      if (session) {
+        await handleEcosystemSessionReady(session, { fromWizard: false });
+      }
       showToast({
         ok: true,
         module: 'auth',
@@ -661,26 +809,22 @@ export function App() {
   };
 
   const handleExitDemo = () => {
-    const realServers = servers.filter((s) => s.url !== 'demo://local');
+    const { servers: realServers, remainingRealServer } = exitDemoServerList(servers);
     setServers(realServers);
-    if (realServers.length > 0) {
-      setActiveId(realServers[0].id);
+    setDemoBannerDismissed(false);
+    setActiveTab('overview');
+    if (ecosystemSession && remainingRealServer) {
+      setActiveId(remainingRealServer.id);
     } else {
       setActiveId(null);
-      setEditingServer(null);
-      setPairingOpen(true);
+      setOnboardingStart((prev) => ({ mode: 'welcome', step: 1, nonce: prev.nonce + 1 }));
     }
   };
 
   const handleActivateDemo = () => {
-    const demoProfile: ServerProfile = {
-      id: 'demo-server',
-      name: 'Home Server (Demo)',
-      url: 'demo://local',
-      apiKey: 'demo',
-      createdAt: Date.now(),
-    };
-    handleSaveServer(demoProfile);
+    setDemoBannerDismissed(false);
+    setActiveTab('overview');
+    handleSaveServer(createDemoServerProfile());
   };
 
   const handleClaimServer = async () => {
@@ -827,6 +971,104 @@ export function App() {
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
+  const landingStage = determineLandingStage({
+    sessionBootstrapping,
+    isDemo,
+    hasEcosystemSession: Boolean(ecosystemSession),
+    hasActiveServer: Boolean(activeServer),
+    legacyAuthenticated: Boolean(authState?.authenticated),
+  });
+
+  if (authCallbackState !== 'idle' || landingStage === 'bootstrapping' || landingStage === 'onboarding') {
+    return (
+      <div className="neon-bg min-h-dvh text-ng-primary">
+        <main className="mx-auto flex min-h-dvh w-full max-w-3xl flex-col justify-center px-4 py-8">
+          {authCallbackState !== 'idle' ? (
+            <div className="flex min-h-[70vh] items-center justify-center p-4">
+              <div className="glass-modal w-full max-w-md rounded-3xl p-7 text-center">
+                <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-[#8B5CF6]/25 to-[#00F0FF]/20 text-[#8B5CF6] shadow-[0_0_24px_rgba(139,92,246,0.3)] dark:text-[#00F0FF]">
+                  {authCallbackState === 'error' ? (
+                    <Shield className="h-7 w-7 text-[#FF2A85]" />
+                  ) : (
+                    <CheckCircle2 className="h-7 w-7 animate-pulse text-emerald-400" />
+                  )}
+                </div>
+                <h2 className="text-lg font-bold tracking-tight text-ng-primary">
+                  {authCallbackState === 'error'
+                    ? 'Confirmation Link Issue'
+                    : 'Account confirmed — signing you in...'}
+                </h2>
+                <p className="mt-2 text-xs leading-relaxed text-ng-secondary">
+                  {authCallbackState === 'error'
+                    ? authCallbackError || 'The confirmation link may have expired or already been used.'
+                    : 'Securing your Power of Simple Ecosystem session and syncing your Home Server.'}
+                </p>
+                {authCallbackState === 'error' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthCallbackError(null);
+                      setAuthCallbackState('idle');
+                    }}
+                    className="btn-neon mt-5 w-full rounded-xl py-2.5 text-sm font-semibold"
+                  >
+                    Continue to Sign In
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : landingStage === 'bootstrapping' ? (
+            <div className="flex min-h-[70vh] items-center justify-center p-4">
+              <div className="glass-modal w-full max-w-sm rounded-3xl p-8 text-center">
+                <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-[#8B5CF6]/25 to-[#00F0FF]/20 p-1.5 shadow-[0_0_28px_rgba(139,92,246,0.35)]">
+                  <img src="/logo.png" alt="Power of Simple" className="h-full w-full rounded-xl" />
+                </div>
+                <div className="inline-flex items-center gap-2 text-sm font-semibold text-ng-primary">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#8B5CF6] dark:text-[#00F0FF]" />
+                  Restoring your session...
+                </div>
+                <p className="mt-1.5 text-xs text-ng-secondary">
+                  Checking your saved account and Home Server connection.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <WelcomeOnboardingView
+              key={onboardingStart.nonce}
+              initialMode={ecosystemSession ? 'wizard' : onboardingStart.mode}
+              initialWizardStep={ecosystemSession ? 2 : onboardingStart.step}
+              ecosystemSession={ecosystemSession}
+              discoveringServers={discoveringServers}
+              onEcosystemSessionReady={handleEcosystemSessionReady}
+              onQrSignIn={handleQrScanSignIn}
+              onActivateDemo={handleActivateDemo}
+              onServerLinked={(profile) => {
+                handleSaveServer(profile);
+                saveLastServerUrl(profile.url);
+                setActiveTab('overview');
+                setRetryNonce((n) => n + 1);
+              }}
+              onSignOut={handleSignOut}
+              onActionResult={showToast}
+            />
+          )}
+        </main>
+
+        {toast && (
+          <div
+            className={`glass-modal safe-toast-bottom fixed right-4 z-50 rounded-xl px-4 py-2.5 text-xs font-medium md:right-5 ${
+              toast.ok
+                ? 'border-emerald-500/40 text-emerald-700 shadow-[0_0_20px_rgba(16,185,129,0.25)] dark:text-emerald-300'
+                : 'border-[#FF2A85]/45 text-[#FF2A85] shadow-[0_0_20px_rgba(255,42,133,0.28)]'
+            }`}
+          >
+            {toast.msg}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="neon-bg flex min-h-dvh flex-col text-ng-primary md:flex-row">
       {/* ==================== MOBILE TOP BAR (< md) ==================== */}
@@ -944,7 +1186,11 @@ export function App() {
                       <Pencil className="h-3.5 w-3.5" />
                     </button>
                     <button
-                      onClick={() => handleDeleteServer(s.id)}
+                      type="button"
+                      onClick={() => {
+                        setMobileServerMenuOpen(false);
+                        setConfirmRemoveServer(s);
+                      }}
                       className="rounded-lg p-1.5 text-ng-muted hover:text-[#FF2A85]"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -1058,7 +1304,8 @@ export function App() {
                       <Pencil className="h-3 w-3" />
                     </button>
                     <button
-                      onClick={() => handleDeleteServer(s.id)}
+                      type="button"
+                      onClick={() => setConfirmRemoveServer(s)}
                       className="rounded-lg p-1 text-ng-muted hover:bg-[#FF2A85]/15 hover:text-[#FF2A85]"
                     >
                       <Trash2 className="h-3 w-3" />
@@ -1120,17 +1367,8 @@ export function App() {
                 </div>
               </div>
               <button
-                onClick={async () => {
-                  if (ecosystemSession) {
-                    await ecosystemSignOut().catch(() => {});
-                    setCachedEcosystemAccessToken(null);
-                    setEcosystemSession(null);
-                  }
-                  if (client) await client.authLogout().catch(() => {});
-                  setAuthState((prev) =>
-                    prev ? { ...prev, authenticated: false, user: null } : null
-                  );
-                }}
+                type="button"
+                onClick={() => void handleSignOut()}
                 title="Sign out"
                 className="rounded-lg p-1.5 text-ng-muted transition hover:bg-[#FF2A85]/15 hover:text-[#FF2A85]"
               >
@@ -1163,27 +1401,55 @@ export function App() {
       <main className="safe-main-pb min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
         <div className="mx-auto w-full max-w-7xl">
           {isDemo && (
-            <div className="glass-panel mb-5 flex flex-col gap-3 rounded-2xl border-amber-500/40 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex min-w-0 items-center gap-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-500 dark:text-amber-400">
-                  <Sparkles className="h-4 w-4" />
+            demoBannerDismissed ? (
+              <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-400">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Demo Mode • Simulated Data
+                </span>
+                <button
+                  type="button"
+                  onClick={handleExitDemo}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B5CF6] hover:underline dark:text-[#00F0FF]"
+                >
+                  <LogIn className="h-3 w-3" />
+                  Sign In / Connect Server
+                </button>
+              </div>
+            ) : (
+              <div className="glass-panel mb-5 flex flex-col gap-3 rounded-2xl border-amber-500/40 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-500 dark:text-amber-400">
+                    <Sparkles className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-ng-primary">Demo Mode • Simulated Data</p>
+                    <p className="text-[11px] text-ng-secondary">
+                      Exploring isolated sample telemetry. Write actions are simulated locally.
+                    </p>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-ng-primary">Demo Mode Active</p>
-                  <p className="text-[11px] text-ng-secondary">
-                    Exploring sample data. Exit demo to pair and sign into your real server.
-                  </p>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExitDemo}
+                    className="btn-neon inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+                  >
+                    <LogIn className="h-3.5 w-3.5" />
+                    Sign In / Connect Server
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDemoBannerDismissed(true)}
+                    title="Minimize demo banner"
+                    aria-label="Minimize demo banner"
+                    className="btn-glass rounded-lg p-1.5 text-ng-muted hover:text-ng-primary"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={handleExitDemo}
-                className="btn-neon inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
-              >
-                <LogIn className="h-3.5 w-3.5" />
-                Exit Demo & Sign In
-              </button>
-            </div>
+            )
           )}
 
           {canSelfUpdate && updateInfo?.hasUpdate && !updateDismissed && (
@@ -1251,41 +1517,7 @@ export function App() {
             </div>
           )}
 
-          {authCallbackState !== 'idle' ? (
-            <div className="flex min-h-[70vh] items-center justify-center p-4">
-              <div className="glass-modal w-full max-w-md rounded-3xl p-7 text-center">
-                <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-[#8B5CF6]/25 to-[#00F0FF]/20 text-[#8B5CF6] shadow-[0_0_24px_rgba(139,92,246,0.3)] dark:text-[#00F0FF]">
-                  {authCallbackState === 'error' ? (
-                    <Shield className="h-7 w-7 text-[#FF2A85]" />
-                  ) : (
-                    <CheckCircle2 className="h-7 w-7 animate-pulse text-emerald-400" />
-                  )}
-                </div>
-                <h2 className="text-lg font-bold tracking-tight text-ng-primary">
-                  {authCallbackState === 'error'
-                    ? 'Confirmation Link Issue'
-                    : 'Account confirmed — signing you in...'}
-                </h2>
-                <p className="mt-2 text-xs leading-relaxed text-ng-secondary">
-                  {authCallbackState === 'error'
-                    ? authCallbackError || 'The confirmation link may have expired or already been used.'
-                    : 'Securing your Power of Simple Ecosystem session and syncing your Home Server.'}
-                </p>
-                {authCallbackState === 'error' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthCallbackError(null);
-                      setAuthCallbackState('idle');
-                    }}
-                    className="btn-neon mt-5 w-full rounded-xl py-2.5 text-sm font-semibold"
-                  >
-                    Continue to Sign In
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : activeTab === 'settings' ? (
+          {activeTab === 'settings' ? (
             <Suspense fallback={<div className="py-12 text-center text-sm text-[#94A3B8]">Loading Settings...</div>}>
               <SettingsView
                 initialSection={settingsSection}
@@ -1308,7 +1540,11 @@ export function App() {
                 authUser={authState?.authenticated ? authState.user : null}
                 ecosystemSession={ecosystemSession}
                 onEcosystemSessionChange={(nextSession) => {
-                  setCachedEcosystemAccessToken(nextSession?.access_token ?? null);
+                  if (!nextSession) {
+                    void handleSignOut();
+                    return;
+                  }
+                  setCachedEcosystemAccessToken(nextSession.access_token);
                   setEcosystemSession(nextSession);
                   setRetryNonce((n) => n + 1);
                 }}
@@ -1327,14 +1563,23 @@ export function App() {
               />
             </Suspense>
           ) : !activeServer ? (
-            <SetupWizard
-              onComplete={handleSaveServer}
+            <WelcomeOnboardingView
+              key={onboardingStart.nonce}
+              initialMode={ecosystemSession ? 'wizard' : onboardingStart.mode}
+              initialWizardStep={ecosystemSession ? 2 : onboardingStart.step}
+              ecosystemSession={ecosystemSession}
+              discoveringServers={discoveringServers}
+              onEcosystemSessionReady={handleEcosystemSessionReady}
               onQrSignIn={handleQrScanSignIn}
               onActivateDemo={handleActivateDemo}
-              onSkipToManual={() => {
-                setEditingServer(null);
-                setPairingOpen(true);
+              onServerLinked={(profile) => {
+                handleSaveServer(profile);
+                saveLastServerUrl(profile.url);
+                setActiveTab('overview');
+                setRetryNonce((n) => n + 1);
               }}
+              onSignOut={handleSignOut}
+              onActionResult={showToast}
             />
           ) : !isDemo &&
             serverClaimStatus &&
@@ -1385,6 +1630,40 @@ export function App() {
                 onQrSignIn={handleQrScanSignIn}
               />
             )
+          ) : client && authState && authState.access_denied && ecosystemSession && !isDemo ? (
+            <div className="flex min-h-[70vh] items-center justify-center p-4">
+              <div className="glass-modal w-full max-w-md rounded-3xl p-7 text-center">
+                <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#FF2A85]/15 text-[#FF2A85]">
+                  <Shield className="h-7 w-7" />
+                </div>
+                <h2 className="text-lg font-bold tracking-tight text-ng-primary">
+                  Account Not Authorized
+                </h2>
+                <p className="mt-2 text-xs leading-relaxed text-ng-secondary">
+                  {authState.detail ||
+                    `Signed in as ${ecosystemSession.user?.email || ecosystemSession.user?.id}, which is not authorized on ${activeServer.name}. Ask the server owner to add your user ID in Settings → Servers → Allowed Users.`}
+                </p>
+                <p className="glass-well mt-3 break-all rounded-xl px-3 py-2 font-mono text-[11px] text-ng-muted">
+                  Your User ID: {ecosystemSession.user?.id}
+                </p>
+                <div className="mt-5 flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRetryNonce((n) => n + 1)}
+                    className="btn-glass w-full rounded-xl py-2.5 text-xs font-semibold"
+                  >
+                    Retry Access Check
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSignOut()}
+                    className="btn-neon-magenta w-full rounded-xl py-2.5 text-xs font-semibold"
+                  >
+                    Sign Out &amp; Switch Account
+                  </button>
+                </div>
+              </div>
+            </div>
           ) : client && authState && !authState.authenticated && !isDemo ? (
             <LoginView
               serverName={activeServer.name}
@@ -1559,24 +1838,23 @@ export function App() {
         onQrSignIn={handleQrScanSignIn}
       />
 
-      <LazyQrScannerModal
-        open={welcomeScannerOpen}
-        title="Scan Sign-In QR Code"
-        subtitle="Pair your server and sign in automatically from an already signed-in device."
-        onClose={() => setWelcomeScannerOpen(false)}
-        onScan={async (payload) => {
-          setWelcomeScannerOpen(false);
-          try {
-            await handleQrScanSignIn(payload);
-          } catch (err) {
-            showToast({
-              ok: false,
-              module: 'auth',
-              action: 'qr_login',
-              message: err instanceof Error ? err.message : 'QR sign-in failed',
-              data: {},
-            });
-          }
+      <ConfirmModal
+        open={Boolean(confirmRemoveServer)}
+        title="Remove Server Profile"
+        description={
+          <>
+            Remove <strong className="text-ng-primary">{confirmRemoveServer?.name}</strong> from
+            your saved servers?
+          </>
+        }
+        target={confirmRemoveServer ? `${confirmRemoveServer.name} (${confirmRemoveServer.url})` : undefined}
+        confirmLabel="Remove Server"
+        busyLabel="Removing..."
+        onCancel={() => setConfirmRemoveServer(null)}
+        onConfirm={() => {
+          if (!confirmRemoveServer) return;
+          handleDeleteServer(confirmRemoveServer.id);
+          setConfirmRemoveServer(null);
         }}
       />
     </div>

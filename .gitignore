@@ -22,11 +22,13 @@ Thumbs.db
 
 # Local secrets / personal configs
 .env
+.env.local
 .env.*
 !.env.example
 custom_services.yaml
 owner.json
 server_owner.json
+data/server_owner.json
 agent/data/
 agent.db
 *.key

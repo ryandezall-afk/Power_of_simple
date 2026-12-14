@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 export type TextSizePreference = 'system' | 'small' | 'default' | 'large' | 'xlarge';
 
 const TEXT_SIZE_STORAGE_KEY = 'pos.textSize.v1';
 const VALID: TextSizePreference[] = ['system', 'small', 'default', 'large', 'xlarge'];
+const listeners = new Set<(pref: TextSizePreference) => void>();
 
 export function loadTextSize(): TextSizePreference {
   try {
@@ -28,10 +29,23 @@ export function saveTextSize(pref: TextSizePreference): void {
   } catch {
     // ignore storage errors
   }
+  for (const listener of listeners) {
+    try {
+      listener(pref);
+    } catch {
+      // ignore listener errors
+    }
+  }
 }
 
 export function useTextSize() {
   const [preference, setPreferenceState] = useState<TextSizePreference>(loadTextSize);
+  useEffect(() => {
+    listeners.add(setPreferenceState);
+    return () => {
+      listeners.delete(setPreferenceState);
+    };
+  }, []);
   const setPreference = (pref: TextSizePreference) => {
     setPreferenceState(pref);
     applyTextSize(pref);

@@ -187,9 +187,26 @@ export async function getSession(): Promise<Session | null> {
   return data.session;
 }
 
-export async function getAccessToken(): Promise<string | null> {
+export async function refreshAccessToken(): Promise<string | null> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return null;
+  const { data, error } = await supabase.auth.refreshSession();
+  if (error) return null;
+  return data.session?.access_token ?? null;
+}
+
+export async function getAccessToken(options?: { forceRefresh?: boolean }): Promise<string | null> {
+  if (options?.forceRefresh) {
+    return refreshAccessToken();
+  }
   const session = await getSession();
-  return session?.access_token ?? null;
+  if (!session) return null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (typeof session.expires_at === 'number' && session.expires_at - nowSec <= 60) {
+    const refreshed = await refreshAccessToken();
+    if (refreshed) return refreshed;
+  }
+  return session.access_token ?? null;
 }
 
 export function onAuthStateChange(callback: EcosystemAuthStateCallback): () => void {

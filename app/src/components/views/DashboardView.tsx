@@ -235,6 +235,18 @@ export function DashboardView({
         </div>
       ) : (
         <>
+          {error && (
+            <div className="glass-panel flex items-center justify-between gap-3 rounded-2xl border-amber-500/35 px-4 py-3 text-xs">
+              <span className="text-ng-secondary">Refresh failed — showing last known telemetry ({error})</span>
+              <button
+                type="button"
+                onClick={fetchOverview}
+                className="btn-glass shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold"
+              >
+                Retry
+              </button>
+            </div>
+          )}
           {/* Live Metrics Bento Grid */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {/* CPU Load Card with Neon Radial Gauge */}

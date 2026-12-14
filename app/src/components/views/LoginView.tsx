@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertCircle, Cloud, Eye, EyeOff, KeyRound, Mail, QrCode } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Cloud, Eye, EyeOff, KeyRound, Mail, QrCode } from 'lucide-react';
 import {
   signIn as ecosystemSignIn,
   signUp as ecosystemSignUp,
@@ -8,17 +8,21 @@ import {
 import { LazyQrScannerModal } from '../modals/LazyQrScannerModal';
 
 interface LoginViewProps {
-  serverName: string;
+  serverName?: string;
+  initialMode?: 'signin' | 'signup';
+  onBack?: () => void;
   onEcosystemAuthenticated?: (session: EcosystemSession | null) => void;
   onQrSignIn?: (payload: string) => Promise<void>;
 }
 
 export function LoginView({
   serverName,
+  initialMode = 'signin',
+  onBack,
   onEcosystemAuthenticated,
   onQrSignIn,
 }: LoginViewProps) {
-  const [isRegister, setIsRegister] = useState(false);
+  const [isRegister, setIsRegister] = useState(initialMode === 'signup');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -32,6 +36,15 @@ export function LoginView({
     setError(null);
     setNotice(null);
 
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setError('Please enter your email address.');
+      return;
+    }
+    if (!password) {
+      setError('Please enter your password.');
+      return;
+    }
     if (isRegister && password.length < 8) {
       setError('Password must be at least 8 characters.');
       return;
@@ -40,12 +53,14 @@ export function LoginView({
     setSubmitting(true);
     try {
       const res = isRegister
-        ? await ecosystemSignUp(email, password)
-        : await ecosystemSignIn(email, password);
+        ? await ecosystemSignUp(trimmedEmail, password)
+        : await ecosystemSignIn(trimmedEmail, password);
       if (res.session) {
+        setEmail(trimmedEmail);
         setPassword('');
         onEcosystemAuthenticated?.(res.session);
       } else if (isRegister) {
+        setEmail(trimmedEmail);
         setNotice('Account created! Check your email to confirm your address, then sign in.');
         setIsRegister(false);
         setPassword('');
@@ -60,6 +75,16 @@ export function LoginView({
   return (
     <div className="flex min-h-[75vh] items-center justify-center p-4">
       <div className="glass-modal w-full max-w-md rounded-3xl p-7">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            className="mb-4 inline-flex items-center gap-1.5 text-xs font-medium text-ng-secondary transition hover:text-ng-primary"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back to Welcome
+          </button>
+        )}
         <div className="mb-5 flex items-center gap-3.5">
           <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#8B5CF6]/25 to-[#00F0FF]/20 text-[#8B5CF6] shadow-[0_0_20px_rgba(139,92,246,0.3)] dark:text-[#00F0FF]">
             <Cloud className="h-5 w-5" />
@@ -69,7 +94,7 @@ export function LoginView({
               {isRegister ? 'Create Ecosystem Account' : 'Power of Simple Sign In'}
             </h2>
             <p className="text-xs text-ng-secondary">
-              {serverName} · Unified account across Power of Simple, Nocturne &amp; Music
+              {serverName ? `${serverName} · ` : ''}Unified account across Power of Simple, Nocturne &amp; Music
             </p>
           </div>
         </div>
@@ -175,15 +200,17 @@ export function LoginView({
           </button>
 
           {onQrSignIn && (
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => setScannerOpen(true)}
-              className="btn-glass inline-flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold"
-            >
-              <QrCode className="h-4 w-4 text-[#8B5CF6] dark:text-[#00F0FF]" />
-              Scan Sign-In QR Code
-            </button>
+            <div className="border-t border-ng-subtle pt-3">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setScannerOpen(true)}
+                className="btn-glass inline-flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold"
+              >
+                <QrCode className="h-4 w-4 text-[#8B5CF6] dark:text-[#00F0FF]" />
+                Quick Phone Sign-In (QR)
+              </button>
+            </div>
           )}
         </form>
       </div>

@@ -23,10 +23,13 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  UserPlus,
+  Users,
   Wifi,
   WifiOff,
+  Zap,
 } from 'lucide-react';
-import { isUnreachableError, type AgentClient } from '../../lib/api';
+import { AgentClient, isUnreachableError } from '../../lib/api';
 import { buildSupportDiagnostics } from '../../lib/diagnostics';
 import {
   createQrSignInSession,
@@ -48,7 +51,7 @@ import {
   platformDisplayName,
   type AppUpdateInfo,
 } from '../../lib/updates';
-import type { ActionResult, AuthUser, ServerProfile } from '../../types';
+import type { ActionResult, AllowedUsersResponse, AuthUser, ServerProfile } from '../../types';
 import { ConfirmModal } from '../ui/ConfirmModal';
 
 export type SettingsSection = 'general' | 'servers' | 'security' | 'updates' | 'about';
@@ -110,12 +113,29 @@ export function SettingsView({
   const [installing, setInstalling] = useState(false);
   const [updatingServer, setUpdatingServer] = useState(false);
   const [qrPayload, setQrPayload] = useState<string | null>(null);
+  const [qrExpiresAt, setQrExpiresAt] = useState<number | null>(null);
+  const [qrRemainingSec, setQrRemainingSec] = useState<number>(0);
   const [qrLoading, setQrLoading] = useState(false);
   const [qrCopied, setQrCopied] = useState(false);
   const [diagCopied, setDiagCopied] = useState(false);
 
+  // Per-server connection tests
+  const [testingServerId, setTestingServerId] = useState<string | null>(null);
+  const [serverTests, setServerTests] = useState<
+    Record<string, { ok: boolean; detail: string }>
+  >({});
+
+  // Allowed Users state (Server Owners)
+  const [allowedUsers, setAllowedUsers] = useState<AllowedUsersResponse | null>(null);
+  const [allowedLoading, setAllowedLoading] = useState(false);
+  const [allowedError, setAllowedError] = useState<string | null>(null);
+  const [newAllowedUserId, setNewAllowedUserId] = useState('');
+  const [allowedBusy, setAllowedBusy] = useState(false);
+  const [confirmRemoveAllowedUser, setConfirmRemoveAllowedUser] = useState<string | null>(null);
+
   // Agent Access & Hardening state
   const [securityLoading, setSecurityLoading] = useState(false);
+  const [securityError, setSecurityError] = useState<string | null>(null);
   const [securityBusy, setSecurityBusy] = useState(false);
   const [autoPair, setAutoPair] = useState<boolean | null>(null);
   const [confirmDeleteServer, setConfirmDeleteServer] = useState<ServerProfile | null>(null);
@@ -133,14 +153,125 @@ export function SettingsView({
   const [ecoBusy, setEcoBusy] = useState(false);
   const ecosystemConfigured = isEcosystemConfigured();
 
+  const isServerOwner = Boolean(authUser?.is_owner || authUser?.role === 'admin');
+
+  const loadAllowedUsers = async () => {
+    if (!client || !isServerOwner) return;
+    setAllowedLoading(true);
+    setAllowedError(null);
+    try {
+      const res = await client.listAllowedUsers();
+      setAllowedUsers(res);
+    } catch (err) {
+      setAllowedError(err instanceof Error ? err.message : 'Unable to load allowed users.');
+    } finally {
+      setAllowedLoading(false);
+    }
+  };
+
+  const handleTestServerConnection = async (s: ServerProfile) => {
+    if (s.url === 'demo://local') {
+      setServerTests((prev) => ({ ...prev, [s.id]: { ok: true, detail: 'Demo Mode (offline)' } }));
+      return;
+    }
+    setTestingServerId(s.id);
+    const started = performance.now();
+    try {
+      const probe = new AgentClient({ url: s.url, apiKey: s.apiKey });
+      const h = await probe.health();
+      const ms = Math.max(1, Math.round(performance.now() - started));
+      setServerTests((prev) => ({
+        ...prev,
+        [s.id]: {
+          ok: true,
+          detail: `Reachable (${ms} ms${h.version ? ` · v${h.version}` : ''})`,
+        },
+      }));
+    } catch (err) {
+      setServerTests((prev) => ({
+        ...prev,
+        [s.id]: {
+          ok: false,
+          detail: err instanceof Error ? err.message : 'Unreachable',
+        },
+      }));
+    } finally {
+      setTestingServerId(null);
+    }
+  };
+
+  const handleAddAllowedUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const uid = newAllowedUserId.trim();
+    if (!client || !uid) return;
+    setAllowedBusy(true);
+    setAllowedError(null);
+    try {
+      const res = await client.addAllowedUser(uid);
+      setAllowedUsers(res);
+      setNewAllowedUserId('');
+      onActionResult({
+        ok: true,
+        module: 'auth',
+        action: 'add_allowed_user',
+        message: `Granted server access to ${uid}.`,
+        data: {},
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to add allowed user.';
+      setAllowedError(msg);
+      onActionResult({
+        ok: false,
+        module: 'auth',
+        action: 'add_allowed_user',
+        message: msg,
+        data: {},
+      });
+    } finally {
+      setAllowedBusy(false);
+    }
+  };
+
+  const handleRemoveAllowedUser = async (uid: string) => {
+    if (!client) return;
+    setAllowedBusy(true);
+    setAllowedError(null);
+    try {
+      const res = await client.removeAllowedUser(uid);
+      setAllowedUsers(res);
+      setConfirmRemoveAllowedUser(null);
+      onActionResult({
+        ok: true,
+        module: 'auth',
+        action: 'remove_allowed_user',
+        message: `Revoked server access for ${uid}.`,
+        data: {},
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to remove allowed user.';
+      setAllowedError(msg);
+      onActionResult({
+        ok: false,
+        module: 'auth',
+        action: 'remove_allowed_user',
+        message: msg,
+        data: {},
+      });
+    } finally {
+      setAllowedBusy(false);
+    }
+  };
+
   const loadSecurity = async () => {
     if (!client) return;
     setSecurityLoading(true);
+    setSecurityError(null);
     try {
       const overview = await client.securityOverview();
       setAutoPair(overview.agent_security.auto_pair);
-    } catch {
+    } catch (err) {
       setAutoPair(null);
+      setSecurityError(err instanceof Error ? err.message : 'Unable to load agent security settings.');
     } finally {
       setSecurityLoading(false);
     }
@@ -151,11 +282,28 @@ export function SettingsView({
   }, [initialSection]);
 
   useEffect(() => {
+    if (!qrExpiresAt) {
+      setQrRemainingSec(0);
+      return;
+    }
+    const update = () => {
+      const left = Math.max(0, Math.floor((qrExpiresAt - Date.now()) / 1000));
+      setQrRemainingSec(left);
+    };
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [qrExpiresAt]);
+
+  useEffect(() => {
     if (section === 'updates' && !updateInfo && !checkingUpdate) {
       void onCheckUpdates();
     }
     if (section === 'security' && client) {
       void loadSecurity();
+    }
+    if (section === 'servers' && client && isServerOwner) {
+      void loadAllowedUsers();
     }
     if (section === 'general' && client) {
       void client
@@ -167,7 +315,7 @@ export function SettingsView({
         .catch(() => {});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [section, client]);
+  }, [section, client, isServerOwner]);
 
   const activeServer = servers.find((s) => s.id === activeServerId) ?? null;
   const platformLabel = platformDisplayName(detectPlatform());
@@ -254,6 +402,8 @@ export function SettingsView({
       if (ecosystemSession) {
         const res = await createQrSignInSession({ ttlSeconds: 300 });
         setQrPayload(res.qrPayload);
+        const parsedExp = Date.parse(res.expiresAt);
+        setQrExpiresAt(Number.isFinite(parsedExp) ? parsedExp : Date.now() + 300_000);
       } else {
         throw new Error('Sign in to your Ecosystem account first to generate a QR sign-in code.');
       }
@@ -279,6 +429,14 @@ export function SettingsView({
       });
       onActionResult(res);
       if (res.ok) await loadSecurity();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'diagnostics',
+        action: 'set_auto_pair',
+        message: err instanceof Error ? err.message : 'Failed to update auto-pairing policy.',
+        data: {},
+      });
     } finally {
       setSecurityBusy(false);
     }
@@ -497,22 +655,36 @@ export function SettingsView({
                     autoComplete="on"
                     onSubmit={async (e) => {
                       e.preventDefault();
+                      const cleanEmail = ecoEmail.trim();
+                      if (!cleanEmail || !ecoPassword) return;
+                      if (ecoRegister && ecoPassword.length < 8) {
+                        onActionResult({
+                          ok: false,
+                          module: 'auth',
+                          action: 'ecosystem_signup',
+                          message: 'Password must be at least 8 characters.',
+                          data: {},
+                        });
+                        return;
+                      }
                       setEcoBusy(true);
                       try {
                         const res = ecoRegister
-                          ? await ecosystemSignUp(ecoEmail, ecoPassword)
-                          : await ecosystemSignIn(ecoEmail, ecoPassword);
+                          ? await ecosystemSignUp(cleanEmail, ecoPassword)
+                          : await ecosystemSignIn(cleanEmail, ecoPassword);
                         if (res.session) {
+                          setEcoEmail(cleanEmail);
                           onEcosystemSessionChange?.(res.session);
                           setEcoPassword('');
                           onActionResult({
                             ok: true,
                             module: 'auth',
                             action: 'ecosystem_signin',
-                            message: `Signed in as ${res.user?.email || ecoEmail}. Home Server synced.`,
+                            message: `Signed in as ${res.user?.email || cleanEmail}. Home Server synced.`,
                             data: {},
                           });
                         } else if (ecoRegister) {
+                          setEcoEmail(cleanEmail);
                           onActionResult({
                             ok: true,
                             module: 'auth',
@@ -680,7 +852,7 @@ export function SettingsView({
                 </div>
               )}
 
-              {(ecosystemSession || (authUser && client && activeServer && !isDemo)) && (
+              {ecosystemSession && (
                 <div>
                   <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-ng-muted">
                     Quick Phone Sign-In (QR Code)
@@ -692,10 +864,7 @@ export function SettingsView({
                           Sign in on your phone without typing
                         </p>
                         <p className="mt-0.5 text-[11px] text-ng-muted">
-                          Single-use, expires in 5 minutes.{' '}
-                          {ecosystemSession
-                            ? `Signs into Ecosystem (${ecosystemSession.user?.email || 'account'}) and discovers your Home Server automatically.`
-                            : `Pairs & signs in as ${authUser?.username}.`}
+                          Single-use, expires in 5 minutes. Signs into Ecosystem ({ecosystemSession.user?.email || 'account'}) and discovers your Home Server automatically.
                         </p>
                       </div>
                       <button
@@ -711,30 +880,62 @@ export function SettingsView({
 
                     {qrPayload && (
                       <div className="mt-4 flex flex-col items-center gap-3 border-t border-ng-subtle pt-4">
-                        <div className="rounded-2xl bg-white p-3 shadow-md">
-                          <QRCodeSVG value={qrPayload} size={192} />
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await navigator.clipboard.writeText(qrPayload);
-                              setQrCopied(true);
-                              setTimeout(() => setQrCopied(false), 1800);
-                            }}
-                            className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
-                          >
-                            {qrCopied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-                            {qrCopied ? 'Copied Link' : 'Copy Sign-In Link'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setQrPayload(null)}
-                            className="btn-glass rounded-xl px-3 py-1.5 text-xs font-semibold text-ng-muted"
-                          >
-                            Hide
-                          </button>
-                        </div>
+                        {qrRemainingSec > 0 ? (
+                          <>
+                            <div className="rounded-2xl bg-white p-3 shadow-md">
+                              <QRCodeSVG value={qrPayload} size={192} />
+                            </div>
+                            <p className="font-mono text-[11px] text-ng-muted">
+                              Expires in {Math.floor(qrRemainingSec / 60)}:{String(qrRemainingSec % 60).padStart(2, '0')}
+                            </p>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await navigator.clipboard.writeText(qrPayload);
+                                    setQrCopied(true);
+                                    setTimeout(() => setQrCopied(false), 1800);
+                                  } catch {
+                                    onActionResult({
+                                      ok: false,
+                                      module: 'auth',
+                                      action: 'copy_qr',
+                                      message: 'Unable to copy sign-in link to clipboard.',
+                                      data: {},
+                                    });
+                                  }
+                                }}
+                                className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
+                              >
+                                {qrCopied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                                {qrCopied ? 'Copied Link' : 'Copy Sign-In Link'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQrPayload(null);
+                                  setQrExpiresAt(null);
+                                }}
+                                className="btn-glass rounded-xl px-3 py-1.5 text-xs font-semibold text-ng-muted"
+                              >
+                                Hide
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="w-full rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-center text-xs text-amber-600 dark:text-amber-300">
+                            <p className="font-semibold">This QR sign-in code has expired.</p>
+                            <button
+                              type="button"
+                              disabled={qrLoading}
+                              onClick={generateQuickSignInQr}
+                              className="btn-neon mt-2.5 inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
+                            >
+                              <RefreshCw className="h-3.5 w-3.5" /> Generate New QR Code
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -773,6 +974,7 @@ export function SettingsView({
               <div className="space-y-2.5">
                 {servers.map((s) => {
                   const isActive = s.id === activeServerId;
+                  const testResult = serverTests[s.id];
                   return (
                     <div
                       key={s.id}
@@ -785,7 +987,7 @@ export function SettingsView({
                         onClick={() => onSelectServer(s.id)}
                         className="min-w-0 flex-1 text-left"
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="truncate text-sm font-bold text-ng-primary">{s.name}</span>
                           {isActive && (
                             <span className="rounded-full bg-[#00F0FF]/20 px-2 py-0.5 text-[10px] font-bold text-[#0284C7] dark:text-[#00F0FF]">
@@ -794,9 +996,30 @@ export function SettingsView({
                           )}
                         </div>
                         <p className="mt-0.5 truncate font-mono text-[11px] text-ng-muted">{s.url}</p>
+                        {testResult && (
+                          <p
+                            className={`mt-1 text-[11px] font-medium ${
+                              testResult.ok
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-[#FF2A85]'
+                            }`}
+                          >
+                            {testResult.detail}
+                          </p>
+                        )}
                       </button>
 
                       <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={testingServerId === s.id}
+                          onClick={() => void handleTestServerConnection(s)}
+                          className="btn-glass inline-flex items-center gap-1 rounded-lg px-2.5 py-2 text-[11px] font-semibold text-ng-secondary hover:text-ng-primary disabled:opacity-50"
+                          title="Test Server Connection"
+                        >
+                          <Zap className={`h-3.5 w-3.5 text-[#8B5CF6] dark:text-[#00F0FF] ${testingServerId === s.id ? 'animate-pulse' : ''}`} />
+                          {testingServerId === s.id ? 'Testing...' : 'Test'}
+                        </button>
                         {s.url !== 'demo://local' && (
                           <button
                             type="button"
@@ -825,6 +1048,104 @@ export function SettingsView({
                   </p>
                 )}
               </div>
+
+              {client && !isDemo && isServerOwner && (
+                <div className="space-y-3 border-t border-ng-subtle pt-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Users className="h-4 w-4 text-[#8B5CF6] dark:text-[#00F0FF]" />
+                      <div>
+                        <h3 className="text-sm font-bold text-ng-primary">
+                          Allowed Users ({activeServer?.name ?? 'Active Server'})
+                        </h3>
+                        <p className="text-[11px] text-ng-secondary">
+                          Grant or revoke access for other Power of Simple Ecosystem accounts (by Supabase User ID)
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={allowedLoading}
+                      onClick={() => void loadAllowedUsers()}
+                      className="btn-glass inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${allowedLoading ? 'animate-spin' : ''}`} />
+                      Refresh
+                    </button>
+                  </div>
+
+                  {allowedUsers?.owner_user_id && (
+                    <div className="glass-well rounded-xl px-3.5 py-2.5 text-xs">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-ng-muted">
+                        Server Owner
+                      </span>
+                      <p className="mt-0.5 truncate font-semibold text-ng-primary">
+                        {allowedUsers.owner_email || allowedUsers.owner_user_id}
+                      </p>
+                      {allowedUsers.owner_email && (
+                        <p className="truncate font-mono text-[10px] text-ng-muted">
+                          {allowedUsers.owner_user_id}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  <form onSubmit={handleAddAllowedUser} className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      value={newAllowedUserId}
+                      onChange={(e) => setNewAllowedUserId(e.target.value)}
+                      placeholder="Paste Supabase User ID (UUID)..."
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      required
+                      className="glass-input min-w-[200px] flex-1 rounded-xl px-3 py-2 font-mono text-xs"
+                    />
+                    <button
+                      type="submit"
+                      disabled={allowedBusy || !newAllowedUserId.trim()}
+                      className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
+                    >
+                      <UserPlus className="h-3.5 w-3.5" />
+                      {allowedBusy ? 'Adding...' : 'Allow User'}
+                    </button>
+                  </form>
+
+                  {allowedError && (
+                    <div className="rounded-xl border border-[#FF2A85]/40 bg-[#FF2A85]/12 p-3 text-xs text-[#FF2A85]">
+                      {allowedError}
+                    </div>
+                  )}
+
+                  {allowedLoading && !allowedUsers ? (
+                    <p className="py-3 text-center text-xs text-ng-muted">Loading allowed users...</p>
+                  ) : (allowedUsers?.allowed_user_ids ?? []).length === 0 ? (
+                    <div className="glass-well rounded-xl p-4 text-center text-xs text-ng-muted">
+                      Only the server owner currently has access. Add another Ecosystem User ID above to share access.
+                    </div>
+                  ) : (
+                    <div className="glass-well divide-y divide-ng overflow-hidden rounded-xl text-xs">
+                      {(allowedUsers?.allowed_user_ids ?? []).map((uid) => (
+                        <div
+                          key={uid}
+                          className="flex items-center justify-between gap-2 px-3.5 py-2.5"
+                        >
+                          <span className="min-w-0 flex-1 truncate font-mono text-ng-primary">{uid}</span>
+                          <button
+                            type="button"
+                            disabled={allowedBusy}
+                            onClick={() => setConfirmRemoveAllowedUser(uid)}
+                            className="rounded-lg border border-[#FF2A85]/35 bg-[#FF2A85]/10 px-2.5 py-1 text-[11px] font-semibold text-[#FF2A85] hover:bg-[#FF2A85]/20 disabled:opacity-50"
+                          >
+                            Revoke
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -839,11 +1160,22 @@ export function SettingsView({
 
               {!client ? (
                 <div className="glass-well rounded-xl p-6 text-center text-xs text-ng-muted">
-                  Pair or select a server to manage Agent Access & Hardening.
+                  Pair or select a server to manage Agent Access &amp; Hardening.
                 </div>
               ) : securityLoading && autoPair === null ? (
                 <div className="glass-well rounded-xl p-6 text-center text-xs text-ng-secondary">
-                  Loading Agent Access & Hardening...
+                  Loading Agent Access &amp; Hardening...
+                </div>
+              ) : securityError && autoPair === null ? (
+                <div className="glass-well flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#FF2A85]/35 p-4 text-xs text-[#FF2A85]">
+                  <span>{securityError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void loadSecurity()}
+                    className="btn-glass rounded-lg px-3 py-1.5 text-xs font-semibold text-ng-primary"
+                  >
+                    Retry
+                  </button>
                 </div>
               ) : (
                 <>
@@ -1121,6 +1453,25 @@ export function SettingsView({
           )}
         </div>
       </div>
+      <ConfirmModal
+        open={Boolean(confirmRemoveAllowedUser)}
+        title="Revoke User Access"
+        description={
+          <>
+            Revoke Home Server access for{' '}
+            <strong className="font-mono text-ng-primary">{confirmRemoveAllowedUser}</strong>?
+          </>
+        }
+        confirmLabel="Revoke Access"
+        busyLabel="Revoking..."
+        busy={allowedBusy}
+        onCancel={() => setConfirmRemoveAllowedUser(null)}
+        onConfirm={() => {
+          if (confirmRemoveAllowedUser) {
+            void handleRemoveAllowedUser(confirmRemoveAllowedUser);
+          }
+        }}
+      />
       <ConfirmModal
         open={Boolean(confirmDeleteServer)}
         title="Remove Server Profile"

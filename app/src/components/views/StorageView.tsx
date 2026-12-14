@@ -82,6 +82,7 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
 
   const [cleanupModalOpen, setCleanupModalOpen] = useState(false);
   const [cleanupLoading, setCleanupLoading] = useState(false);
+  const [cleanupError, setCleanupError] = useState<string | null>(null);
   const [cleanupRunning, setCleanupRunning] = useState(false);
   const [cleanupPreview, setCleanupPreview] = useState<DuplicatesPreviewResponse | null>(null);
   const [selectedDupPaths, setSelectedDupPaths] = useState<string[]>([]);
@@ -186,10 +187,34 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
     }
   };
 
+  const resolveRootForMode = (mode: 'drives' | 'local', roots: string[]): string | undefined => {
+    const allowed = roots.filter((r) => Boolean(r && r.trim()));
+    if (allowed.length === 0) {
+      return mode === 'local' ? (localDrive?.path && localDrive.path !== '/' ? localDrive.path : undefined) : primaryExternalDrive?.path;
+    }
+    if (mode === 'local') {
+      const localMatch =
+        allowed.find((r) => localDrive?.path && (r === localDrive.path || r.startsWith(localDrive.path + '/'))) ??
+        allowed.find((r) => r === '/data' || r.startsWith('/data/')) ??
+        allowed.find((r) => !r.startsWith('/mnt') && !r.startsWith('/media')) ??
+        allowed[allowed.length - 1];
+      return localMatch;
+    }
+    const externalMatch =
+      allowed.find((r) => primaryExternalDrive?.path && (r === primaryExternalDrive.path || r.startsWith(primaryExternalDrive.path + '/'))) ??
+      allowed.find((r) => r.startsWith('/mnt') || r.startsWith('/media')) ??
+      allowed[0];
+    return externalMatch;
+  };
+
   const selectParent = (mode: 'drives' | 'local') => {
     setParentMode(mode);
-    const rootPath = mode === 'local' ? '/' : (primaryExternalDrive?.path ?? fileList?.roots[0] ?? '/');
-    browse(rootPath);
+    const rootPath = resolveRootForMode(mode, fileList?.roots ?? []);
+    if (rootPath) {
+      void browse(rootPath);
+    } else {
+      void loadAll();
+    }
   };
 
   const toggleFavorite = (folder: FavoriteFolder) => {
@@ -242,6 +267,14 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
           await browse(fileList.path);
         }
       }
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'storage',
+        action: 'delete',
+        message: err instanceof Error ? err.message : 'Failed to delete item.',
+        data: {},
+      });
     } finally {
       setDeleting(false);
       setDeletingPaths((prev) => {
@@ -255,6 +288,7 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
   const openCleanupModal = async () => {
     setCleanupModalOpen(true);
     setCleanupLoading(true);
+    setCleanupError(null);
     setCleanupPreview(null);
     setSelectedDupPaths([]);
     try {
@@ -267,6 +301,8 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
         }
       }
       setSelectedDupPaths(preselected);
+    } catch (err) {
+      setCleanupError(err instanceof Error ? err.message : 'Unable to scan for duplicate files.');
     } finally {
       setCleanupLoading(false);
     }
@@ -290,6 +326,14 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
         cacheRef.current.clear();
         await loadAll(fileList?.path);
       }
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'storage',
+        action: 'delete_files',
+        message: err instanceof Error ? err.message : 'Failed to delete selected duplicates.',
+        data: {},
+      });
     } finally {
       setCleanupRunning(false);
       setDeletingPaths(new Set());
@@ -303,10 +347,12 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
 
   const breadcrumbs = useMemo(() => {
     if (!fileList?.path) return [];
-    const baseRoot =
-      parentMode === 'local' ? '/' : (primaryExternalDrive?.path ?? '/');
+    const matchingRoot = (fileList.roots ?? [])
+      .filter((r) => fileList.path === r || fileList.path.startsWith(r === '/' ? '/' : r + '/'))
+      .sort((a, b) => b.length - a.length)[0];
+    const baseRoot = matchingRoot ?? fileList.path;
     if (fileList.path === baseRoot) {
-      return [{ label: parentMode === 'local' ? 'Local (/)' : baseRoot, path: baseRoot }];
+      return [{ label: baseRoot === '/' ? 'Local (/)' : baseRoot, path: baseRoot }];
     }
     const rel =
       baseRoot === '/'
@@ -315,14 +361,14 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
           ? fileList.path.slice(baseRoot.length + 1)
           : fileList.path;
     const parts = rel.split('/').filter(Boolean);
-    const crumbs = [{ label: parentMode === 'local' ? 'Local' : baseRoot.split('/').pop() || baseRoot, path: baseRoot }];
+    const crumbs = [{ label: baseRoot === '/' ? 'Local' : baseRoot.split('/').pop() || baseRoot, path: baseRoot }];
     let acc = baseRoot === '/' ? '' : baseRoot;
     for (const part of parts) {
       acc += '/' + part;
       crumbs.push({ label: part, path: acc });
     }
     return crumbs;
-  }, [fileList, parentMode, primaryExternalDrive]);
+  }, [fileList]);
 
   if (preview) {
     return (
@@ -708,8 +754,17 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
                   if (res.ok) {
                     setNewFolderName('');
                     setNewFolderOpen(false);
+                    cacheRef.current.clear();
                     await browse(fileList.path);
                   }
+                } catch (err) {
+                  onActionResult({
+                    ok: false,
+                    module: 'storage',
+                    action: 'mkdir',
+                    message: err instanceof Error ? err.message : 'Failed to create folder.',
+                    data: {},
+                  });
                 } finally {
                   setCreatingFolder(false);
                 }
@@ -853,8 +908,17 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
                 onActionResult(res);
                 if (res.ok && fileList) {
                   setRenameTarget(null);
+                  cacheRef.current.clear();
                   await browse(fileList.path);
                 }
+              } catch (err) {
+                onActionResult({
+                  ok: false,
+                  module: 'storage',
+                  action: 'rename',
+                  message: err instanceof Error ? err.message : 'Failed to rename item.',
+                  data: {},
+                });
               } finally {
                 setRenaming(false);
               }
@@ -971,6 +1035,17 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
               {cleanupLoading ? (
                 <div className="py-12 text-center text-xs text-ng-muted">
                   Scanning storage drives for exact duplicates and close matches...
+                </div>
+              ) : cleanupError ? (
+                <div className="rounded-xl border border-[#FF2A85]/40 bg-[#FF2A85]/12 p-4 text-xs text-[#FF2A85]">
+                  <p>{cleanupError}</p>
+                  <button
+                    type="button"
+                    onClick={() => void openCleanupModal()}
+                    className="btn-glass mt-3 rounded-lg px-3 py-1.5 text-xs font-semibold text-ng-primary"
+                  >
+                    Retry Scan
+                  </button>
                 </div>
               ) : cleanupPreview ? (
                 <div className="space-y-4">

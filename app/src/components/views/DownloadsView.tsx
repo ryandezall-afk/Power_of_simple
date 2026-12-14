@@ -51,6 +51,7 @@ function formatRequestedTime(epochSec?: number | null): string {
 export function DownloadsView({ client, liveDownloads, onActionResult, refreshKey = 0 }: DownloadsViewProps) {
   const [items, setItems] = useState<DownloadItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [filter, setFilter] = useState<FilterMode>('all');
   const [confirmDelete, setConfirmDelete] = useState<DownloadItem | null>(null);
@@ -60,6 +61,7 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
   const [confirmDeleteSelectedAttention, setConfirmDeleteSelectedAttention] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [cleanupLoading, setCleanupLoading] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
   const [queueScan, setQueueScan] = useState<DownloadsQueueScanResponse | null>(null);
   const [moveTarget, setMoveTarget] = useState<DownloadsQueueScanItem | null>(null);
   const [moveDestination, setMoveDestination] = useState('');
@@ -67,10 +69,11 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
 
   const fetchDownloads = async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       setItems(await client.downloads());
-    } catch {
-      setItems([]);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load active downloads.');
     } finally {
       setLoading(false);
     }
@@ -87,9 +90,10 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
   }, [liveDownloads]);
 
   useEscapeKey(
-    (cleanupOpen || Boolean(confirmDelete) || confirmCleanupAll || Boolean(confirmDeleteScanned) || confirmDeleteSelectedAttention) && busyId === null,
+    (cleanupOpen || Boolean(moveTarget) || Boolean(confirmDelete) || confirmCleanupAll || Boolean(confirmDeleteScanned) || confirmDeleteSelectedAttention) && busyId === null,
     () => {
-      if (confirmDeleteScanned) setConfirmDeleteScanned(null);
+      if (moveTarget) setMoveTarget(null);
+      else if (confirmDeleteScanned) setConfirmDeleteScanned(null);
       else if (confirmDeleteSelectedAttention) setConfirmDeleteSelectedAttention(false);
       else if (confirmCleanupAll) setConfirmCleanupAll(false);
       else if (confirmDelete) setConfirmDelete(null);
@@ -100,11 +104,13 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
   const openCleanupModal = async () => {
     setCleanupOpen(true);
     setCleanupLoading(true);
+    setScanError(null);
     setSelectedAttentionKeys([]);
     try {
       setQueueScan(await client.downloadsQueueScan());
-    } catch {
+    } catch (err) {
       setQueueScan(null);
+      setScanError(err instanceof Error ? err.message : 'Failed to scan downloads queue.');
     } finally {
       setCleanupLoading(false);
     }
@@ -120,6 +126,14 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
       });
       onActionResult(res);
       await fetchDownloads();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'downloads',
+        action,
+        message: err instanceof Error ? err.message : `Failed to ${action} download.`,
+        data: {},
+      });
     } finally {
       setBusyId(null);
     }
@@ -137,6 +151,14 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
       });
       onActionResult(res);
       await fetchDownloads();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'downloads',
+        action: item.fix_action.action,
+        message: err instanceof Error ? err.message : 'Fix action failed.',
+        data: {},
+      });
     } finally {
       setBusyId(null);
     }
@@ -154,6 +176,14 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
       onActionResult(res);
       await fetchDownloads();
       setConfirmDelete(null);
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'downloads',
+        action: 'delete',
+        message: err instanceof Error ? err.message : 'Failed to remove download.',
+        data: {},
+      });
     } finally {
       setBusyId(null);
     }
@@ -176,6 +206,14 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
       await fetchDownloads();
       setQueueScan(await client.downloadsQueueScan());
       setConfirmCleanupAll(false);
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'downloads',
+        action: 'cleanup',
+        message: err instanceof Error ? err.message : 'Cleanup failed.',
+        data: {},
+      });
     } finally {
       setBusyId(null);
     }
@@ -199,6 +237,14 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
       await fetchDownloads();
       setQueueScan(await client.downloadsQueueScan());
       setConfirmDeleteScanned(null);
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'downloads',
+        action: 'delete',
+        message: err instanceof Error ? err.message : 'Failed to delete scanned item.',
+        data: {},
+      });
     } finally {
       setBusyId(null);
     }
@@ -223,6 +269,14 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
       setMoveTarget(null);
       await fetchDownloads();
       setQueueScan(await client.downloadsQueueScan());
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'downloads',
+        action: 'move_download',
+        message: err instanceof Error ? err.message : `Failed to ${moveMode} file.`,
+        data: {},
+      });
     } finally {
       setBusyId(null);
     }
@@ -270,6 +324,14 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
       setConfirmDeleteSelectedAttention(false);
       await fetchDownloads();
       setQueueScan(await client.downloadsQueueScan());
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'downloads',
+        action: 'delete_selected',
+        message: err instanceof Error ? err.message : 'Batch delete failed.',
+        data: {},
+      });
     } finally {
       setBusyId(null);
     }
@@ -531,6 +593,19 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
         </div>
       </div>
 
+      {loadError && (
+        <div className="glass-panel flex items-center justify-between gap-3 rounded-2xl border-amber-500/35 px-4 py-3 text-xs">
+          <span className="text-ng-secondary">{loadError}</span>
+          <button
+            type="button"
+            onClick={() => void fetchDownloads()}
+            className="btn-glass shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Section Filter Pills */}
       <div className="glass-panel flex gap-1.5 overflow-x-auto rounded-2xl p-1.5">
         {[
@@ -585,6 +660,17 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
               {cleanupLoading ? (
                 <div className="py-10 text-center text-xs text-ng-secondary">
                   Scanning active queue, folder placement, and Media Library...
+                </div>
+              ) : scanError ? (
+                <div className="rounded-xl border border-[#FF2A85]/40 bg-[#FF2A85]/12 p-4 text-xs text-[#FF2A85]">
+                  <p>{scanError}</p>
+                  <button
+                    type="button"
+                    onClick={() => void openCleanupModal()}
+                    className="btn-glass mt-3 rounded-lg px-3 py-1.5 text-xs font-semibold text-ng-primary"
+                  >
+                    Retry Scan
+                  </button>
                 </div>
               ) : queueScan ? (
                 <>

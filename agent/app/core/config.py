@@ -19,7 +19,9 @@ DEFAULT_SUPABASE_URL = "https://uxbazomlsrvzqohlfylz.supabase.co"
 
 DEFAULT_CORS_ORIGINS: list[str] = [
     "http://localhost",
+    "https://localhost",
     "http://127.0.0.1",
+    "https://127.0.0.1",
     "http://localhost:1420",
     "http://localhost:5173",
     "http://localhost:8420",
@@ -27,6 +29,7 @@ DEFAULT_CORS_ORIGINS: list[str] = [
     "tauri://localhost",
     "http://tauri.localhost",
     "https://tauri.localhost",
+    "capacitor://localhost",
 ]
 
 
@@ -212,10 +215,12 @@ def get_settings() -> Settings:
     cfg._first_boot = is_first_boot
 
     # Support standard unprefixed ecosystem env vars in addition to POS_* prefixed ones
-    if not cfg.supabase_url:
+    if "POS_SUPABASE_URL" not in os.environ:
         unprefixed_url = os.getenv("SUPABASE_URL", "").strip()
         if unprefixed_url:
             cfg.supabase_url = unprefixed_url
+    if cfg.supabase_url is not None:
+        cfg.supabase_url = cfg.supabase_url.strip() or None
 
     if not cfg.supabase_jwt_secret:
         unprefixed_secret = os.getenv("SUPABASE_JWT_SECRET", "").strip()

@@ -50,6 +50,7 @@ export function ToolSettingsSuite({
   const [saving, setSaving] = useState(false);
   const [rawMode, setRawMode] = useState(false);
   const [rawText, setRawText] = useState('');
+  const [rawError, setRawError] = useState<string | null>(null);
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
   const [busyItem, setBusyItem] = useState<string | null>(null);
   const [confirmDeleteItem, setConfirmDeleteItem] = useState<ToolCollectionItem | null>(null);
@@ -65,6 +66,7 @@ export function ToolSettingsSuite({
   const [itemForm, setItemForm] = useState<Record<string, string | number | boolean>>({});
   const [itemRawMode, setItemRawMode] = useState(false);
   const [itemRawText, setItemRawText] = useState('');
+  const [itemRawError, setItemRawError] = useState<string | null>(null);
   const [templateSearch, setTemplateSearch] = useState('');
 
   useEscapeKey(Boolean(editingItem), () => setEditingItem(null));
@@ -113,10 +115,79 @@ export function ToolSettingsSuite({
       }
       setFormValues(next);
       setRawText(JSON.stringify(activeSection.raw ?? next, null, 2));
+      setRawError(null);
       setDirty(false);
       setRawMode(false);
     }
   }, [activeSection]);
+
+  const validateJsonObject = (text: string): { ok: true; value: Record<string, unknown> } | { ok: false; error: string } => {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, error: 'Raw JSON must be a JSON object ({ ... }).' };
+      }
+      return { ok: true, value: parsed as Record<string, unknown> };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Invalid JSON syntax.' };
+    }
+  };
+
+  const toggleSectionRawMode = () => {
+    if (!activeSection) return;
+    if (!rawMode) {
+      const merged = { ...(activeSection.raw ?? {}), ...formValues };
+      setRawText(JSON.stringify(merged, null, 2));
+      setRawError(null);
+      setRawMode(true);
+    } else {
+      const check = validateJsonObject(rawText);
+      if (!check.ok) {
+        setRawError(check.error);
+        return;
+      }
+      const next: Record<string, string | number | boolean> = { ...formValues };
+      for (const f of activeSection.fields ?? []) {
+        if (f.key in check.value) {
+          const v = check.value[f.key];
+          if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+            next[f.key] = v;
+          }
+        }
+      }
+      setFormValues(next);
+      setRawError(null);
+      setRawMode(false);
+    }
+  };
+
+  const toggleItemRawMode = () => {
+    if (!editingItem) return;
+    if (!itemRawMode) {
+      const merged = { ...(editingItem.item.raw ?? {}), ...itemForm };
+      setItemRawText(JSON.stringify(merged, null, 2));
+      setItemRawError(null);
+      setItemRawMode(true);
+    } else {
+      const check = validateJsonObject(itemRawText);
+      if (!check.ok) {
+        setItemRawError(check.error);
+        return;
+      }
+      const next: Record<string, string | number | boolean> = { ...itemForm };
+      for (const f of editingItem.item.fields) {
+        if (f.key in check.value) {
+          const v = check.value[f.key];
+          if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+            next[f.key] = v;
+          }
+        }
+      }
+      setItemForm(next);
+      setItemRawError(null);
+      setItemRawMode(false);
+    }
+  };
 
   const notify = (ok: boolean, action: string, message: string) => {
     onActionResult({ ok, module: 'settings', action, message, data: {} });
@@ -125,12 +196,19 @@ export function ToolSettingsSuite({
   const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeSection) return;
+    let payload: Record<string, unknown> = formValues;
+    if (rawMode) {
+      const check = validateJsonObject(rawText);
+      if (!check.ok) {
+        setRawError(check.error);
+        notify(false, 'save_settings', `Invalid JSON: ${check.error}`);
+        return;
+      }
+      setRawError(null);
+      payload = check.value;
+    }
     setSaving(true);
     try {
-      let payload: Record<string, unknown> = formValues;
-      if (rawMode) {
-        payload = JSON.parse(rawText) as Record<string, unknown>;
-      }
       const res = await client.saveToolSettings(serviceId, activeSection.id, payload);
       notify(res.ok, 'save_settings', res.message);
       if (res.ok) {
@@ -138,7 +216,7 @@ export function ToolSettingsSuite({
         await loadSettings(true);
       }
     } catch (err) {
-      notify(false, 'save_settings', err instanceof Error ? err.message : 'Invalid JSON or save error');
+      notify(false, 'save_settings', err instanceof Error ? err.message : 'Save error');
     } finally {
       setSaving(false);
     }
@@ -151,6 +229,7 @@ export function ToolSettingsSuite({
     }
     setItemForm(next);
     setItemRawText(JSON.stringify(item.raw, null, 2));
+    setItemRawError(null);
     setItemRawMode(false);
     setEditingItem({ isNew, item, templateIndex });
   };
@@ -208,14 +287,24 @@ export function ToolSettingsSuite({
   const handleSaveItem = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeSection || !editingItem) return;
-    setSaving(true);
-    try {
-      const payload: Record<string, unknown> = itemRawMode
-        ? { raw: JSON.parse(itemRawText) as Record<string, unknown> }
-        : editingItem.isNew && Object.keys(editingItem.item.raw).length > 0
+    let payload: Record<string, unknown>;
+    if (itemRawMode) {
+      const check = validateJsonObject(itemRawText);
+      if (!check.ok) {
+        setItemRawError(check.error);
+        notify(false, 'save_item', `Invalid JSON: ${check.error}`);
+        return;
+      }
+      setItemRawError(null);
+      payload = { raw: check.value };
+    } else {
+      payload =
+        editingItem.isNew && Object.keys(editingItem.item.raw).length > 0
           ? { ...itemForm, __base__: editingItem.item.raw }
           : itemForm;
-
+    }
+    setSaving(true);
+    try {
       const res = editingItem.isNew
         ? await client.createToolSettingItem(serviceId, activeSection.id, payload)
         : await client.updateToolSettingItem(serviceId, activeSection.id, editingItem.item.id, payload);
@@ -252,6 +341,8 @@ export function ToolSettingsSuite({
       });
       notify(res.ok, 'toggle_item', res.message);
       if (res.ok) await loadSettings(true);
+    } catch (err) {
+      notify(false, 'toggle_item', err instanceof Error ? err.message : 'Failed to toggle item.');
     } finally {
       setBusyItem(null);
     }
@@ -263,6 +354,8 @@ export function ToolSettingsSuite({
     try {
       const res = await client.testToolSettingItem(serviceId, activeSection.id, item.id);
       notify(res.ok, 'test_item', res.message);
+    } catch (err) {
+      notify(false, 'test_item', err instanceof Error ? err.message : 'Connection test failed.');
     } finally {
       setBusyItem(null);
     }
@@ -276,6 +369,8 @@ export function ToolSettingsSuite({
       notify(res.ok, 'delete_item', res.message);
       if (res.ok) await loadSettings(true);
       setConfirmDeleteItem(null);
+    } catch (err) {
+      notify(false, 'delete_item', err instanceof Error ? err.message : 'Failed to delete item.');
     } finally {
       setBusyItem(null);
     }
@@ -410,6 +505,8 @@ export function ToolSettingsSuite({
         setApiKeyInput('');
         await loadSettings(false);
       }
+    } catch (err) {
+      notify(false, 'set_service_api_key', err instanceof Error ? err.message : 'Failed to save API key.');
     } finally {
       setSavingApiKey(false);
     }
@@ -538,7 +635,7 @@ export function ToolSettingsSuite({
               {activeSection.kind === 'form' && (
                 <button
                   type="button"
-                  onClick={() => setRawMode((v) => !v)}
+                  onClick={toggleSectionRawMode}
                   className={`btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold ${
                     rawMode ? 'border-[#8B5CF6]/60 text-[#8B5CF6] dark:text-[#00F0FF]' : ''
                   }`}
@@ -568,15 +665,26 @@ export function ToolSettingsSuite({
           {activeSection.kind === 'form' ? (
             <form onSubmit={handleSaveForm} className="space-y-4">
               {rawMode ? (
-                <textarea
-                  value={rawText}
-                  onChange={(e) => {
-                    setRawText(e.target.value);
-                    setDirty(true);
-                  }}
-                  rows={18}
-                  className="glass-input w-full rounded-xl p-3 font-mono text-xs leading-relaxed"
-                />
+                <div className="space-y-2">
+                  <textarea
+                    value={rawText}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setRawText(val);
+                      setDirty(true);
+                      const check = validateJsonObject(val);
+                      setRawError(check.ok ? null : check.error);
+                    }}
+                    rows={18}
+                    spellCheck={false}
+                    className="glass-input w-full rounded-xl p-3 font-mono text-xs leading-relaxed"
+                  />
+                  {rawError && (
+                    <p className="rounded-lg border border-[#FF2A85]/40 bg-[#FF2A85]/12 px-3 py-1.5 text-xs text-[#FF2A85]">
+                      JSON Error: {rawError}
+                    </p>
+                  )}
+                </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {filteredFields.map((field) =>
@@ -599,7 +707,7 @@ export function ToolSettingsSuite({
                 </span>
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={saving || (rawMode && Boolean(rawError))}
                   className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50"
                 >
                   <Save className="h-3.5 w-3.5" />
@@ -718,7 +826,7 @@ export function ToolSettingsSuite({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setItemRawMode((v) => !v)}
+                  onClick={toggleItemRawMode}
                   className="btn-glass inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold"
                 >
                   <Code2 className="h-3.5 w-3.5" />
@@ -804,12 +912,25 @@ export function ToolSettingsSuite({
               })()}
               <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden pr-1">
                 {itemRawMode ? (
-                  <textarea
-                    value={itemRawText}
-                    onChange={(e) => setItemRawText(e.target.value)}
-                    rows={18}
-                    className="glass-input w-full rounded-xl p-3 font-mono text-xs leading-relaxed"
-                  />
+                  <div className="space-y-2">
+                    <textarea
+                      value={itemRawText}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setItemRawText(val);
+                        const check = validateJsonObject(val);
+                        setItemRawError(check.ok ? null : check.error);
+                      }}
+                      rows={18}
+                      spellCheck={false}
+                      className="glass-input w-full rounded-xl p-3 font-mono text-xs leading-relaxed"
+                    />
+                    {itemRawError && (
+                      <p className="rounded-lg border border-[#FF2A85]/40 bg-[#FF2A85]/12 px-3 py-1.5 text-xs text-[#FF2A85]">
+                        JSON Error: {itemRawError}
+                      </p>
+                    )}
+                  </div>
                 ) : (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 [&>*]:min-w-0">
                     {editingItem.item.fields.map((f) =>
@@ -831,7 +952,7 @@ export function ToolSettingsSuite({
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={saving || (itemRawMode && Boolean(itemRawError))}
                   className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />

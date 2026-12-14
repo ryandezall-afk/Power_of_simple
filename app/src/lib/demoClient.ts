@@ -1,5 +1,6 @@
 import type {
   ActionResult,
+  AllowedUsersResponse,
   AuthStatusResponse,
   AuthUser,
   CapabilitiesResponse,
@@ -30,6 +31,11 @@ export class DemoAgentClient implements Pick<
   AgentClient,
   | 'health'
   | 'authStatus'
+  | 'claimStatus'
+  | 'claimServer'
+  | 'listAllowedUsers'
+  | 'addAllowedUser'
+  | 'removeAllowedUser'
   | 'authSetup'
   | 'authLogin'
   | 'authLogout'
@@ -73,6 +79,7 @@ export class DemoAgentClient implements Pick<
   | 'regenerateServiceApiKey'
   | 'updateServiceConnection'
   | 'autowireServiceConnections'
+  | 'deleteServiceConnection'
   | 'dispatchAction'
 > {
   private containerState: ContainerInfo[] = [
@@ -218,8 +225,48 @@ export class DemoAgentClient implements Pick<
     return { ok: true, server_name: 'Home Server (Demo)', version: '0.1.0' };
   }
 
+  private allowedUsersState: string[] = [];
+
   async authStatus(): Promise<AuthStatusResponse> {
-    return { initialized: true, authenticated: true, user: { id: 'demo', username: 'admin', role: 'admin' } };
+    return {
+      initialized: true,
+      authenticated: true,
+      user: { id: 'demo', username: 'admin', role: 'admin', is_owner: true },
+      claimed: true,
+      supabase_auth_enabled: true,
+      legacy_auth_enabled: false,
+    };
+  }
+
+  async claimStatus() {
+    return { claimed: true, supabase_auth_enabled: true, server_name: 'Home Server (Demo)' };
+  }
+
+  async claimServer() {
+    return { ok: true, claimed: true, owner_user_id: 'demo', server_name: 'Home Server (Demo)' };
+  }
+
+  async listAllowedUsers(): Promise<AllowedUsersResponse> {
+    return {
+      owner_user_id: 'demo',
+      owner_email: 'demo@powerofsimple.local',
+      claimed_at: new Date().toISOString(),
+      allowed_user_ids: [...this.allowedUsersState],
+      env_override_user_ids: [],
+    };
+  }
+
+  async addAllowedUser(userId: string) {
+    const clean = userId.trim();
+    if (clean && !this.allowedUsersState.includes(clean)) {
+      this.allowedUsersState.push(clean);
+    }
+    return { ok: true, ...(await this.listAllowedUsers()) };
+  }
+
+  async removeAllowedUser(userId: string) {
+    this.allowedUsersState = this.allowedUsersState.filter((u) => u !== userId.trim());
+    return { ok: true, ...(await this.listAllowedUsers()) };
   }
 
   async authSetup(username: string) {
@@ -902,7 +949,44 @@ export class DemoAgentClient implements Pick<
     payload: Record<string, unknown> = {}
   ): Promise<ActionResult> {
     if (module === 'docker') {
+      if (action === 'deploy') {
+        const name = String(payload.name || 'new-app').trim() || 'new-app';
+        const image = String(payload.image || 'nginx:alpine').trim();
+        this.containerState = [
+          ...this.containerState.filter((c) => c.name !== name),
+          {
+            id: `demo-${Date.now().toString(36)}`,
+            name,
+            image,
+            state: 'running',
+            status: 'Up just now',
+            uptime: '1m',
+            cpu_percent: 0.4,
+            memory_mb: 64.0,
+            memory_limit_mb: 16384,
+            ports: [],
+            mounts: [],
+          },
+        ];
+        return {
+          ok: true,
+          module,
+          action,
+          message: `Deployed '${name}' — Simulated in Demo Mode.`,
+          data: {},
+        };
+      }
       const id = String(payload.container_id || '');
+      if (action === 'remove' || action === 'delete') {
+        this.containerState = this.containerState.filter((c) => c.id !== id);
+        return {
+          ok: true,
+          module,
+          action,
+          message: 'Container removed — Simulated in Demo Mode.',
+          data: {},
+        };
+      }
       this.containerState = this.containerState.map((c) => {
         if (c.id !== id) return c;
         const nextState = action === 'stop' ? 'exited' : 'running';
@@ -919,7 +1003,7 @@ export class DemoAgentClient implements Pick<
         ok: true,
         module,
         action,
-        message: `Demo container ${action}ed.`,
+        message: `Container ${action} — Simulated in Demo Mode.`,
         data: {},
       };
     }
@@ -934,7 +1018,7 @@ export class DemoAgentClient implements Pick<
           ok: true,
           module,
           action,
-          message: `Cleaned up ${before - this.downloadState.length} phantom / in-library download(s).`,
+          message: `Cleaned up ${before - this.downloadState.length} item(s) — Simulated in Demo Mode.`,
           data: {},
         };
       }
@@ -945,8 +1029,8 @@ export class DemoAgentClient implements Pick<
           module,
           action,
           message: payload.delete_files
-            ? 'Demo download and files deleted.'
-            : 'Demo download removed from list.',
+            ? 'Download and files deleted — Simulated in Demo Mode.'
+            : 'Download removed from queue — Simulated in Demo Mode.',
           data: {},
         };
       }
@@ -963,7 +1047,7 @@ export class DemoAgentClient implements Pick<
         ok: true,
         module,
         action,
-        message: `Demo download ${action}d.`,
+        message: `Download ${action} — Simulated in Demo Mode.`,
         data: {},
       };
     }
@@ -971,7 +1055,7 @@ export class DemoAgentClient implements Pick<
       ok: true,
       module,
       action,
-      message: `Executed ${module}.${action} (Demo Mode)`,
+      message: `${module}.${action} — Simulated in Demo Mode.`,
       data: {},
     };
   }

@@ -91,10 +91,15 @@ class DownloadsModule(AgentModule):
         sources = []
         if self.settings.qbittorrent_url:
             sources.append("qbittorrent")
-        if self.settings.sonarr_url and self.settings.sonarr_api_key:
+        son_u, son_k = self._resolve_endpoint("sonarr")
+        if son_u and son_k:
             sources.append("sonarr")
-        if self.settings.radarr_url and self.settings.radarr_api_key:
+        rad_u, rad_k = self._resolve_endpoint("radarr")
+        if rad_u and rad_k:
             sources.append("radarr")
+        seerr_u, seerr_k = self._resolve_endpoint("seerr")
+        if seerr_u and seerr_k:
+            sources.append("seerr")
         return CapabilityItem(
             id=self.id,
             name=self.name,
@@ -928,11 +933,12 @@ class DownloadsModule(AgentModule):
             return str(base / name)
 
         # 2. Try matching a Radarr movie
-        if season is None and lib_index.radarr_movies:
-            for m in lib_index.radarr_movies.values():
-                m_title = normalize_media_title(str(m.get("title") or ""))
-                if m_title and m_title in norm_title and m.get("path"):
-                    if year is None or m.get("year") == year:
+        if season is None and lib_index.radarr_title_map:
+            for m_title, movies in lib_index.radarr_title_map.items():
+                if not m_title or m_title not in norm_title:
+                    continue
+                for m in movies:
+                    if m.get("path") and (year is None or m.get("year") == year):
                         return str(Path(str(m["path"])) / name)
 
         # 3. Fallback to first matching allowed media root
@@ -966,7 +972,9 @@ class DownloadsModule(AgentModule):
 
             raw_dest = str(payload.get("destination") or "").strip()
             if not raw_dest:
-                lib_index = await self._build_enriched_library_index()
+                dl_dir = self._find_downloads_dir()
+                async with httpx.AsyncClient(timeout=8.0) as client:
+                    lib_index = await self._build_enriched_library_index(client, dl_dir)
                 raw_dest = self._suggest_destination_path(src, lib_index) or ""
             if not raw_dest:
                 return ActionResult(ok=False, module=self.id, action=action, message="Could not determine destination path; please specify one.")

@@ -12,7 +12,10 @@ export function normalizeServerUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
   if (!trimmed) return '';
   if (!/^https?:\/\//i.test(trimmed)) {
-    return `https://${trimmed}`;
+    const isLocalOrIp =
+      /^(localhost|127\.0\.0\.1|\[::1\]|\d{1,3}(?:\.\d{1,3}){3})(:\d+)?(\/|$)/i.test(trimmed) ||
+      /\.local(:\d+)?(\/|$)/i.test(trimmed);
+    return `${isLocalOrIp ? 'http' : 'https'}://${trimmed}`;
   }
   return trimmed;
 }
@@ -130,11 +133,13 @@ export async function serverFetch(
 
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   const headers = new Headers(initHeaders);
+  let usedSupabaseToken = false;
 
   if (!headers.has('Authorization')) {
     const accessToken = await getAccessToken();
     if (accessToken) {
       headers.set('Authorization', `Bearer ${accessToken}`);
+      usedSupabaseToken = true;
     } else if (fallbackApiKey) {
       headers.set('Authorization', `Bearer ${fallbackApiKey}`);
     }
@@ -144,28 +149,41 @@ export async function serverFetch(
     headers.set('Content-Type', 'application/json');
   }
 
-  const controller = new AbortController();
-  const externalSignal = rest.signal;
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      controller.abort(externalSignal.reason);
-    } else {
-      externalSignal.addEventListener('abort', () => controller.abort(externalSignal.reason), {
-        once: true,
+  const executeOnce = async (reqHeaders: Headers): Promise<Response> => {
+    const controller = new AbortController();
+    const externalSignal = rest.signal;
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort(externalSignal.reason);
+      } else {
+        externalSignal.addEventListener('abort', () => controller.abort(externalSignal.reason), {
+          once: true,
+        });
+      }
+    }
+
+    const timer = globalThis.setTimeout(() => controller.abort(new Error('Request timed out')), timeoutMs);
+    try {
+      return await fetch(`${baseUrl}${cleanPath}`, {
+        ...rest,
+        headers: reqHeaders,
+        signal: controller.signal,
       });
+    } finally {
+      globalThis.clearTimeout(timer);
+    }
+  };
+
+  const firstResp = await executeOnce(headers);
+  if (firstResp.status === 401 && usedSupabaseToken) {
+    const refreshed = await getAccessToken({ forceRefresh: true }).catch(() => null);
+    if (refreshed && `Bearer ${refreshed}` !== headers.get('Authorization')) {
+      const retryHeaders = new Headers(headers);
+      retryHeaders.set('Authorization', `Bearer ${refreshed}`);
+      return executeOnce(retryHeaders);
     }
   }
-
-  const timer = globalThis.setTimeout(() => controller.abort(new Error('Request timed out')), timeoutMs);
-  try {
-    return await fetch(`${baseUrl}${cleanPath}`, {
-      ...rest,
-      headers,
-      signal: controller.signal,
-    });
-  } finally {
-    globalThis.clearTimeout(timer);
-  }
+  return firstResp;
 }
 
 export async function probeServerHealth(

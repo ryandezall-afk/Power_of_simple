@@ -140,6 +140,14 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
       const res = await client.dispatchAction('diagnostics', 'restart_vpn');
       onActionResult(res);
       await load();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'diagnostics',
+        action: 'restart_vpn',
+        message: err instanceof Error ? err.message : 'Failed to restart VPN tunnel.',
+        data: {},
+      });
     } finally {
       setBusy(false);
     }
@@ -166,8 +174,13 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
         const idx = line.indexOf('=');
         if (idx > 0) envMap.set(line.slice(0, idx), line.slice(idx + 1));
       }
-      for (const [k, v] of Object.entries(protonForm)) {
-        if (v !== '') envMap.set(k, v);
+      for (const [k, rawVal] of Object.entries(protonForm)) {
+        const v = rawVal.trim();
+        if (v !== '') {
+          envMap.set(k, v);
+        } else if (k === 'SERVER_COUNTRIES' || k === 'SERVER_CITIES') {
+          envMap.delete(k);
+        }
       }
       const nextEnv = Array.from(envMap.entries()).map(([k, v]) => `${k}=${v}`);
       const res = await client.dispatchAction('docker', 'update_env', {
@@ -176,6 +189,14 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
       });
       onActionResult(res);
       if (res.ok) await load();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'diagnostics',
+        action: 'update_protonvpn',
+        message: err instanceof Error ? err.message : 'Failed to update ProtonVPN configuration.',
+        data: {},
+      });
     } finally {
       setBusy(false);
     }
@@ -190,10 +211,18 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
         .map((s) => s.trim())
         .filter(Boolean);
       const res = await client.dispatchAction('diagnostics', 'update_tailscale_prefs', {
-        prefs: { ...rest, SubnetRoutes: subnetRoutes },
+        prefs: { ...rest, Hostname: rest.Hostname.trim(), SubnetRoutes: subnetRoutes },
       });
       onActionResult(res);
       if (res.ok) await load();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'diagnostics',
+        action: 'update_tailscale_prefs',
+        message: err instanceof Error ? err.message : 'Failed to update Tailscale settings.',
+        data: {},
+      });
     } finally {
       setBusy(false);
     }
@@ -209,6 +238,14 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
       });
       onActionResult(res);
       if (res.ok) await load();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'diagnostics',
+        action: 'set_tailscale_serve',
+        message: err instanceof Error ? err.message : 'Failed to update Tailscale HTTPS route.',
+        data: {},
+      });
     } finally {
       setBusy(false);
     }
@@ -279,13 +316,21 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
     setBusy(true);
     try {
       const res = await client.dispatchAction('diagnostics', 'save_tailscale_api_key', {
-        api_key: tsApiKeyInput,
+        api_key: tsApiKeyInput.trim(),
       });
       onActionResult(res);
       if (res.ok) {
         setTsApiKeyInput('');
         await load();
       }
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'diagnostics',
+        action: 'save_tailscale_api_key',
+        message: err instanceof Error ? err.message : 'Failed to save Tailscale API key.',
+        data: {},
+      });
     } finally {
       setBusy(false);
     }
@@ -300,6 +345,14 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
       if (res.ok && typeof pol === 'string') {
         setAclPolicyText(pol);
       }
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'diagnostics',
+        action: 'fetch_tailscale_acl',
+        message: err instanceof Error ? err.message : 'Failed to fetch live Tailscale ACLs.',
+        data: {},
+      });
     } finally {
       setBusy(false);
     }
@@ -312,6 +365,14 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
         policy: aclPolicyText,
       });
       onActionResult(res);
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'diagnostics',
+        action: 'apply_tailscale_acl',
+        message: err instanceof Error ? err.message : 'Failed to apply Tailscale ACL policy.',
+        data: {},
+      });
     } finally {
       setBusy(false);
     }
@@ -325,6 +386,14 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
       });
       onActionResult(res);
       if (res.ok) await load();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'diagnostics',
+        action: 'set_tailscale_serve',
+        message: err instanceof Error ? err.message : 'Failed to clear Tailscale Serve routes.',
+        data: {},
+      });
     } finally {
       setBusy(false);
     }
@@ -974,9 +1043,19 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
                       <button
                         type="button"
                         onClick={async () => {
-                          await navigator.clipboard.writeText(aclPolicyText);
-                          setAclCopied(true);
-                          setTimeout(() => setAclCopied(false), 2000);
+                          try {
+                            await navigator.clipboard.writeText(aclPolicyText);
+                            setAclCopied(true);
+                            setTimeout(() => setAclCopied(false), 2000);
+                          } catch {
+                            onActionResult({
+                              ok: false,
+                              module: 'diagnostics',
+                              action: 'copy_acl',
+                              message: 'Unable to copy ACL policy to clipboard.',
+                              data: {},
+                            });
+                          }
                         }}
                         className="btn-glass inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium"
                       >
@@ -1071,7 +1150,12 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
         </div>
 
         <div className="glass-panel divide-y divide-ng overflow-hidden rounded-2xl text-xs">
-          {filteredPorts.map((ep, idx) => {
+          {filteredPorts.length === 0 ? (
+            <div className="p-8 text-center text-ng-muted">
+              No host port bindings match the current filter.
+            </div>
+          ) : (
+            filteredPorts.map((ep, idx) => {
             const localhostOnly = isLocalhostOnly(ep.host_ip);
             return (
               <div key={`${ep.container}-${ep.host_port}-${idx}`} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
@@ -1099,7 +1183,8 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
                 </div>
               </div>
             );
-          })}
+          })
+          )}
         </div>
       </div>
     );

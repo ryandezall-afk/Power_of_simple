@@ -4,6 +4,7 @@ import type { ServerProfile } from '../types';
 
 export const SERVERS_STORAGE_KEY = 'pos.servers.v1';
 export const SESSION_TOKENS_STORAGE_KEY = 'pos.sessionTokens.v1';
+export const LAST_SERVER_URL_STORAGE_KEY = 'pos.lastServerUrl.v1';
 const NATIVE_SECRETS_KEY = 'pos.credentials.v1';
 const INIT_TIMEOUT_MS = 2000;
 
@@ -22,9 +23,16 @@ declare global {
 export interface SecretStorePayload {
   apiKeys: Record<string, string>;
   sessionTokens: Record<string, string>;
+  supabaseAuth?: Record<string, string>;
+  lastServerUrl?: string;
 }
 
-let memoryStore: SecretStorePayload = { apiKeys: {}, sessionTokens: {} };
+let memoryStore: SecretStorePayload = {
+  apiKeys: {},
+  sessionTokens: {},
+  supabaseAuth: {},
+  lastServerUrl: undefined,
+};
 let nativeStoreAvailable = false;
 let initialized = false;
 let initPromise: Promise<void> | null = null;
@@ -96,16 +104,22 @@ async function writeNativeSecret(key: string, value: string): Promise<boolean> {
 }
 
 function parsePayload(raw: string | null): SecretStorePayload {
-  if (!raw) return { apiKeys: {}, sessionTokens: {} };
+  if (!raw) return { apiKeys: {}, sessionTokens: {}, supabaseAuth: {}, lastServerUrl: undefined };
   try {
     const parsed = JSON.parse(raw) as Partial<SecretStorePayload>;
     return {
       apiKeys: parsed.apiKeys && typeof parsed.apiKeys === 'object' ? { ...parsed.apiKeys } : {},
       sessionTokens:
         parsed.sessionTokens && typeof parsed.sessionTokens === 'object' ? { ...parsed.sessionTokens } : {},
+      supabaseAuth:
+        parsed.supabaseAuth && typeof parsed.supabaseAuth === 'object' ? { ...parsed.supabaseAuth } : {},
+      lastServerUrl:
+        typeof parsed.lastServerUrl === 'string' && parsed.lastServerUrl.trim()
+          ? parsed.lastServerUrl.trim()
+          : undefined,
     };
   } catch {
-    return { apiKeys: {}, sessionTokens: {} };
+    return { apiKeys: {}, sessionTokens: {}, supabaseAuth: {}, lastServerUrl: undefined };
   }
 }
 
@@ -188,8 +202,37 @@ export async function initSecureStorage(): Promise<void> {
       }
     }
 
+    if (!payload.lastServerUrl && typeof localStorage !== 'undefined') {
+      try {
+        const storedUrl = localStorage.getItem(LAST_SERVER_URL_STORAGE_KEY)?.trim();
+        if (storedUrl) {
+          payload.lastServerUrl = storedUrl;
+          needsMigrationWrite = true;
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
     memoryStore = payload;
     nativeStoreAvailable = native.available;
+
+    // If WebView localStorage was cleared during an app update, restore Supabase auth
+    // entries and lastServerUrl back into localStorage from the native secret store.
+    if (typeof localStorage !== 'undefined') {
+      try {
+        for (const [k, v] of Object.entries(payload.supabaseAuth ?? {})) {
+          if (k && v && !localStorage.getItem(k)) {
+            localStorage.setItem(k, v);
+          }
+        }
+        if (payload.lastServerUrl && !localStorage.getItem(LAST_SERVER_URL_STORAGE_KEY)) {
+          localStorage.setItem(LAST_SERVER_URL_STORAGE_KEY, payload.lastServerUrl);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
 
     if (native.available) {
       if (needsMigrationWrite || native.value === null) {
@@ -265,11 +308,99 @@ export function setCachedSessionToken(baseUrl: string, token: string | null): vo
   }
 }
 
+export function getCachedLastServerUrl(): string | null {
+  if (memoryStore.lastServerUrl) return memoryStore.lastServerUrl;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const val = localStorage.getItem(LAST_SERVER_URL_STORAGE_KEY)?.trim();
+      if (val) return val;
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return null;
+}
+
+export function setCachedLastServerUrl(url: string | null): void {
+  const clean = url?.trim() || undefined;
+  memoryStore = { ...memoryStore, lastServerUrl: clean };
+  if (typeof localStorage !== 'undefined') {
+    try {
+      if (clean) {
+        localStorage.setItem(LAST_SERVER_URL_STORAGE_KEY, clean);
+      } else {
+        localStorage.removeItem(LAST_SERVER_URL_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  if (nativeStoreAvailable) {
+    queuePersistNative();
+  }
+}
+
+/**
+ * Dual-layer storage adapter for Supabase auth sessions: persists to both
+ * WebView localStorage AND native Keystore/Keychain so sessions survive app updates.
+ */
+export function createPersistentEcosystemStorage(): {
+  getItem: (key: string) => string | null;
+  setItem: (key: string, value: string) => void;
+  removeItem: (key: string) => void;
+} {
+  return {
+    getItem(key: string): string | null {
+      const memVal = memoryStore.supabaseAuth?.[key];
+      if (typeof localStorage !== 'undefined') {
+        try {
+          const localVal = localStorage.getItem(key);
+          if (localVal) return localVal;
+        } catch {
+          // fall back to native-hydrated memory cache
+        }
+      }
+      return memVal ?? null;
+    },
+    setItem(key: string, value: string): void {
+      memoryStore = {
+        ...memoryStore,
+        supabaseAuth: { ...(memoryStore.supabaseAuth ?? {}), [key]: value },
+      };
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(key, value);
+        } catch {
+          // ignore storage errors
+        }
+      }
+      if (nativeStoreAvailable) {
+        queuePersistNative();
+      }
+    },
+    removeItem(key: string): void {
+      const nextAuth = { ...(memoryStore.supabaseAuth ?? {}) };
+      delete nextAuth[key];
+      memoryStore = { ...memoryStore, supabaseAuth: nextAuth };
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.removeItem(key);
+        } catch {
+          // ignore storage errors
+        }
+      }
+      if (nativeStoreAvailable) {
+        queuePersistNative();
+      }
+    },
+  };
+}
+
 /**
  * Resets internal state; intended for automated tests only.
  */
 export function _resetSecureStorageForTests(): void {
-  memoryStore = { apiKeys: {}, sessionTokens: {} };
+  memoryStore = { apiKeys: {}, sessionTokens: {}, supabaseAuth: {}, lastServerUrl: undefined };
   nativeStoreAvailable = false;
   initialized = false;
   initPromise = null;

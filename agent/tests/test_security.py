@@ -154,8 +154,31 @@ class TestSecurityAudit(unittest.TestCase):
         allowed = self.client.get("/health", headers={"Origin": "http://localhost:8420"})
         self.assertEqual(allowed.headers.get("access-control-allow-origin"), "http://localhost:8420")
 
+        for origin in (
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+            "capacitor://localhost",
+            "https://my-home-server.tail1234.ts.net",
+        ):
+            ok_resp = self.client.get("/health", headers={"Origin": origin})
+            self.assertEqual(ok_resp.headers.get("access-control-allow-origin"), origin, f"Expected CORS allow for {origin}")
+
         disallowed = self.client.get("/health", headers={"Origin": "https://evil.example.com"})
         self.assertIsNone(disallowed.headers.get("access-control-allow-origin"))
+
+    def test_move_download_without_destination_does_not_crash(self) -> None:
+        sample = self.downloads_dir / "unmatched-sample.bin"
+        sample.write_bytes(b"data")
+        resp = self.client.post(
+            "/api/modules/downloads/actions/move_download",
+            json={"payload": {"path": str(sample)}},
+            headers=self.headers,
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertFalse(body["ok"])
+        self.assertIn("destination", body["message"].lower())
 
     def test_session_cookie_secure_flag_on_https_proxy(self) -> None:
         from starlette.requests import Request

@@ -314,5 +314,90 @@ def test_first_run_server_claim_and_allowed_users_flow(
             ).status_code
             == 403
         )
+
+        # 9. /api/auth/status distinguishes unauthorized Supabase account with access_denied=True
+        stranger_status = client.get(
+            "/api/auth/status",
+            headers={"Authorization": f"Bearer {stranger_tok}"},
+        )
+        assert stranger_status.status_code == 200
+        status_body = stranger_status.json()
+        assert status_body["authenticated"] is False
+        assert status_body["claimed"] is True
+        assert status_body["access_denied"] is True
+        assert "not authorized" in str(status_body.get("detail") or "").lower()
+
+        # 10. /api/storage/raw accepts ?token=<supabase_jwt> for media previews
+        media_dir = tmp_path / "media"
+        media_dir.mkdir(exist_ok=True)
+        sample = media_dir / "cover.txt"
+        sample.write_text("hello-media", encoding="utf-8")
+        from app import main as agent_main
+
+        orig_roots = list(agent_main.settings.storage_roots)
+        try:
+            agent_main.settings.storage_roots = [str(media_dir)]
+            raw_ok = client.get(
+                "/api/storage/raw",
+                params={"path": str(sample), "token": owner_tok},
+            )
+            assert raw_ok.status_code == 200
+            assert raw_ok.text == "hello-media"
+
+            raw_denied = client.get(
+                "/api/storage/raw",
+                params={"path": str(sample), "token": stranger_tok},
+            )
+            assert raw_denied.status_code == 401
+        finally:
+            agent_main.settings.storage_roots = orig_roots
     finally:
         app.dependency_overrides.pop(get_settings, None)
+
+
+def test_jwks_key_rotation_forces_refresh_on_unknown_kid(monkeypatch: pytest.MonkeyPatch) -> None:
+    clear_jwks_cache()
+    priv1, jwk1 = _make_ec_keypair("rot-key-1")
+    priv2, jwk2 = _make_ec_keypair("rot-key-2")
+    fetch_count = 0
+
+    def fake_get(_url: str, **_kwargs: Any) -> _FakeHttpxResponse:
+        nonlocal fetch_count
+        fetch_count += 1
+        if fetch_count == 1:
+            return _FakeHttpxResponse({"keys": [jwk1]})
+        return _FakeHttpxResponse({"keys": [jwk1, jwk2]})
+
+    monkeypatch.setattr("app.core.supabase_jwt.httpx.get", fake_get)
+
+    tok1 = jwt.encode(
+        {"sub": "user-rot", "exp": int(time.time()) + 3600},
+        priv1,
+        algorithm="ES256",
+        headers={"kid": "rot-key-1"},
+    )
+    tok2 = jwt.encode(
+        {"sub": "user-rot", "exp": int(time.time()) + 3600},
+        priv2,
+        algorithm="ES256",
+        headers={"kid": "rot-key-2"},
+    )
+
+    assert verify_supabase_token(tok1, supabase_url="https://rot.supabase.co")["id"] == "user-rot"
+    assert fetch_count == 1
+    assert verify_supabase_token(tok2, supabase_url="https://rot.supabase.co")["id"] == "user-rot"
+    assert fetch_count == 2
+
+
+def test_unprefixed_supabase_url_overrides_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from app.core.config import get_settings
+
+    monkeypatch.delenv("POS_SUPABASE_URL", raising=False)
+    monkeypatch.setenv("SUPABASE_URL", "https://custom-project.supabase.co")
+    monkeypatch.setenv("POS_CONFIG_PATH", str(tmp_path / "cfg.json"))
+    get_settings.cache_clear()
+    try:
+        cfg = get_settings()
+        assert cfg.supabase_url == "https://custom-project.supabase.co"
+    finally:
+        get_settings.cache_clear()

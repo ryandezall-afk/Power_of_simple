@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { AlertCircle, Camera, CheckCircle2, KeyRound, QrCode, Server, X } from 'lucide-react';
+import { AlertCircle, Camera, CheckCircle2, Eye, EyeOff, KeyRound, QrCode, Server, X } from 'lucide-react';
 import { AgentClient, normalizeAgentUrl } from '../../lib/api';
+import { parseEcosystemQrPayload } from '../../lib/ecosystem';
 import { encodePairingPayload, generateId, parsePairingPayload } from '../../lib/storage';
 import { useEscapeKey } from '../../lib/useEscapeKey';
 import type { ServerProfile } from '../../types';
@@ -19,6 +20,7 @@ export function PairingModal({ open, onClose, onSave, initialServer, onQrSignIn 
   const [name, setName] = useState(initialServer?.name ?? '');
   const [url, setUrl] = useState(initialServer?.url ?? '');
   const [apiKey, setApiKey] = useState(initialServer?.apiKey ?? '');
+  const [showApiKey, setShowApiKey] = useState(false);
   const [qrInput, setQrInput] = useState('');
   const [testing, setTesting] = useState(false);
   const [testStatus, setTestStatus] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -29,8 +31,28 @@ export function PairingModal({ open, onClose, onSave, initialServer, onQrSignIn 
 
   if (!open) return null;
 
-  const handleImportPayload = () => {
-    const parsed = parsePairingPayload(qrInput);
+  const handleImportPayload = async () => {
+    const trimmed = qrInput.trim();
+    if (!trimmed) {
+      setTestStatus({ ok: false, msg: 'Paste a QR or pairing payload first.' });
+      return;
+    }
+    const ecoQr = parseEcosystemQrPayload(trimmed);
+    if (ecoQr && onQrSignIn) {
+      setTesting(true);
+      setTestStatus(null);
+      try {
+        await onQrSignIn(trimmed);
+        setQrInput('');
+        onClose();
+      } catch (err) {
+        setTestStatus({ ok: false, msg: err instanceof Error ? err.message : 'QR sign-in failed.' });
+      } finally {
+        setTesting(false);
+      }
+      return;
+    }
+    const parsed = parsePairingPayload(trimmed);
     if (!parsed) {
       setTestStatus({ ok: false, msg: 'Invalid QR / pairing payload.' });
       return;
@@ -42,7 +64,8 @@ export function PairingModal({ open, onClose, onSave, initialServer, onQrSignIn 
     setTestStatus({ ok: true, msg: 'Pairing payload imported. Click Test & Save.' });
   };
 
-  const handleTestAndSave = async () => {
+  const handleTestAndSave = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     const cleanUrl = normalizeAgentUrl(url);
     if (!cleanUrl) {
       setTestStatus({ ok: false, msg: 'Server URL is required.' });
@@ -54,19 +77,27 @@ export function PairingModal({ open, onClose, onSave, initialServer, onQrSignIn 
       let resolvedKey = apiKey.trim();
       let resolvedName = name.trim();
 
-      if (!resolvedKey) {
-        const paired = await AgentClient.autoPair(cleanUrl);
-        resolvedKey = paired.api_key;
-        if (!resolvedName) {
-          resolvedName = paired.server_name;
+      const probeClient = new AgentClient({ url: cleanUrl, apiKey: resolvedKey });
+      const health = await probeClient.health();
+      if (!resolvedName && health.server_name) {
+        resolvedName = health.server_name;
+      }
+
+      if (!resolvedKey && health.auto_pair) {
+        try {
+          const paired = await AgentClient.autoPair(cleanUrl);
+          resolvedKey = paired.api_key;
+          if (!resolvedName && paired.server_name) {
+            resolvedName = paired.server_name;
+          }
+        } catch {
+          // Auto-pair may be disabled; Supabase Ecosystem auth handles authentication.
         }
       }
 
-      const client = new AgentClient({ url: cleanUrl, apiKey: resolvedKey });
-      const caps = await client.capabilities();
       const profile: ServerProfile = {
         id: initialServer?.id ?? generateId(),
-        name: resolvedName || caps.server_name || 'Home Server',
+        name: resolvedName || 'Home Server',
         url: cleanUrl,
         apiKey: resolvedKey,
         createdAt: initialServer?.createdAt ?? Date.now(),
@@ -110,7 +141,7 @@ export function PairingModal({ open, onClose, onSave, initialServer, onQrSignIn 
           </button>
         </div>
 
-        <div className="space-y-4">
+        <form onSubmit={handleTestAndSave} className="space-y-4">
           <div className="glass-well rounded-xl p-3">
             <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-ng-secondary">
               <QrCode className="h-3.5 w-3.5 text-[#8B5CF6] dark:text-[#00F0FF]" />
@@ -121,21 +152,23 @@ export function PairingModal({ open, onClose, onSave, initialServer, onQrSignIn 
                 type="text"
                 value={qrInput}
                 onChange={(e) => setQrInput(e.target.value)}
-                placeholder='{"name":"Home","url":"https://...","apiKey":"..."} or pos://pair?...'
+                placeholder='pos://ecosystem-signin?... or pos://pair?...'
                 className="glass-input w-full rounded-lg px-3 py-1.5 text-xs"
               />
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={handleImportPayload}
-                  className="btn-glass flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold"
+                  disabled={testing}
+                  onClick={() => void handleImportPayload()}
+                  className="btn-glass flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
                 >
                   Import
                 </button>
                 <button
                   type="button"
+                  disabled={testing}
                   onClick={() => setScannerOpen(true)}
-                  className="btn-neon inline-flex flex-1 items-center justify-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold"
+                  className="btn-neon inline-flex flex-1 items-center justify-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
                 >
                   <Camera className="h-3.5 w-3.5" />
                   Scan
@@ -145,11 +178,17 @@ export function PairingModal({ open, onClose, onSave, initialServer, onQrSignIn 
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-ng-secondary">
+            <label htmlFor="pair-server-url" className="mb-1 block text-xs font-medium text-ng-secondary">
               Server URL <span className="text-[#FF2A85]">*</span>
             </label>
             <input
-              type="url"
+              id="pair-server-url"
+              type="text"
+              inputMode="url"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              required
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder="http://192.168.1.50:8420 or https://my-server.ts.net"
@@ -158,10 +197,11 @@ export function PairingModal({ open, onClose, onSave, initialServer, onQrSignIn 
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-ng-secondary">
+            <label htmlFor="pair-server-name" className="mb-1 block text-xs font-medium text-ng-secondary">
               Server Name <span className="text-ng-muted">(optional)</span>
             </label>
             <input
+              id="pair-server-name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -171,17 +211,32 @@ export function PairingModal({ open, onClose, onSave, initialServer, onQrSignIn 
           </div>
 
           <div>
-            <label className="mb-1 flex items-center gap-1.5 text-xs font-medium text-ng-secondary">
+            <label htmlFor="pair-server-key" className="mb-1 flex items-center gap-1.5 text-xs font-medium text-ng-secondary">
               <KeyRound className="h-3.5 w-3.5 text-ng-muted" />
-              API Key <span className="text-ng-muted">(optional — auto-paired if blank)</span>
+              Legacy API Key <span className="text-ng-muted">(optional — leave blank for Ecosystem Account)</span>
             </label>
-            <input
-              type="password"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder="Leave blank for 1-click pairing, or paste POS_API_KEY"
-              className="glass-input w-full rounded-xl px-3.5 py-2 text-sm"
-            />
+            <div className="relative">
+              <input
+                id="pair-server-key"
+                type={showApiKey ? 'text' : 'password'}
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder="Leave blank when using Power of Simple Account"
+                className="glass-input w-full rounded-xl py-2 pl-3.5 pr-10 text-sm"
+              />
+              <button
+                type="button"
+                onClick={() => setShowApiKey((v) => !v)}
+                aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
+                className="absolute inset-y-0 right-0 flex items-center px-3 text-ng-muted hover:text-ng-primary"
+              >
+                {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
           </div>
 
           {qrPayload && (
@@ -220,25 +275,24 @@ export function PairingModal({ open, onClose, onSave, initialServer, onQrSignIn 
               <span>{testStatus.msg}</span>
             </div>
           )}
-        </div>
 
-        <div className="mt-6 flex justify-end gap-2.5">
-          <button
-            type="button"
-            onClick={onClose}
-            className="btn-glass rounded-xl px-4 py-2 text-sm font-semibold"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={testing}
-            onClick={handleTestAndSave}
-            className="btn-neon rounded-xl px-4 py-2 text-sm font-semibold disabled:opacity-50"
-          >
-            {testing ? 'Connecting...' : 'Test & Save'}
-          </button>
-        </div>
+          <div className="mt-6 flex justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn-glass rounded-xl px-4 py-2 text-sm font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={testing}
+              className="btn-neon rounded-xl px-4 py-2 text-sm font-semibold disabled:opacity-50"
+            >
+              {testing ? 'Connecting...' : 'Test & Save'}
+            </button>
+          </div>
+        </form>
       </div>
 
       <LazyQrScannerModal
@@ -247,6 +301,20 @@ export function PairingModal({ open, onClose, onSave, initialServer, onQrSignIn 
         onClose={() => setScannerOpen(false)}
         onScan={async (payload) => {
           setScannerOpen(false);
+          const ecoQr = parseEcosystemQrPayload(payload);
+          if (ecoQr && onQrSignIn) {
+            setTesting(true);
+            setTestStatus(null);
+            try {
+              await onQrSignIn(payload);
+              onClose();
+            } catch (err) {
+              setTestStatus({ ok: false, msg: err instanceof Error ? err.message : 'QR sign-in failed' });
+            } finally {
+              setTesting(false);
+            }
+            return;
+          }
           const parsed = parsePairingPayload(payload);
           if (!parsed) {
             setTestStatus({ ok: false, msg: 'Unrecognized QR code format.' });

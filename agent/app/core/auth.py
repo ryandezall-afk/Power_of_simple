@@ -115,24 +115,39 @@ def authenticate_websocket(client_ip: str, candidates: list[str | None], setting
     return False
 
 
-def get_session_user_from_request(
+def inspect_session_user_from_request(
     request: Request, settings: Settings | None = None
-) -> dict[str, Any] | None:
+) -> tuple[dict[str, Any] | None, bool, str | None]:
+    """
+    Inspect the incoming request for a verified user.
+    Returns `(user, access_denied, detail)` so `/api/auth/status` can distinguish
+    between an unauthenticated request and a valid Supabase account that is not
+    authorized on a claimed Home Server.
+    """
     cfg = settings or get_settings()
 
     # 1. Prefer verified Supabase Bearer JWT if present
     auth_header = request.headers.get("authorization") or ""
     if auth_header.lower().startswith("bearer "):
         bearer_token = auth_header[7:].strip()
-        sb_user, _err, _code = _try_verify_supabase_token(bearer_token, cfg)
+        sb_user, err_detail, err_code = _try_verify_supabase_token(bearer_token, cfg)
         if sb_user:
-            return sb_user
+            return sb_user, False, None
+        if err_code == status.HTTP_403_FORBIDDEN and err_detail and err_detail != "Server not claimed yet":
+            return None, True, err_detail
 
     # 2. Legacy local session cookie or X-Session-Token (only if legacy auth is enabled)
     if not is_legacy_auth_enabled(cfg) or not _auth_manager:
-        return None
+        return None, False, None
     raw = request.cookies.get("pos_session") or request.headers.get("X-Session-Token")
-    return _auth_manager.validate_session(raw)
+    return _auth_manager.validate_session(raw), False, None
+
+
+def get_session_user_from_request(
+    request: Request, settings: Settings | None = None
+) -> dict[str, Any] | None:
+    user, _access_denied, _detail = inspect_session_user_from_request(request, settings)
+    return user
 
 
 async def require_supabase_identity(

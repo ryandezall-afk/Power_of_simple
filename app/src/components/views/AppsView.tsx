@@ -72,8 +72,10 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
   const [services, setServices] = useState<CustomService[]>([]);
   const [httpsByPort, setHttpsByPort] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [savingTool, setSavingTool] = useState(false);
 
   // Selected Service API Dashboard
   const [selectedServiceId, setSelectedServiceId] = useState<string | null>(null);
@@ -145,14 +147,24 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
 
   const loadAll = async () => {
     setLoading(true);
+    setLoadError(null);
     try {
-      const [cList, sList, sec] = await Promise.all([
-        client.containers(true).catch(() => []),
-        client.customServices().catch(() => []),
+      const [cRes, sRes, sec] = await Promise.all([
+        client.containers(true).then((v) => ({ ok: true as const, v })).catch((e) => ({ ok: false as const, e })),
+        client.customServices().then((v) => ({ ok: true as const, v })).catch((e) => ({ ok: false as const, e })),
         client.securityOverview().catch(() => null),
       ]);
-      setContainers(cList);
-      setServices(sList);
+      if (cRes.ok) setContainers(cRes.v);
+      if (sRes.ok) setServices(sRes.v);
+      if (!cRes.ok && !sRes.ok) {
+        const msg =
+          cRes.e instanceof Error
+            ? cRes.e.message
+            : sRes.e instanceof Error
+              ? sRes.e.message
+              : 'Unable to load apps & containers.';
+        setLoadError(msg);
+      }
       const map: Record<string, string> = {};
       for (const r of sec?.tailscale?.serve?.routes ?? []) {
         const localPort = r.target.split(':').pop() || '';
@@ -308,12 +320,22 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
       url: resolvedExt,
       internal_url: resolvedInt,
     };
-    const res = await client.dispatchAction('custom', 'save_service', { service: newSvc });
-    if (res.ok) {
-      await loadAll();
-      setSelectedServiceId(newSvc.id);
-    } else {
-      onActionResult(res);
+    try {
+      const res = await client.dispatchAction('custom', 'save_service', { service: newSvc });
+      if (res.ok) {
+        await loadAll();
+        setSelectedServiceId(newSvc.id);
+      } else {
+        onActionResult(res);
+      }
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'custom',
+        action: 'save_service',
+        message: err instanceof Error ? err.message : `Unable to open ${app.name} dashboard.`,
+        data: {},
+      });
     }
   };
 
@@ -364,22 +386,44 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
   const handleSaveTool = async (e: React.FormEvent) => {
     e.preventDefault();
     const id = (toolId || toolName).trim().toLowerCase().replace(/[^a-z0-9-_]+/g, '-');
-    if (!id || !toolName.trim()) return;
-    const svc: CustomService = {
-      id,
-      name: toolName.trim(),
-      category: toolCategory.trim() || 'Custom',
-      description: toolDesc.trim(),
-      adapter: toolAdapter !== 'auto' ? toolAdapter : undefined,
-      url: toolUrl.trim(),
-      internal_url: toolInternalUrl.trim(),
-      api_key: toolApiKey.trim() || undefined,
-    };
-    const res = await client.dispatchAction('custom', 'save_service', { service: svc });
-    onActionResult(res);
-    if (res.ok) {
-      setToolModalOpen(false);
-      await loadAll();
+    if (!id || !toolName.trim()) {
+      onActionResult({
+        ok: false,
+        module: 'custom',
+        action: 'save_service',
+        message: 'Service name is required.',
+        data: {},
+      });
+      return;
+    }
+    setSavingTool(true);
+    try {
+      const svc: CustomService = {
+        id,
+        name: toolName.trim(),
+        category: toolCategory.trim() || 'Custom',
+        description: toolDesc.trim(),
+        adapter: toolAdapter !== 'auto' ? toolAdapter : undefined,
+        url: toolUrl.trim().replace(/\/+$/, ''),
+        internal_url: toolInternalUrl.trim().replace(/\/+$/, ''),
+        api_key: toolApiKey.trim() || undefined,
+      };
+      const res = await client.dispatchAction('custom', 'save_service', { service: svc });
+      onActionResult(res);
+      if (res.ok) {
+        setToolModalOpen(false);
+        await loadAll();
+      }
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'custom',
+        action: 'save_service',
+        message: err instanceof Error ? err.message : 'Failed to save service configuration.',
+        data: {},
+      });
+    } finally {
+      setSavingTool(false);
     }
   };
 
@@ -1029,11 +1073,52 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
 
   const handleDeployContainer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!depName.trim() || !depImage.trim()) return;
+    const cleanName = depName.trim().toLowerCase();
+    const cleanImage = depImage.trim();
+    if (!cleanName || !/^[a-z0-9][a-z0-9_.-]{0,63}$/.test(cleanName)) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action: 'create_container',
+        message: 'Container name must start with a letter/number and contain only lowercase letters, numbers, dashes, dots, or underscores.',
+        data: {},
+      });
+      return;
+    }
+    if (!cleanImage) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action: 'create_container',
+        message: 'Docker image is required.',
+        data: {},
+      });
+      return;
+    }
+    const hp = depHostPort.trim();
+    const cp = depContainerPort.trim() || hp;
+    if (hp && (!/^\d+$/.test(hp) || Number(hp) < 1 || Number(hp) > 65535)) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action: 'create_container',
+        message: 'Host port must be a number between 1 and 65535.',
+        data: {},
+      });
+      return;
+    }
+    if (cp && (!/^\d+$/.test(cp) || Number(cp) < 1 || Number(cp) > 65535)) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action: 'create_container',
+        message: 'Container port must be a number between 1 and 65535.',
+        data: {},
+      });
+      return;
+    }
     setDeploying(true);
     try {
-      const hp = depHostPort.trim();
-      const cp = depContainerPort.trim() || hp;
       const ports: Array<{ host_port: string; container_port: string; protocol: string }> =
         hp && cp ? [{ host_port: hp, container_port: cp, protocol: 'tcp' }] : [];
       for (const line of depExtraPortsText.split('\n')) {
@@ -1064,8 +1149,8 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
         .filter((s) => s.startsWith('/'));
 
       const res = await client.dispatchAction('docker', 'create_container', {
-        name: depName.trim().toLowerCase(),
-        image: depImage.trim(),
+        name: cleanName,
+        image: cleanImage,
         ports,
         bind_localhost: depBindLocalhost,
         route_via_vpn: depRouteVpn,
@@ -1094,11 +1179,15 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
         ) {
           const pNum = Number(hp);
           const httpsPort = pNum < 10000 ? 10000 + pNum : pNum;
-          await client.dispatchAction('diagnostics', 'set_tailscale_serve', {
-            enabled: true,
-            port: pNum,
-            https_port: httpsPort,
-          });
+          try {
+            await client.dispatchAction('diagnostics', 'set_tailscale_serve', {
+              enabled: true,
+              port: pNum,
+              https_port: httpsPort,
+            });
+          } catch {
+            // Non-fatal: container deployed successfully even if Tailscale Serve is unavailable
+          }
         }
         setDeployOpen(false);
         setDepName('');
@@ -1116,6 +1205,14 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
         setTemplateQuery('');
         await loadAll();
       }
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action: 'create_container',
+        message: err instanceof Error ? err.message : 'Container deployment failed.',
+        data: {},
+      });
     } finally {
       setDeploying(false);
     }
@@ -1127,6 +1224,14 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
       const res = await client.dispatchAction('docker', action, { container_id: c.id });
       onActionResult(res);
       await loadAll();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action,
+        message: err instanceof Error ? err.message : `Failed to ${action} ${c.name}.`,
+        data: {},
+      });
     } finally {
       setBusyKey(null);
     }
@@ -1137,6 +1242,14 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
     try {
       const logs = await client.containerLogs(c.id, 200);
       setLogsModal({ name: c.name, logs });
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action: 'logs',
+        message: err instanceof Error ? err.message : `Unable to load logs for ${c.name}.`,
+        data: {},
+      });
     } finally {
       setBusyKey(null);
     }
@@ -1169,6 +1282,14 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
         setSettingsContainer(null);
         await loadAll();
       }
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action: 'update_limits',
+        message: err instanceof Error ? err.message : 'Failed to update container limits.',
+        data: {},
+      });
     } finally {
       setSavingSettings(false);
     }
@@ -1192,6 +1313,14 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
         setSettingsContainer(null);
         await loadAll();
       }
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action: 'update_env',
+        message: err instanceof Error ? err.message : 'Failed to update container environment.',
+        data: {},
+      });
     } finally {
       setSavingSettings(false);
     }
@@ -1270,6 +1399,19 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
           </button>
         </div>
       </div>
+
+      {loadError && (
+        <div className="glass-panel flex items-center justify-between gap-3 rounded-2xl border-amber-500/35 px-4 py-3 text-xs">
+          <span className="text-ng-secondary">{loadError}</span>
+          <button
+            type="button"
+            onClick={() => void loadAll()}
+            className="btn-glass shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Unified Grid */}
       {loading && unifiedApps.length === 0 ? (
@@ -2147,7 +2289,9 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setToolModalOpen(false)} className="btn-glass rounded-xl px-3.5 py-2 text-xs font-semibold">Cancel</button>
-                <button type="submit" className="btn-neon rounded-xl px-4 py-2 text-xs font-semibold">Save</button>
+                <button type="submit" disabled={savingTool} className="btn-neon rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50">
+                  {savingTool ? 'Saving...' : 'Save Changes'}
+                </button>
               </div>
             </form>
           </div>
@@ -2200,6 +2344,14 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
             onActionResult(res);
             if (res.ok) await loadAll();
             setConfirmDeleteService(null);
+          } catch (err) {
+            onActionResult({
+              ok: false,
+              module: 'custom',
+              action: 'delete_service',
+              message: err instanceof Error ? err.message : `Failed to delete ${target.name}.`,
+              data: {},
+            });
           } finally {
             setBusyKey(null);
           }

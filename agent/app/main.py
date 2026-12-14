@@ -18,6 +18,7 @@ from app.core.auth import (
     create_companion_stream_token,
     get_owner_store,
     get_session_user_from_request,
+    inspect_session_user_from_request,
     require_admin,
     require_auth,
     require_companion_media_auth,
@@ -250,10 +251,15 @@ _raw_cors = [o.strip() for o in settings.cors_origins if o.strip()]
 _has_wildcard_cors = "*" in _raw_cors
 _explicit_cors_origins = [o for o in _raw_cors if o != "*"]
 _cors_wildcard_only = _has_wildcard_cors and not _explicit_cors_origins
+_DEFAULT_CORS_ORIGIN_REGEX = (
+    r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+    r"|^https://[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net(:\d+)?$"
+)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"] if _cors_wildcard_only else _explicit_cors_origins,
+    allow_origin_regex=None if _cors_wildcard_only else _DEFAULT_CORS_ORIGIN_REGEX,
     allow_credentials=not _cors_wildcard_only,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -381,7 +387,7 @@ async def auth_remove_allowed_user(
 
 @app.get("/api/auth/status")
 async def auth_status(request: Request, cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
-    user = get_session_user_from_request(request, cfg)
+    user, access_denied, detail = inspect_session_user_from_request(request, cfg)
     owner_store = get_owner_store(cfg)
     return {
         "initialized": auth_manager.is_initialized(),
@@ -390,6 +396,8 @@ async def auth_status(request: Request, cfg: Settings = Depends(get_settings)) -
         "claimed": owner_store.is_claimed(cfg.allowed_owner_user_ids),
         "supabase_auth_enabled": is_supabase_auth_configured(cfg),
         "legacy_auth_enabled": is_legacy_auth_enabled(cfg),
+        "access_denied": access_denied,
+        "detail": detail,
     }
 
 
@@ -720,7 +728,7 @@ async def storage_file_preview(path: str = Query(...)) -> dict[str, Any]:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
-@app.get("/api/storage/raw", dependencies=[Depends(require_auth)])
+@app.get("/api/storage/raw", dependencies=[Depends(require_companion_media_auth)])
 async def storage_file_raw(path: str = Query(...)) -> FileResponse:
     try:
         resolved = await asyncio.to_thread(storage_mod.resolve_file_path, path)
@@ -959,7 +967,7 @@ async def companion_proxy_stream(
     request: Request,
     cfg: Settings = Depends(get_settings),
 ):
-    raw_body = await request.body() if request.method in {"POST", "PUT", "PATCH"} else None
+    raw_body = await request.body() if request.method in {"POST", "PUT", "PATCH", "DELETE"} else None
     params = {
         k: v
         for k, v in request.query_params.items()

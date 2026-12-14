@@ -13,10 +13,25 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from app.core.auth import authenticate_websocket, get_session_user_from_request, require_admin, require_auth, set_auth_manager
+from app.core.auth import (
+    authenticate_websocket,
+    get_owner_store,
+    get_session_user_from_request,
+    require_admin,
+    require_auth,
+    require_owner,
+    require_supabase_identity,
+    set_auth_manager,
+)
 from app.core.auth_users import AuthManager
 from app.core.bootstrap import AGENT_VERSION, MIN_APP_VERSION, print_first_boot_banner
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, is_legacy_auth_enabled, is_supabase_auth_configured
+from app.core.server_owner import ServerAlreadyClaimedError
+from app.modules.companion_proxy import (
+    get_companion_media_storage,
+    list_companion_services,
+    proxy_companion_request,
+)
 from app.core.db import AgentDB
 from app.core.events import EventBus
 from app.core.metrics_history import MetricsHistory, WindowType
@@ -298,13 +313,79 @@ async def auto_pair(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
     }
 
 
+@app.get("/api/auth/claim-status")
+async def auth_claim_status(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+    owner_store = get_owner_store(cfg)
+    return {
+        "claimed": owner_store.is_claimed(cfg.allowed_owner_user_ids),
+        "supabase_auth_enabled": is_supabase_auth_configured(cfg),
+        "server_name": cfg.server_name,
+    }
+
+
+@app.post("/api/auth/claim")
+async def auth_claim_server(
+    identity: dict[str, Any] = Depends(require_supabase_identity),
+    cfg: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    owner_store = get_owner_store(cfg)
+    try:
+        state = owner_store.claim(
+            str(identity["id"]),
+            email=identity.get("email"),
+            env_allowlist=cfg.allowed_owner_user_ids,
+        )
+    except ServerAlreadyClaimedError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    event_bus.record(
+        "auth.claimed",
+        {"message": f"Home Server claimed by {identity.get('email') or identity['id']}", "ok": True},
+    )
+    return {
+        "ok": True,
+        "claimed": True,
+        "owner_user_id": state["owner_user_id"],
+        "server_name": cfg.server_name,
+    }
+
+
+@app.get("/api/auth/allowed-users", dependencies=[Depends(require_owner)])
+async def auth_list_allowed_users(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+    return get_owner_store(cfg).list_allowed(cfg.allowed_owner_user_ids)
+
+
+@app.post("/api/auth/allowed-users", dependencies=[Depends(require_owner)])
+async def auth_add_allowed_user(
+    body: dict[str, Any], cfg: Settings = Depends(get_settings)
+) -> dict[str, Any]:
+    user_id = str(body.get("user_id") or "").strip()
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="user_id is required.")
+    state = get_owner_store(cfg).add_allowed_user(user_id)
+    event_bus.record("auth.allowed_user_added", {"message": f"Granted server access to {user_id}", "ok": True})
+    return {"ok": True, **state}
+
+
+@app.delete("/api/auth/allowed-users/{user_id}", dependencies=[Depends(require_owner)])
+async def auth_remove_allowed_user(
+    user_id: str, cfg: Settings = Depends(get_settings)
+) -> dict[str, Any]:
+    state = get_owner_store(cfg).remove_allowed_user(user_id)
+    event_bus.record("auth.allowed_user_removed", {"message": f"Revoked server access for {user_id}", "ok": True})
+    return {"ok": True, **state}
+
+
 @app.get("/api/auth/status")
-async def auth_status(request: Request) -> dict[str, Any]:
-    user = get_session_user_from_request(request)
+async def auth_status(request: Request, cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+    user = get_session_user_from_request(request, cfg)
+    owner_store = get_owner_store(cfg)
     return {
         "initialized": auth_manager.is_initialized(),
         "authenticated": user is not None,
         "user": user,
+        "claimed": owner_store.is_claimed(cfg.allowed_owner_user_ids),
+        "supabase_auth_enabled": is_supabase_auth_configured(cfg),
+        "legacy_auth_enabled": is_legacy_auth_enabled(cfg),
     }
 
 
@@ -814,6 +895,43 @@ async def tool_system_action_post(service_id: str, body: dict[str, Any]) -> dict
 async def deezer_search(q: str = Query(..., min_length=1)) -> dict[str, Any]:
     results = await custom_mod.search_deezer(q)
     return {"results": results}
+
+
+# ============================================================================
+# Authenticated Companion App Proxy Endpoints (Nocturne, Music, etc.)
+# All third-party API keys stay strictly server-side.
+# ============================================================================
+
+
+@app.get("/api/companion/services", dependencies=[Depends(require_auth)])
+async def companion_services(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+    return {"services": list_companion_services(cfg)}
+
+
+@app.get("/api/companion/storage/media", dependencies=[Depends(require_auth)])
+async def companion_media_storage(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+    return await asyncio.to_thread(get_companion_media_storage, storage_mod, cfg)
+
+
+@app.post("/api/companion/proxy/{service_id}", dependencies=[Depends(require_auth)])
+async def companion_proxy(
+    service_id: str,
+    body: dict[str, Any],
+    cfg: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    try:
+        return await proxy_companion_request(
+            service_id,
+            method=str(body.get("method") or "GET"),
+            path=str(body.get("path") or "/"),
+            params=body.get("params") if isinstance(body.get("params"), dict) else None,
+            body=body.get("body"),
+            settings=cfg,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
 _USER_ALLOWED_ACTIONS = {

@@ -31,7 +31,24 @@ import {
   saveActiveServerId,
   saveServers,
 } from './lib/storage';
-import { useTheme } from './lib/theme';
+import { useTheme, type ThemePreference } from './lib/theme';
+import { applyTextSize, saveTextSize, type TextSizePreference } from './lib/textSize';
+import {
+  claimQrSignInSession,
+  getLinkedServers,
+  getProfile,
+  getSession,
+  initPowerOfSimpleEcosystem,
+  isEcosystemConfigured,
+  onAuthStateChange,
+  parseEcosystemQrPayload,
+  removeUserServer,
+  setCachedEcosystemAccessToken,
+  signOut as ecosystemSignOut,
+  syncPreferences,
+  upsertUserServer,
+  type Session as EcosystemSession,
+} from './lib/ecosystem';
 import { useBackHandler, useEscapeKey } from './lib/useEscapeKey';
 import { isNativeTauriApp, platformFeatures } from './lib/platform';
 import {
@@ -81,7 +98,8 @@ const MODULE_SHORT_LABELS: Record<string, string> = {
 };
 
 export function App() {
-  const { preference: themePreference, setPreference: setThemePreference, resolvedTheme } = useTheme();
+  const { preference: themePreference, setPreference: setThemePreferenceLocal, resolvedTheme } = useTheme();
+  const [ecosystemSession, setEcosystemSession] = useState<EcosystemSession | null>(null);
   const [servers, setServers] = useState<ServerProfile[]>(() => loadServers());
   const [activeId, setActiveId] = useState<string | null>(() => {
     const saved = loadActiveServerId();
@@ -96,6 +114,13 @@ export function App() {
   const [editingServer, setEditingServer] = useState<ServerProfile | null>(null);
   const [mobileServerMenuOpen, setMobileServerMenuOpen] = useState(false);
   const [authState, setAuthState] = useState<AuthStatusResponse | null>(null);
+  const [serverClaimStatus, setServerClaimStatus] = useState<{
+    claimed: boolean;
+    supabase_auth_enabled?: boolean;
+    server_name?: string;
+  } | null>(null);
+  const [claimingServer, setClaimingServer] = useState(false);
+  const [claimError, setClaimError] = useState<string | null>(null);
   const [caps, setCaps] = useState<CapabilitiesResponse | null>(null);
   const [agentVersion, setAgentVersion] = useState<string | null>(null);
   const [connError, setConnError] = useState<string | null>(null);
@@ -152,6 +177,115 @@ export function App() {
       setCheckingUpdate(false);
     }
   };
+
+  const setThemePreference = (pref: ThemePreference) => {
+    setThemePreferenceLocal(pref);
+    if (ecosystemSession) {
+      void syncPreferences({ theme_preference: pref }).catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    initPowerOfSimpleEcosystem();
+    if (!isEcosystemConfigured()) return;
+
+    let cancelled = false;
+    void getSession().then((session) => {
+      if (cancelled) return;
+      setCachedEcosystemAccessToken(session?.access_token ?? null);
+      setEcosystemSession(session);
+    });
+
+    const unsubscribe = onAuthStateChange((_event, session) => {
+      setCachedEcosystemAccessToken(session?.access_token ?? null);
+      setEcosystemSession(session);
+      setRetryNonce((n) => n + 1);
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!ecosystemSession) return;
+    let cancelled = false;
+
+    // 1. Pull shared profile preferences (theme + text size) across apps
+    void getProfile()
+      .then((profile) => {
+        if (cancelled || !profile) return;
+        if (
+          profile.theme_preference === 'system' ||
+          profile.theme_preference === 'light' ||
+          profile.theme_preference === 'dark'
+        ) {
+          setThemePreferenceLocal(profile.theme_preference);
+        }
+        if (
+          profile.text_size === 'system' ||
+          profile.text_size === 'small' ||
+          profile.text_size === 'default' ||
+          profile.text_size === 'large' ||
+          profile.text_size === 'xlarge'
+        ) {
+          applyTextSize(profile.text_size as TextSizePreference);
+          saveTextSize(profile.text_size as TextSizePreference);
+        }
+      })
+      .catch(() => {});
+
+    // 2. Discover linked Home Servers from user_servers (and publish local active server if none in cloud yet)
+    void getLinkedServers()
+      .then((remoteServers) => {
+        if (cancelled) return;
+        if (remoteServers.length > 0) {
+          setServers((prev) => {
+            const next = [...prev.filter((s) => s.url !== 'demo://local')];
+            let firstDiscoveredId: string | null = null;
+            for (const remote of remoteServers) {
+              const cleanRemote = normalizeAgentUrl(remote.server_url);
+              const existing = next.find((s) => normalizeAgentUrl(s.url) === cleanRemote);
+              if (!existing) {
+                const created: ServerProfile = {
+                  id: generateId(),
+                  name: remote.server_name || 'My Home Server',
+                  url: cleanRemote,
+                  apiKey: '',
+                  createdAt: Date.now(),
+                };
+                next.push(created);
+                if (!firstDiscoveredId || remote.is_primary) {
+                  firstDiscoveredId = created.id;
+                }
+              } else if (remote.is_primary && !firstDiscoveredId) {
+                firstDiscoveredId = existing.id;
+              }
+            }
+            if (!activeId && firstDiscoveredId) {
+              setActiveId(firstDiscoveredId);
+            }
+            return next;
+          });
+        } else {
+          const currentReal = servers.find((s) => s.id === activeId && s.url !== 'demo://local');
+          if (currentReal) {
+            void upsertUserServer({
+              server_name: currentReal.name,
+              server_url: currentReal.url,
+              is_primary: true,
+            }).catch(() => {});
+          }
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ecosystemSession?.user?.id]);
 
   const activeServer = useMemo(
     () => servers.find((s) => s.id === activeId) ?? null,
@@ -237,6 +371,8 @@ export function App() {
   useEffect(() => {
     if (!client) {
       setAuthState(null);
+      setServerClaimStatus(null);
+      setClaimError(null);
       setCaps(null);
       setAgentVersion(null);
       setConnError(null);
@@ -245,6 +381,7 @@ export function App() {
     }
     let cancelled = false;
     setConnError(null);
+    setClaimError(null);
     client
       .health()
       .then((h) => {
@@ -253,6 +390,18 @@ export function App() {
       .catch(() => {
         if (!cancelled) setAgentVersion(null);
       });
+    if (!isDemo) {
+      client
+        .claimStatus()
+        .then((cs) => {
+          if (!cancelled) setServerClaimStatus(cs);
+        })
+        .catch(() => {
+          if (!cancelled) setServerClaimStatus({ claimed: true });
+        });
+    } else {
+      setServerClaimStatus({ claimed: true });
+    }
     client
       .authStatus()
       .then((st) => {
@@ -353,9 +502,34 @@ export function App() {
         : [...cleaned, profile];
     });
     setActiveId(profile.id);
+    if (isReal && ecosystemSession) {
+      void upsertUserServer({
+        server_name: profile.name,
+        server_url: profile.url,
+        is_primary: true,
+      }).catch(() => {});
+    }
   };
 
   const handleQrScanSignIn = async (rawPayload: string) => {
+    // 1. Check unified Ecosystem QR Sign-In (pos://ecosystem-signin?code=...&k=...)
+    const ecoQr = parseEcosystemQrPayload(rawPayload);
+    if (ecoQr) {
+      const { session, user } = await claimQrSignInSession(rawPayload);
+      setCachedEcosystemAccessToken(session?.access_token ?? null);
+      setEcosystemSession(session);
+      setRetryNonce((n) => n + 1);
+      showToast({
+        ok: true,
+        module: 'auth',
+        action: 'qr_login',
+        message: `Signed in to Ecosystem as ${user?.email || 'your account'} via QR code`,
+        data: {},
+      });
+      return;
+    }
+
+    // 2. Fallback to legacy local server QR pairing/sign-in
     const parsed = parsePairingPayload(rawPayload);
     if (!parsed) {
       throw new Error('Unrecognized QR sign-in code.');
@@ -436,7 +610,56 @@ export function App() {
     handleSaveServer(demoProfile);
   };
 
+  const handleClaimServer = async () => {
+    if (!client || !activeServer || isDemo) return;
+    setClaimingServer(true);
+    setClaimError(null);
+    try {
+      const res = await client.claimServer();
+      setServerClaimStatus({
+        claimed: true,
+        supabase_auth_enabled: true,
+        server_name: res.server_name,
+      });
+      setConnError(null);
+      if (ecosystemSession) {
+        await upsertUserServer({
+          server_name: res.server_name || activeServer.name,
+          server_url: activeServer.url,
+          is_primary: true,
+        }).catch(() => {});
+        if (ecosystemSession.user) {
+          setAuthState({
+            initialized: true,
+            authenticated: true,
+            user: {
+              id: ecosystemSession.user.id,
+              username: ecosystemSession.user.email || ecosystemSession.user.id,
+              role: 'admin',
+            },
+          });
+        }
+      }
+      showToast({
+        ok: true,
+        module: 'auth',
+        action: 'claim_server',
+        message: `Claimed '${res.server_name || activeServer.name}' and linked to your ecosystem account.`,
+        data: {},
+      });
+      setRetryNonce((n) => n + 1);
+    } catch (err) {
+      setClaimError(err instanceof Error ? err.message : 'Failed to claim Home Server.');
+    } finally {
+      setClaimingServer(false);
+    }
+  };
+
   const handleDeleteServer = (id: string) => {
+    const target = servers.find((s) => s.id === id);
+    if (target && target.url !== 'demo://local' && ecosystemSession) {
+      void removeUserServer(target.url).catch(() => {});
+    }
     setServers((prev) => {
       const next = prev.filter((s) => s.id !== id);
       if (activeId === id) {
@@ -947,9 +1170,20 @@ export function App() {
                 }}
                 onDeleteServer={handleDeleteServer}
                 authUser={authState?.authenticated ? authState.user : null}
+                ecosystemSession={ecosystemSession}
+                onEcosystemSessionChange={(nextSession) => {
+                  setCachedEcosystemAccessToken(nextSession?.access_token ?? null);
+                  setEcosystemSession(nextSession);
+                  setRetryNonce((n) => n + 1);
+                }}
                 client={client}
                 isDemo={isDemo}
                 onSignOut={async () => {
+                  if (ecosystemSession) {
+                    await ecosystemSignOut().catch(() => {});
+                    setCachedEcosystemAccessToken(null);
+                    setEcosystemSession(null);
+                  }
                   if (client) await client.authLogout().catch(() => {});
                   setAuthState((prev) => (prev ? { ...prev, authenticated: false, user: null } : null));
                 }}
@@ -974,6 +1208,61 @@ export function App() {
                 setPairingOpen(true);
               }}
             />
+          ) : !isDemo &&
+            serverClaimStatus &&
+            !serverClaimStatus.claimed &&
+            serverClaimStatus.supabase_auth_enabled ? (
+            ecosystemSession ? (
+              <div className="flex min-h-[70vh] items-center justify-center p-4">
+                <div className="glass-modal w-full max-w-md rounded-3xl p-7 text-center">
+                  <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-[#8B5CF6]/25 to-[#00F0FF]/20 text-[#8B5CF6] shadow-[0_0_24px_rgba(139,92,246,0.3)] dark:text-[#00F0FF]">
+                    <Shield className="h-7 w-7" />
+                  </div>
+                  <h2 className="text-lg font-bold tracking-tight text-ng-primary">
+                    Claim This Home Server
+                  </h2>
+                  <p className="mt-2 text-xs leading-relaxed text-ng-secondary">
+                    <span className="font-semibold text-ng-primary">
+                      {serverClaimStatus.server_name || activeServer.name}
+                    </span>{' '}
+                    has not been claimed yet. Claiming locks ownership to{' '}
+                    <span className="font-semibold text-ng-primary">
+                      {ecosystemSession.user?.email || ecosystemSession.user?.id}
+                    </span>{' '}
+                    and automatically syncs this server to Nocturne, Music, and all your devices.
+                  </p>
+                  {claimError && (
+                    <div className="mt-4 rounded-xl border border-[#FF2A85]/40 bg-[#FF2A85]/12 p-3 text-left text-xs text-[#FF2A85]">
+                      {claimError}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    disabled={claimingServer}
+                    onClick={handleClaimServer}
+                    className="btn-neon mt-5 w-full rounded-xl py-2.5 text-sm font-semibold disabled:opacity-50"
+                  >
+                    {claimingServer ? 'Claiming Home Server...' : 'Claim This Home Server'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <LoginView
+                client={client!}
+                serverName={serverClaimStatus.server_name || activeServer.name}
+                initialized={true}
+                onAuthenticated={(user) => {
+                  setAuthState({ initialized: true, authenticated: true, user });
+                  setRetryNonce((n) => n + 1);
+                }}
+                onEcosystemAuthenticated={(session) => {
+                  setCachedEcosystemAccessToken(session?.access_token ?? null);
+                  setEcosystemSession(session);
+                  setRetryNonce((n) => n + 1);
+                }}
+                onQrSignIn={handleQrScanSignIn}
+              />
+            )
           ) : connError && !caps ? (
             <div className="glass-panel flex flex-col items-start justify-between gap-4 rounded-2xl border-amber-500/35 p-6 sm:flex-row sm:items-center">
               <div className="flex items-start gap-3">
@@ -1019,6 +1308,24 @@ export function App() {
               onAuthenticated={(user) => {
                 setServers((prev) => prev.filter((s) => s.url !== 'demo://local'));
                 setAuthState({ initialized: true, authenticated: true, user });
+                setRetryNonce((n) => n + 1);
+              }}
+              onEcosystemAuthenticated={(session) => {
+                setCachedEcosystemAccessToken(session?.access_token ?? null);
+                setEcosystemSession(session);
+                setServers((prev) => prev.filter((s) => s.url !== 'demo://local'));
+                if (session?.user) {
+                  setAuthState({
+                    initialized: true,
+                    authenticated: true,
+                    user: {
+                      id: session.user.id,
+                      username: session.user.email || session.user.id,
+                      role: 'admin',
+                    },
+                  });
+                }
+                setRetryNonce((n) => n + 1);
               }}
               onQrSignIn={handleQrScanSignIn}
             />

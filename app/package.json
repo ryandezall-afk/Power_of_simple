@@ -1,7 +1,7 @@
 {
   "name": "power-of-simple-app",
   "private": true,
-  "version": "1.0.10",
+  "version": "1.0.11",
   "license": "AGPL-3.0",
   "type": "module",
   "scripts": {
@@ -13,6 +13,7 @@
     "tauri:linux": "tauri build --bundles deb,appimage"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "@tauri-apps/api": "^2.1.0",
     "@tauri-apps/plugin-opener": "^2.7.3",
     "jsqr": "^1.4.0",

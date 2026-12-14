@@ -3,11 +3,13 @@ import { QRCodeSVG } from 'qrcode.react';
 import {
   Check,
   CheckCircle2,
+  Cloud,
   Copy,
   Download,
   Info,
   KeyRound,
   Lock,
+  LogIn,
   LogOut,
   Monitor,
   Moon,
@@ -29,6 +31,15 @@ import {
 } from 'lucide-react';
 import type { AgentClient } from '../../lib/api';
 import { buildSupportDiagnostics } from '../../lib/diagnostics';
+import {
+  createQrSignInSession,
+  isEcosystemConfigured,
+  signIn as ecosystemSignIn,
+  signOut as ecosystemSignOut,
+  signUp as ecosystemSignUp,
+  syncPreferences,
+  type Session as EcosystemSession,
+} from '../../lib/ecosystem';
 import { getAppPlatform, getDistChannel, platformFeatures } from '../../lib/platform';
 import { encodeSignInQrPayload } from '../../lib/storage';
 import type { ResolvedTheme, ThemePreference } from '../../lib/theme';
@@ -59,6 +70,8 @@ interface SettingsViewProps {
   onEditServer: (server: ServerProfile) => void;
   onDeleteServer: (id: string) => void;
   authUser: AuthUser | null;
+  ecosystemSession?: EcosystemSession | null;
+  onEcosystemSessionChange?: (session: EcosystemSession | null) => void;
   client?: AgentClient | null;
   isDemo?: boolean;
   onSignOut?: () => void;
@@ -84,6 +97,8 @@ export function SettingsView({
   onEditServer,
   onDeleteServer,
   authUser,
+  ecosystemSession = null,
+  onEcosystemSessionChange,
   client,
   isDemo = false,
   onSignOut,
@@ -123,6 +138,13 @@ export function SettingsView({
   const [mediaDirsInput, setMediaDirsInput] = useState('');
   const [downloadsDirInput, setDownloadsDirInput] = useState('');
   const [pathsSaving, setPathsSaving] = useState(false);
+
+  // Ecosystem Cloud Account form state
+  const [ecoEmail, setEcoEmail] = useState('');
+  const [ecoPassword, setEcoPassword] = useState('');
+  const [ecoRegister, setEcoRegister] = useState(false);
+  const [ecoBusy, setEcoBusy] = useState(false);
+  const ecosystemConfigured = isEcosystemConfigured();
 
   const loadSecurity = async () => {
     if (!client) return;
@@ -206,11 +228,17 @@ export function SettingsView({
   };
 
   const generateQuickSignInQr = async () => {
-    if (!client || !activeServer) return;
     setQrLoading(true);
     try {
-      const res = await client.createQrToken();
-      setQrPayload(encodeSignInQrPayload(activeServer, res.token));
+      if (ecosystemSession) {
+        const res = await createQrSignInSession({ ttlSeconds: 300 });
+        setQrPayload(res.qrPayload);
+      } else if (client && activeServer) {
+        const res = await client.createQrToken();
+        setQrPayload(encodeSignInQrPayload(activeServer, res.token));
+      } else {
+        throw new Error('Sign in first to generate a QR sign-in code.');
+      }
     } catch (err) {
       onActionResult({
         ok: false,
@@ -364,7 +392,12 @@ export function SettingsView({
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => setTextSizePreference(opt.id)}
+                        onClick={() => {
+                          setTextSizePreference(opt.id);
+                          if (ecosystemSession) {
+                            void syncPreferences({ text_size: opt.id }).catch(() => {});
+                          }
+                        }}
                         className={`rounded-xl border p-3 text-xs font-semibold transition ${
                           active
                             ? 'border-[#8B5CF6]/60 bg-[#8B5CF6]/15 text-ng-primary shadow-[0_0_16px_rgba(139,92,246,0.2)]'
@@ -379,6 +412,155 @@ export function SettingsView({
                 <p className="mt-2 text-[11px] text-ng-muted">
                   Follow System uses your device's text size setting.
                 </p>
+              </div>
+
+              <div>
+                <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-ng-muted">
+                  Ecosystem Cloud Sync (Supabase)
+                </h3>
+                {!ecosystemConfigured ? (
+                  <div className="glass-well rounded-xl px-4 py-3 text-xs text-ng-muted">
+                    Set <span className="font-mono text-ng-primary">VITE_SUPABASE_URL</span> and{' '}
+                    <span className="font-mono text-ng-primary">VITE_SUPABASE_ANON_KEY</span> to enable unified sign-in, preference sync, and automatic Home Server discovery across companion apps.
+                  </div>
+                ) : ecosystemSession ? (
+                  <div className="glass-well flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-xs">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#00F0FF]/15 text-[#0284C7] dark:text-[#00F0FF]">
+                        <Cloud className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate font-bold text-ng-primary">
+                          {ecosystemSession.user?.email || ecosystemSession.user?.id}
+                        </p>
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                          {activeServer && !isDemo && wsConnected
+                            ? '• Live • Home Server Connected'
+                            : '• Cloud Synced'}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={ecoBusy}
+                      onClick={async () => {
+                        setEcoBusy(true);
+                        try {
+                          await ecosystemSignOut();
+                          onEcosystemSessionChange?.(null);
+                          onActionResult({
+                            ok: true,
+                            module: 'auth',
+                            action: 'ecosystem_signout',
+                            message: 'Signed out of Ecosystem account.',
+                            data: {},
+                          });
+                        } catch (err) {
+                          onActionResult({
+                            ok: false,
+                            module: 'auth',
+                            action: 'ecosystem_signout',
+                            message: err instanceof Error ? err.message : 'Sign-out failed',
+                            data: {},
+                          });
+                        } finally {
+                          setEcoBusy(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#FF2A85]/35 bg-[#FF2A85]/12 px-3 py-1.5 text-xs font-semibold text-[#FF2A85] hover:bg-[#FF2A85]/20 disabled:opacity-50"
+                    >
+                      <LogOut className="h-3.5 w-3.5" /> Sign Out
+                    </button>
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setEcoBusy(true);
+                      try {
+                        const res = ecoRegister
+                          ? await ecosystemSignUp(ecoEmail, ecoPassword)
+                          : await ecosystemSignIn(ecoEmail, ecoPassword);
+                        if (res.session) {
+                          onEcosystemSessionChange?.(res.session);
+                          setEcoPassword('');
+                          onActionResult({
+                            ok: true,
+                            module: 'auth',
+                            action: 'ecosystem_signin',
+                            message: `Signed in as ${res.user?.email || ecoEmail}. Home Server synced.`,
+                            data: {},
+                          });
+                        } else if (ecoRegister) {
+                          onActionResult({
+                            ok: true,
+                            module: 'auth',
+                            action: 'ecosystem_signup',
+                            message: 'Account created! Check your email to confirm, then sign in.',
+                            data: {},
+                          });
+                          setEcoRegister(false);
+                        }
+                      } catch (err) {
+                        onActionResult({
+                          ok: false,
+                          module: 'auth',
+                          action: 'ecosystem_signin',
+                          message: err instanceof Error ? err.message : 'Ecosystem sign-in failed',
+                          data: {},
+                        });
+                      } finally {
+                        setEcoBusy(false);
+                      }
+                    }}
+                    className="glass-well space-y-3 rounded-xl p-4 text-xs"
+                  >
+                    <p className="text-ng-secondary">
+                      Sign in once to sync your Home Server URL, theme, and text size across Power of Simple, Nocturne, and Music.
+                    </p>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <input
+                        type="email"
+                        required
+                        value={ecoEmail}
+                        onChange={(e) => setEcoEmail(e.target.value)}
+                        placeholder="Email address"
+                        className="glass-input rounded-xl px-3 py-2 text-xs"
+                      />
+                      <input
+                        type="password"
+                        required
+                        value={ecoPassword}
+                        onChange={(e) => setEcoPassword(e.target.value)}
+                        placeholder="Password"
+                        className="glass-input rounded-xl px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEcoRegister((v) => !v)}
+                        className="text-[11px] font-medium text-ng-secondary hover:text-ng-primary"
+                      >
+                        {ecoRegister ? 'Have an account? Sign in' : 'New here? Create account'}
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={ecoBusy}
+                        className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
+                      >
+                        <LogIn className="h-3.5 w-3.5" />
+                        {ecoBusy
+                          ? ecoRegister
+                            ? 'Creating...'
+                            : 'Signing in...'
+                          : ecoRegister
+                            ? 'Create Account'
+                            : 'Sign In'}
+                      </button>
+                    </div>
+                  </form>
+                )}
               </div>
 
               {authUser && (
@@ -484,7 +666,7 @@ export function SettingsView({
                 </div>
               )}
 
-              {authUser && client && activeServer && !isDemo && (
+              {(ecosystemSession || (authUser && client && activeServer && !isDemo)) && (
                 <div>
                   <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-ng-muted">
                     Quick Phone Sign-In (QR Code)
@@ -496,7 +678,10 @@ export function SettingsView({
                           Sign in on your phone without typing
                         </p>
                         <p className="mt-0.5 text-[11px] text-ng-muted">
-                          Single-use, expires in 5 minutes. Pairs & signs in as {authUser.username}.
+                          Single-use, expires in 5 minutes.{' '}
+                          {ecosystemSession
+                            ? `Signs into Ecosystem (${ecosystemSession.user?.email || 'account'}) and discovers your Home Server automatically.`
+                            : `Pairs & signs in as ${authUser?.username}.`}
                         </p>
                       </div>
                       <button

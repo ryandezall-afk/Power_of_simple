@@ -1,4 +1,5 @@
 import { recordDiagnosticError } from './diagnostics';
+import { getCachedEcosystemAccessToken } from './ecosystem';
 import { getCachedSessionToken, setCachedSessionToken } from './secureStorage';
 import type {
   ActionResult,
@@ -190,8 +191,13 @@ export class AgentClient {
 
   private async request<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
     const headers = new Headers(init?.headers);
-    if (this.apiKey) {
-      headers.set('Authorization', `Bearer ${this.apiKey}`);
+    const ecosystemToken = getCachedEcosystemAccessToken();
+    if (!headers.has('Authorization')) {
+      if (ecosystemToken) {
+        headers.set('Authorization', `Bearer ${ecosystemToken}`);
+      } else if (this.apiKey) {
+        headers.set('Authorization', `Bearer ${this.apiKey}`);
+      }
     }
     const sessionToken = readSessionToken(this.baseUrl);
     if (sessionToken && !headers.has('X-Session-Token')) {
@@ -273,6 +279,17 @@ export class AgentClient {
 
   authStatus(): Promise<AuthStatusResponse> {
     return this.request('/api/auth/status');
+  }
+
+  claimStatus(): Promise<{ claimed: boolean; supabase_auth_enabled?: boolean; server_name?: string }> {
+    return this.request('/api/auth/claim-status');
+  }
+
+  claimServer(): Promise<{ ok: boolean; claimed: boolean; owner_user_id: string; server_name: string }> {
+    return this.request('/api/auth/claim', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
   }
 
   async authSetup(username: string, password: string): Promise<{ ok: boolean; user: AuthUser; token: string }> {
@@ -613,6 +630,7 @@ export class AgentClient {
 
   eventsWebSocketUrl(): string {
     const wsBase = this.baseUrl.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
-    return `${wsBase}/api/events?token=${encodeURIComponent(this.apiKey)}`;
+    const token = getCachedEcosystemAccessToken() || this.apiKey;
+    return `${wsBase}/api/events?token=${encodeURIComponent(token)}`;
   }
 }

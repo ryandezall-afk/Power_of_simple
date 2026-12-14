@@ -36,6 +36,13 @@ def _default_db_path() -> str:
     return str(modern)
 
 
+def _default_owner_state_path() -> str:
+    modern_dir = Path("/config")
+    if modern_dir.exists() and os.access(modern_dir, os.W_OK):
+        return str(modern_dir / "server_owner.json")
+    return str(Path("data") / "server_owner.json")
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="POS_",
@@ -67,7 +74,17 @@ class Settings(BaseSettings):
     media_dirs: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["/media"])
     downloads_dir: str | None = "/downloads"
 
-    # Downloads integrations (optional)
+    # Supabase Ecosystem Auth (JWKS via SUPABASE_URL preferred; HS256 SUPABASE_JWT_SECRET optional fallback)
+    supabase_url: str | None = None
+    supabase_jwt_secret: str | None = None
+    # Optional admin override; leave blank to use automatic First-Run Server Claiming (data/server_owner.json)
+    allowed_owner_user_ids: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    owner_state_path: str = Field(default_factory=_default_owner_state_path)
+    # When Supabase auth is configured, legacy API-key / local-session fallback is
+    # disabled by default unless explicitly enabled via ENABLE_LEGACY_AUTH=true.
+    enable_legacy_auth: bool | None = None
+
+    # Downloads & Companion Media Integrations (strictly server-side secrets)
     qbittorrent_url: str | None = None
     qbittorrent_username: str | None = None
     qbittorrent_password: str | None = None
@@ -77,6 +94,27 @@ class Settings(BaseSettings):
 
     radarr_url: str | None = None
     radarr_api_key: str | None = None
+
+    readarr_url: str | None = None
+    readarr_api_key: str | None = None
+
+    audiobookshelf_url: str | None = None
+    audiobookshelf_api_key: str | None = None
+
+    kavita_url: str | None = None
+    kavita_api_key: str | None = None
+
+    komga_url: str | None = None
+    komga_api_key: str | None = None
+
+    lidarr_url: str | None = None
+    lidarr_api_key: str | None = None
+
+    deemix_url: str | None = None
+    deemix_arl: str | None = None
+
+    jellyfin_url: str | None = None
+    jellyfin_api_key: str | None = None
 
     # VPN / Diagnostics
     gluetun_url: str | None = None
@@ -92,7 +130,7 @@ class Settings(BaseSettings):
     # WebSocket polling interval (seconds)
     ws_poll_interval: float = 3.0
 
-    @field_validator("cors_origins", "storage_roots", "media_dirs", "diagnostic_targets", mode="before")
+    @field_validator("cors_origins", "storage_roots", "media_dirs", "diagnostic_targets", "allowed_owner_user_ids", mode="before")
     @classmethod
     def _parse_list_env(cls, v: Any) -> list[str]:
         if isinstance(v, list):
@@ -148,7 +186,54 @@ def get_settings() -> Settings:
             if "*" not in cfg.cors_origins and pub_origin not in cfg.cors_origins:
                 cfg.cors_origins.append(pub_origin)
     cfg._first_boot = is_first_boot
+
+    # Support standard unprefixed ecosystem env vars in addition to POS_* prefixed ones
+    if not cfg.supabase_url:
+        unprefixed_url = os.getenv("SUPABASE_URL", "").strip()
+        if unprefixed_url:
+            cfg.supabase_url = unprefixed_url
+
+    if not cfg.supabase_jwt_secret:
+        unprefixed_secret = os.getenv("SUPABASE_JWT_SECRET", "").strip()
+        if unprefixed_secret:
+            cfg.supabase_jwt_secret = unprefixed_secret
+
+    if not cfg.allowed_owner_user_ids:
+        unprefixed_owners = os.getenv("ALLOWED_OWNER_USER_IDS", "").strip()
+        if unprefixed_owners:
+            cfg.allowed_owner_user_ids = Settings._parse_list_env(unprefixed_owners)
+
+    unprefixed_owner_path = os.getenv("OWNER_STATE_PATH", "").strip()
+    if unprefixed_owner_path and "POS_OWNER_STATE_PATH" not in os.environ:
+        cfg.owner_state_path = unprefixed_owner_path
+
+    if cfg.enable_legacy_auth is None:
+        raw_legacy = os.getenv("ENABLE_LEGACY_AUTH", "").strip().lower()
+        if raw_legacy in {"1", "true", "yes", "on"}:
+            cfg.enable_legacy_auth = True
+        elif raw_legacy in {"0", "false", "no", "off"}:
+            cfg.enable_legacy_auth = False
+
     return cfg
+
+
+def is_supabase_auth_configured(settings: Settings) -> bool:
+    return bool(
+        (settings.supabase_url and settings.supabase_url.strip())
+        or (settings.supabase_jwt_secret and settings.supabase_jwt_secret.strip())
+    )
+
+
+def is_legacy_auth_enabled(settings: Settings) -> bool:
+    """
+    When SUPABASE_URL or SUPABASE_JWT_SECRET is configured, legacy auth (API key / local session)
+    is only enabled if explicitly opted in via ENABLE_LEGACY_AUTH=true.
+    When neither is configured, legacy auth remains active so existing deployments and tests
+    continue to work without interruption.
+    """
+    if settings.enable_legacy_auth is not None:
+        return settings.enable_legacy_auth
+    return not is_supabase_auth_configured(settings)
 
 
 def create_docker_client(settings: Settings, timeout: int = 5) -> Any | None:

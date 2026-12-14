@@ -11,6 +11,11 @@ const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'ut
 export default defineConfig({
   base: '/',
   plugins: [react(), tailwindcss()],
+  resolve: {
+    alias: {
+      '@pos/ecosystem-core': path.resolve(__dirname, 'src/lib/ecosystem-core/index.ts'),
+    },
+  },
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version || '0.1.0'),
   },

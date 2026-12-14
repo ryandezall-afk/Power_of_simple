@@ -21,6 +21,13 @@ Thumbs.db
 .idea/
 
 # Local secrets / personal configs
+.env
+.env.*
+!.env.example
 custom_services.yaml
+owner.json
+server_owner.json
+agent/data/
+agent.db
 *.key
 *.pem

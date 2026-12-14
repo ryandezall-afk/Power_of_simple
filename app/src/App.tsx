@@ -508,19 +508,13 @@ export function App() {
           setServerUnreachable(true);
         }
         if (msg.includes('401') && activeServer && !isDemo) {
-          try {
-            const paired = await AgentClient.autoPair(activeServer.url);
-            if (!cancelled) {
-              handleSaveServer({
-                ...activeServer,
-                name: activeServer.name || paired.server_name,
-                apiKey: paired.api_key,
-              });
-              return;
-            }
-          } catch {
-            // Fall through to show connection error if auto-pair is disabled or fails
+          // HTTP 401 on a protected endpoint means authentication is required — show LoginView, not a connection error.
+          if (!cancelled) {
+            setAuthState((prev) =>
+              prev ? { ...prev, authenticated: false, user: null } : { initialized: true, authenticated: false, user: null }
+            );
           }
+          return;
         }
         if (!cancelled) {
           setConnError(msg);
@@ -1391,6 +1385,29 @@ export function App() {
                 onQrSignIn={handleQrScanSignIn}
               />
             )
+          ) : client && authState && !authState.authenticated && !isDemo ? (
+            <LoginView
+              serverName={activeServer.name}
+              onEcosystemAuthenticated={(session) => {
+                setCachedEcosystemAccessToken(session?.access_token ?? null);
+                setEcosystemSession(session);
+                setServers((prev) => prev.filter((s) => s.url !== 'demo://local'));
+                if (session?.user) {
+                  setAuthState({
+                    initialized: true,
+                    authenticated: true,
+                    user: {
+                      id: session.user.id,
+                      username: session.user.email || session.user.id,
+                      role: 'admin',
+                    },
+                  });
+                }
+                setConnError(null);
+                setRetryNonce((n) => n + 1);
+              }}
+              onQrSignIn={handleQrScanSignIn}
+            />
           ) : connError && !caps ? (
             <div className="glass-panel flex flex-col items-start justify-between gap-4 rounded-2xl border-amber-500/35 p-6 sm:flex-row sm:items-center">
               <div className="flex items-start gap-3">
@@ -1426,30 +1443,23 @@ export function App() {
                 >
                   <Pencil className="h-3.5 w-3.5" /> Edit Server
                 </button>
+                {connError.includes('403') && ecosystemSession && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await ecosystemSignOut().catch(() => {});
+                      setCachedEcosystemAccessToken(null);
+                      setEcosystemSession(null);
+                      setAuthState({ initialized: true, authenticated: false, user: null });
+                      setConnError(null);
+                    }}
+                    className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-[#FF2A85]"
+                  >
+                    <LogOut className="h-3.5 w-3.5" /> Switch Account
+                  </button>
+                )}
               </div>
             </div>
-          ) : client && authState && !authState.authenticated && !isDemo ? (
-            <LoginView
-              serverName={activeServer.name}
-              onEcosystemAuthenticated={(session) => {
-                setCachedEcosystemAccessToken(session?.access_token ?? null);
-                setEcosystemSession(session);
-                setServers((prev) => prev.filter((s) => s.url !== 'demo://local'));
-                if (session?.user) {
-                  setAuthState({
-                    initialized: true,
-                    authenticated: true,
-                    user: {
-                      id: session.user.id,
-                      username: session.user.email || session.user.id,
-                      role: 'admin',
-                    },
-                  });
-                }
-                setRetryNonce((n) => n + 1);
-              }}
-              onQrSignIn={handleQrScanSignIn}
-            />
           ) : client && caps ? (
             <>
               {activeTab === 'overview' && (

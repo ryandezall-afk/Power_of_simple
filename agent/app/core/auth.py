@@ -191,17 +191,7 @@ async def require_auth(
                 _auth_limiter.record_failure(rate_key)
             raise HTTPException(status_code=err_code, detail=err_detail)
 
-    # 2. If Supabase auth is configured, legacy is disabled, and server is unclaimed,
-    # return clear 403 so the frontend triggers the First-Run Claim flow.
-    if is_supabase_auth_configured(settings) and not is_legacy_auth_enabled(settings):
-        owner_store = get_owner_store(settings)
-        if not owner_store.is_claimed(settings.allowed_owner_user_ids):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Server not claimed yet",
-            )
-
-    # 3. Legacy auth fallback (only if explicitly enabled or Supabase auth not configured)
+    # 2. Legacy auth fallback (only if explicitly enabled or Supabase auth not configured)
     if is_legacy_auth_enabled(settings):
         session_user = get_session_user_from_request(request, settings)
         if session_user:

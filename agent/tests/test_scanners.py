@@ -30,11 +30,13 @@ class TestScannerEndpoints(unittest.TestCase):
         self.orig_media = list(agent_main.settings.media_dirs)
         self.orig_dl = agent_main.settings.downloads_dir
         self.orig_key = agent_main.settings.api_key
+        self.orig_legacy = agent_main.settings.enable_legacy_auth
 
         agent_main.settings.storage_roots = [str(self.root)]
         agent_main.settings.media_dirs = [str(self.media_dir)]
         agent_main.settings.downloads_dir = str(self.downloads_dir)
         agent_main.settings.api_key = "test-agent-api-key"
+        agent_main.settings.enable_legacy_auth = True
 
         self.client = TestClient(agent_main.app)
         self.headers = {"Authorization": "Bearer test-agent-api-key"}
@@ -43,6 +45,7 @@ class TestScannerEndpoints(unittest.TestCase):
         agent_main.settings.storage_roots = self.orig_roots
         agent_main.settings.media_dirs = self.orig_media
         agent_main.settings.downloads_dir = self.orig_dl
+        agent_main.settings.enable_legacy_auth = self.orig_legacy
         agent_main.settings.api_key = self.orig_key
         self.tmp.cleanup()
 

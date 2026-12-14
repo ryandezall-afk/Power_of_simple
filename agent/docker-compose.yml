@@ -15,6 +15,9 @@ services:
       - POS_SERVER_NAME=${POS_SERVER_NAME:-Home Server}
       - POS_MEDIA_DIRS=/media
       - POS_DOWNLOADS_DIR=/downloads
+      # Unified Ecosystem Auth (JWKS + automatic First-Run Server Claiming)
+      - SUPABASE_URL=${SUPABASE_URL:-https://uxbazomlsrvzqohlfylz.supabase.co}
+      - ENABLE_LEGACY_AUTH=${ENABLE_LEGACY_AUTH:-false}
       # Optional: public URL (LAN IP, Tailscale, or domain) embedded in the first-boot QR code
       # - POS_PUBLIC_URL=http://192.168.1.50:8420
       # Optional service integrations:

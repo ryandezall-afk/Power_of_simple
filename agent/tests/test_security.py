@@ -37,11 +37,13 @@ class TestSecurityAudit(unittest.TestCase):
         self.orig_media = list(agent_main.settings.media_dirs)
         self.orig_dl = agent_main.settings.downloads_dir
         self.orig_key = agent_main.settings.api_key
+        self.orig_legacy = agent_main.settings.enable_legacy_auth
 
         agent_main.settings.storage_roots = [str(self.media_dir), str(self.downloads_dir)]
         agent_main.settings.media_dirs = [str(self.media_dir)]
         agent_main.settings.downloads_dir = str(self.downloads_dir)
         agent_main.settings.api_key = "test-strong-api-key"
+        agent_main.settings.enable_legacy_auth = True
         auth_core._auth_limiter._failures.clear()
 
         self.client = TestClient(agent_main.app)
@@ -52,6 +54,7 @@ class TestSecurityAudit(unittest.TestCase):
         agent_main.settings.media_dirs = self.orig_media
         agent_main.settings.downloads_dir = self.orig_dl
         agent_main.settings.api_key = self.orig_key
+        agent_main.settings.enable_legacy_auth = self.orig_legacy
         auth_core._auth_limiter._failures.clear()
         self.tmp.cleanup()
 

@@ -32,6 +32,9 @@ jobs:
 
       - name: Run frontend tests & build
         working-directory: app
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
         run: |
           npm ci
           npm test
@@ -66,6 +69,9 @@ jobs:
           cache-dependency-path: app/package-lock.json
 
       - name: Build & sync embedded Web UI (app/dist -> agent/web)
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
         run: |
           npm --prefix app ci
           npm --prefix app run build

@@ -31,6 +31,9 @@ jobs:
 
       - name: Run frontend tests & build
         working-directory: app
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
         run: |
           npm ci
           npm test
@@ -76,6 +79,8 @@ jobs:
         working-directory: app
         env:
           VITE_DIST_CHANNEL: github
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
         run: npm run tauri -- build --bundles nsis
 
       - name: Stage Windows installers
@@ -122,6 +127,8 @@ jobs:
         working-directory: app
         env:
           VITE_DIST_CHANNEL: github
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
         run: npm run tauri -- build --bundles dmg
 
       - name: Upload macOS DMG
@@ -177,6 +184,8 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
           VITE_DIST_CHANNEL: linux
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
         run: npm run tauri -- build --bundles deb,appimage
 
       - name: Stage Linux packages
@@ -257,6 +266,8 @@ jobs:
         working-directory: app
         env:
           VITE_DIST_CHANNEL: github
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
           CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
         run: npm run tauri -- android build --apk --target aarch64
 
@@ -374,6 +385,8 @@ jobs:
         working-directory: app
         env:
           VITE_DIST_CHANNEL: play
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
           CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
         run: npm run tauri -- android build --aab --target aarch64 armv7
 
@@ -424,6 +437,8 @@ jobs:
         working-directory: app
         env:
           VITE_DIST_CHANNEL: play
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
           CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
         run: npm run tauri -- android build --apk --target aarch64
 
@@ -506,6 +521,8 @@ jobs:
         working-directory: app
         env:
           VITE_DIST_CHANNEL: appstore
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
         run: |
           npm run build
           cd src-tauri

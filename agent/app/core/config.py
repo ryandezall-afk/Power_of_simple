@@ -15,6 +15,8 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from app.core.bootstrap import bootstrap_config
 
 
+DEFAULT_SUPABASE_URL = "https://uxbazomlsrvzqohlfylz.supabase.co"
+
 DEFAULT_CORS_ORIGINS: list[str] = [
     "http://localhost",
     "http://127.0.0.1",
@@ -75,7 +77,7 @@ class Settings(BaseSettings):
     downloads_dir: str | None = "/downloads"
 
     # Supabase Ecosystem Auth (JWKS via SUPABASE_URL preferred; HS256 SUPABASE_JWT_SECRET optional fallback)
-    supabase_url: str | None = None
+    supabase_url: str | None = DEFAULT_SUPABASE_URL
     supabase_jwt_secret: str | None = None
     # Optional admin override; leave blank to use automatic First-Run Server Claiming (data/server_owner.json)
     allowed_owner_user_ids: Annotated[list[str], NoDecode] = Field(default_factory=list)

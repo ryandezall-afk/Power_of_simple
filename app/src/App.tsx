@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   Box,
+  CheckCircle2,
   ChevronDown,
   Download,
   HardDrive,
@@ -38,6 +39,7 @@ import {
   getLinkedServers,
   getProfile,
   getSession,
+  handleAuthCallbackFromUrl,
   initPowerOfSimpleEcosystem,
   isEcosystemConfigured,
   onAuthStateChange,
@@ -100,6 +102,24 @@ const MODULE_SHORT_LABELS: Record<string, string> = {
 export function App() {
   const { preference: themePreference, setPreference: setThemePreferenceLocal, resolvedTheme } = useTheme();
   const [ecosystemSession, setEcosystemSession] = useState<EcosystemSession | null>(null);
+  const [authCallbackState, setAuthCallbackState] = useState<'idle' | 'processing' | 'error'>(() => {
+    if (typeof window === 'undefined') return 'idle';
+    const { search, hash } = window.location;
+    const sp = new URLSearchParams(search);
+    const hp = new URLSearchParams(hash.replace(/^#/, ''));
+    if (
+      sp.has('code') ||
+      hp.has('access_token') ||
+      sp.has('error_description') ||
+      hp.has('error_description') ||
+      sp.has('error') ||
+      hp.has('error')
+    ) {
+      return 'processing';
+    }
+    return 'idle';
+  });
+  const [authCallbackError, setAuthCallbackError] = useState<string | null>(null);
   const [servers, setServers] = useState<ServerProfile[]>(() => loadServers());
   const [activeId, setActiveId] = useState<string | null>(() => {
     const saved = loadActiveServerId();
@@ -187,14 +207,53 @@ export function App() {
 
   useEffect(() => {
     initPowerOfSimpleEcosystem();
-    if (!isEcosystemConfigured()) return;
+    if (!isEcosystemConfigured()) {
+      setAuthCallbackState('idle');
+      return;
+    }
 
     let cancelled = false;
-    void getSession().then((session) => {
+    void (async () => {
+      try {
+        const cb = await handleAuthCallbackFromUrl();
+        if (cancelled) return;
+        if (cb.handled) {
+          if (cb.error) {
+            setAuthCallbackError(cb.error);
+            setAuthCallbackState('error');
+          } else if (cb.session) {
+            setCachedEcosystemAccessToken(cb.session.access_token);
+            setEcosystemSession(cb.session);
+            setRetryNonce((n) => n + 1);
+            setAuthCallbackState('idle');
+            showToast({
+              ok: true,
+              module: 'auth',
+              action: 'ecosystem_confirmed',
+              message: 'Account confirmed — signed in.',
+              data: {},
+            });
+          } else {
+            setAuthCallbackState('idle');
+          }
+          return;
+        }
+      } catch (err) {
+        if (!cancelled && authCallbackState === 'processing') {
+          setAuthCallbackError(
+            err instanceof Error ? err.message : 'Unable to complete email confirmation.'
+          );
+          setAuthCallbackState('error');
+          return;
+        }
+      }
+
+      const session = await getSession().catch(() => null);
       if (cancelled) return;
       setCachedEcosystemAccessToken(session?.access_token ?? null);
       setEcosystemSession(session);
-    });
+      setAuthCallbackState('idle');
+    })();
 
     const unsubscribe = onAuthStateChange((_event, session) => {
       setCachedEcosystemAccessToken(session?.access_token ?? null);
@@ -206,6 +265,7 @@ export function App() {
       cancelled = true;
       unsubscribe();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -1024,6 +1084,11 @@ export function App() {
               </div>
               <button
                 onClick={async () => {
+                  if (ecosystemSession) {
+                    await ecosystemSignOut().catch(() => {});
+                    setCachedEcosystemAccessToken(null);
+                    setEcosystemSession(null);
+                  }
                   if (client) await client.authLogout().catch(() => {});
                   setAuthState((prev) =>
                     prev ? { ...prev, authenticated: false, user: null } : null
@@ -1149,7 +1214,41 @@ export function App() {
             </div>
           )}
 
-          {activeTab === 'settings' ? (
+          {authCallbackState !== 'idle' ? (
+            <div className="flex min-h-[70vh] items-center justify-center p-4">
+              <div className="glass-modal w-full max-w-md rounded-3xl p-7 text-center">
+                <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-[#8B5CF6]/25 to-[#00F0FF]/20 text-[#8B5CF6] shadow-[0_0_24px_rgba(139,92,246,0.3)] dark:text-[#00F0FF]">
+                  {authCallbackState === 'error' ? (
+                    <Shield className="h-7 w-7 text-[#FF2A85]" />
+                  ) : (
+                    <CheckCircle2 className="h-7 w-7 animate-pulse text-emerald-400" />
+                  )}
+                </div>
+                <h2 className="text-lg font-bold tracking-tight text-ng-primary">
+                  {authCallbackState === 'error'
+                    ? 'Confirmation Link Issue'
+                    : 'Account confirmed — signing you in...'}
+                </h2>
+                <p className="mt-2 text-xs leading-relaxed text-ng-secondary">
+                  {authCallbackState === 'error'
+                    ? authCallbackError || 'The confirmation link may have expired or already been used.'
+                    : 'Securing your Power of Simple Ecosystem session and syncing your Home Server.'}
+                </p>
+                {authCallbackState === 'error' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthCallbackError(null);
+                      setAuthCallbackState('idle');
+                    }}
+                    className="btn-neon mt-5 w-full rounded-xl py-2.5 text-sm font-semibold"
+                  >
+                    Continue to Sign In
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : activeTab === 'settings' ? (
             <Suspense fallback={<div className="py-12 text-center text-sm text-[#94A3B8]">Loading Settings...</div>}>
               <SettingsView
                 initialSection={settingsSection}
@@ -1178,15 +1277,6 @@ export function App() {
                 }}
                 client={client}
                 isDemo={isDemo}
-                onSignOut={async () => {
-                  if (ecosystemSession) {
-                    await ecosystemSignOut().catch(() => {});
-                    setCachedEcosystemAccessToken(null);
-                    setEcosystemSession(null);
-                  }
-                  if (client) await client.authLogout().catch(() => {});
-                  setAuthState((prev) => (prev ? { ...prev, authenticated: false, user: null } : null));
-                }}
                 updateInfo={updateInfo}
                 updateError={updateError}
                 checkingUpdate={checkingUpdate}
@@ -1248,13 +1338,7 @@ export function App() {
               </div>
             ) : (
               <LoginView
-                client={client!}
                 serverName={serverClaimStatus.server_name || activeServer.name}
-                initialized={true}
-                onAuthenticated={(user) => {
-                  setAuthState({ initialized: true, authenticated: true, user });
-                  setRetryNonce((n) => n + 1);
-                }}
                 onEcosystemAuthenticated={(session) => {
                   setCachedEcosystemAccessToken(session?.access_token ?? null);
                   setEcosystemSession(session);
@@ -1302,14 +1386,7 @@ export function App() {
             </div>
           ) : client && authState && !authState.authenticated && !isDemo ? (
             <LoginView
-              client={client}
               serverName={activeServer.name}
-              initialized={authState.initialized}
-              onAuthenticated={(user) => {
-                setServers((prev) => prev.filter((s) => s.url !== 'demo://local'));
-                setAuthState({ initialized: true, authenticated: true, user });
-                setRetryNonce((n) => n + 1);
-              }}
               onEcosystemAuthenticated={(session) => {
                 setCachedEcosystemAccessToken(session?.access_token ?? null);
                 setEcosystemSession(session);

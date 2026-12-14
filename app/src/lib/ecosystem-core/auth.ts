@@ -205,6 +205,104 @@ export function onAuthStateChange(callback: EcosystemAuthStateCallback): () => v
   };
 }
 
+export interface AuthCallbackResult {
+  handled: boolean;
+  session: Session | null;
+  error?: string;
+}
+
+/**
+ * Handles Supabase email-confirmation / OAuth / magic-link callback URLs
+ * (`?code=...` or `#access_token=...`) on app launch, persists the session,
+ * and strips the one-time auth parameters from the browser URL.
+ */
+export async function handleAuthCallbackFromUrl(urlString?: string): Promise<AuthCallbackResult> {
+  const rawUrl = urlString ?? (typeof globalThis.location !== 'undefined' ? globalThis.location.href : '');
+  if (!rawUrl) return { handled: false, session: null };
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { handled: false, session: null };
+  }
+
+  const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ''));
+  const code = parsed.searchParams.get('code')?.trim() || '';
+  const accessToken = hashParams.get('access_token')?.trim() || '';
+  const refreshToken = hashParams.get('refresh_token')?.trim() || '';
+  const authError =
+    hashParams.get('error_description')?.trim() ||
+    hashParams.get('error')?.trim() ||
+    parsed.searchParams.get('error_description')?.trim() ||
+    parsed.searchParams.get('error')?.trim() ||
+    '';
+
+  const hasCallbackParams = Boolean(code || accessToken || authError);
+  if (!hasCallbackParams) {
+    return { handled: false, session: null };
+  }
+
+  const cleanBrowserUrl = () => {
+    if (urlString || typeof globalThis.history?.replaceState !== 'function') return;
+    try {
+      const cleaned = new URL(globalThis.location.href);
+      cleaned.searchParams.delete('code');
+      cleaned.searchParams.delete('error');
+      cleaned.searchParams.delete('error_description');
+      if (
+        cleaned.hash &&
+        (cleaned.hash.includes('access_token=') ||
+          cleaned.hash.includes('refresh_token=') ||
+          cleaned.hash.includes('error='))
+      ) {
+        cleaned.hash = '';
+      }
+      globalThis.history.replaceState(null, '', `${cleaned.pathname}${cleaned.search}${cleaned.hash}`);
+    } catch {
+      // ignore history errors in restricted webviews
+    }
+  };
+
+  if (authError) {
+    cleanBrowserUrl();
+    return { handled: true, session: null, error: authError };
+  }
+
+  const supabase = requireEcosystemClient();
+
+  // Supabase detectSessionInUrl may have already exchanged or parsed the URL
+  const existing = await supabase.auth.getSession();
+  if (existing.data.session) {
+    cleanBrowserUrl();
+    return { handled: true, session: existing.data.session };
+  }
+
+  if (code) {
+    const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+    cleanBrowserUrl();
+    if (error) {
+      return { handled: true, session: null, error: error.message };
+    }
+    return { handled: true, session: data.session };
+  }
+
+  if (accessToken && refreshToken) {
+    const { data, error } = await supabase.auth.setSession({
+      access_token: accessToken,
+      refresh_token: refreshToken,
+    });
+    cleanBrowserUrl();
+    if (error) {
+      return { handled: true, session: null, error: error.message };
+    }
+    return { handled: true, session: data.session };
+  }
+
+  cleanBrowserUrl();
+  return { handled: true, session: null, error: 'Incomplete authentication callback parameters.' };
+}
+
 /**
  * Generates a single-use, short-lived Quick Phone Sign-In QR session backed by
  * `qr_login_sessions`. The session tokens are encrypted client-side with AES-GCM;

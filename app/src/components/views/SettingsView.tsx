@@ -6,8 +6,9 @@ import {
   Cloud,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   Info,
-  KeyRound,
   Lock,
   LogIn,
   LogOut,
@@ -17,15 +18,11 @@ import {
   Plus,
   QrCode,
   RefreshCw,
-  Save,
   Server,
   Settings,
   Sparkles,
   Sun,
   Trash2,
-  User,
-  UserPlus,
-  Users,
   Wifi,
   WifiOff,
 } from 'lucide-react';
@@ -41,7 +38,6 @@ import {
   type Session as EcosystemSession,
 } from '../../lib/ecosystem';
 import { getAppPlatform, getDistChannel, platformFeatures } from '../../lib/platform';
-import { encodeSignInQrPayload } from '../../lib/storage';
 import type { ResolvedTheme, ThemePreference } from '../../lib/theme';
 import { useTextSize, type TextSizePreference } from '../../lib/textSize';
 import {
@@ -74,7 +70,6 @@ interface SettingsViewProps {
   onEcosystemSessionChange?: (session: EcosystemSession | null) => void;
   client?: AgentClient | null;
   isDemo?: boolean;
-  onSignOut?: () => void;
   updateInfo: AppUpdateInfo | null;
   updateError: string | null;
   checkingUpdate: boolean;
@@ -101,7 +96,6 @@ export function SettingsView({
   onEcosystemSessionChange,
   client,
   isDemo = false,
-  onSignOut,
   updateInfo,
   updateError,
   checkingUpdate,
@@ -122,17 +116,7 @@ export function SettingsView({
   const [securityLoading, setSecurityLoading] = useState(false);
   const [securityBusy, setSecurityBusy] = useState(false);
   const [autoPair, setAutoPair] = useState<boolean | null>(null);
-  const [users, setUsers] = useState<AuthUser[]>([]);
-  const [newUsername, setNewUsername] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [newRole, setNewRole] = useState<'user' | 'admin'>('user');
-  const [curPw, setCurPw] = useState('');
-  const [nextPw, setNextPw] = useState('');
-  const [confirmNextPw, setConfirmNextPw] = useState('');
-  const [confirmDeleteUser, setConfirmDeleteUser] = useState<AuthUser | null>(null);
   const [confirmDeleteServer, setConfirmDeleteServer] = useState<ServerProfile | null>(null);
-  const [resettingUserId, setResettingUserId] = useState<string | null>(null);
-  const [resetPwValue, setResetPwValue] = useState('');
 
   // Media & Downloads Paths state
   const [mediaDirsInput, setMediaDirsInput] = useState('');
@@ -142,6 +126,7 @@ export function SettingsView({
   // Ecosystem Cloud Account form state
   const [ecoEmail, setEcoEmail] = useState('');
   const [ecoPassword, setEcoPassword] = useState('');
+  const [showEcoPassword, setShowEcoPassword] = useState(false);
   const [ecoRegister, setEcoRegister] = useState(false);
   const [ecoBusy, setEcoBusy] = useState(false);
   const ecosystemConfigured = isEcosystemConfigured();
@@ -150,15 +135,10 @@ export function SettingsView({
     if (!client) return;
     setSecurityLoading(true);
     try {
-      const [overview, userList] = await Promise.all([
-        client.securityOverview(),
-        client.listUsers().catch(() => [] as AuthUser[]),
-      ]);
+      const overview = await client.securityOverview();
       setAutoPair(overview.agent_security.auto_pair);
-      setUsers(userList);
     } catch {
       setAutoPair(null);
-      setUsers([]);
     } finally {
       setSecurityLoading(false);
     }
@@ -233,11 +213,8 @@ export function SettingsView({
       if (ecosystemSession) {
         const res = await createQrSignInSession({ ttlSeconds: 300 });
         setQrPayload(res.qrPayload);
-      } else if (client && activeServer) {
-        const res = await client.createQrToken();
-        setQrPayload(encodeSignInQrPayload(activeServer, res.token));
       } else {
-        throw new Error('Sign in first to generate a QR sign-in code.');
+        throw new Error('Sign in to your Ecosystem account first to generate a QR sign-in code.');
       }
     } catch (err) {
       onActionResult({
@@ -474,6 +451,9 @@ export function SettingsView({
                   </div>
                 ) : (
                   <form
+                    key={ecoRegister ? 'eco-signup' : 'eco-signin'}
+                    method="post"
+                    autoComplete="on"
                     onSubmit={async (e) => {
                       e.preventDefault();
                       setEcoBusy(true);
@@ -520,21 +500,44 @@ export function SettingsView({
                     </p>
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                       <input
+                        name="email"
                         type="email"
+                        inputMode="email"
+                        autoComplete="username"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
                         required
                         value={ecoEmail}
                         onChange={(e) => setEcoEmail(e.target.value)}
                         placeholder="Email address"
                         className="glass-input rounded-xl px-3 py-2 text-xs"
                       />
-                      <input
-                        type="password"
-                        required
-                        value={ecoPassword}
-                        onChange={(e) => setEcoPassword(e.target.value)}
-                        placeholder="Password"
-                        className="glass-input rounded-xl px-3 py-2 text-xs"
-                      />
+                      <div className="relative">
+                        <input
+                          name={ecoRegister ? 'new-password' : 'password'}
+                          type={showEcoPassword ? 'text' : 'password'}
+                          autoComplete={ecoRegister ? 'new-password' : 'current-password'}
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          required
+                          minLength={ecoRegister ? 8 : undefined}
+                          value={ecoPassword}
+                          onChange={(e) => setEcoPassword(e.target.value)}
+                          placeholder={ecoRegister ? 'Password (8+ chars)' : 'Password'}
+                          className="glass-input w-full rounded-xl py-2 pl-3 pr-9 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowEcoPassword((v) => !v)}
+                          aria-label={showEcoPassword ? 'Hide password' : 'Show password'}
+                          title={showEcoPassword ? 'Hide password' : 'Show password'}
+                          className="absolute inset-y-0 right-0 flex items-center px-2.5 text-ng-muted transition hover:text-ng-primary"
+                        >
+                          {showEcoPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        </button>
+                      </div>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <button
@@ -562,36 +565,6 @@ export function SettingsView({
                   </form>
                 )}
               </div>
-
-              {authUser && (
-                <div>
-                  <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-ng-muted">
-                    Account & Session
-                  </h3>
-                  <div className="glass-well flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-xs">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#8B5CF6]/20 text-[#8B5CF6] dark:text-[#00F0FF]">
-                        <User className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="truncate font-bold text-ng-primary">{authUser.username}</p>
-                        <p className="text-[10px] font-semibold uppercase tracking-wider text-ng-muted">
-                          {authUser.role}
-                        </p>
-                      </div>
-                    </div>
-                    {onSignOut && (
-                      <button
-                        type="button"
-                        onClick={onSignOut}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#FF2A85]/35 bg-[#FF2A85]/12 px-3 py-1.5 text-xs font-semibold text-[#FF2A85] hover:bg-[#FF2A85]/20"
-                      >
-                        <LogOut className="h-3.5 w-3.5" /> Sign Out
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
 
               {client && authUser?.role === 'admin' && (
                 <div>
@@ -819,7 +792,7 @@ export function SettingsView({
               <div>
                 <h3 className="text-sm font-bold text-ng-primary">Agent Access & Hardening</h3>
                 <p className="text-xs text-ng-secondary">
-                  Control pairing policy, API authentication, and user accounts
+                  Control pairing policy and API authentication
                 </p>
               </div>
 
@@ -866,289 +839,6 @@ export function SettingsView({
                         Active
                       </span>
                     </div>
-                  </div>
-
-                  {/* User Accounts Management */}
-                  <div className="glass-well space-y-4 rounded-xl p-4 text-xs">
-                    <div className="flex items-center gap-2">
-                      <Users className="h-4 w-4 text-[#8B5CF6] dark:text-[#00F0FF]" />
-                      <h4 className="text-sm font-semibold text-ng-primary">User Accounts ({users.length})</h4>
-                    </div>
-
-                    <div className="glass-panel divide-y divide-ng overflow-hidden rounded-xl">
-                      {users.length === 0 ? (
-                        <div className="p-4 text-center text-ng-muted">No user accounts loaded.</div>
-                      ) : (
-                        users.map((u) => (
-                          <div key={u.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                            <div className="flex items-center gap-2">
-                              <span className="font-semibold text-ng-primary">{u.username}</span>
-                              <span
-                                className={`rounded-md px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                                  u.role === 'admin'
-                                    ? 'bg-[#8B5CF6]/18 text-[#8B5CF6] dark:text-violet-300'
-                                    : 'glass-well text-ng-muted'
-                                }`}
-                              >
-                                {u.role}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-1">
-                              {resettingUserId === u.id ? (
-                                <form
-                                  onSubmit={async (e) => {
-                                    e.preventDefault();
-                                    setSecurityBusy(true);
-                                    try {
-                                      await client.adminResetPassword(u.id, resetPwValue);
-                                      onActionResult({
-                                        ok: true,
-                                        module: 'auth',
-                                        action: 'reset_password',
-                                        message: `Password reset for '${u.username}' (other sessions signed out).`,
-                                        data: {},
-                                      });
-                                      setResettingUserId(null);
-                                      setResetPwValue('');
-                                    } catch (err) {
-                                      onActionResult({
-                                        ok: false,
-                                        module: 'auth',
-                                        action: 'reset_password',
-                                        message: err instanceof Error ? err.message : 'Failed to reset password',
-                                        data: {},
-                                      });
-                                    } finally {
-                                      setSecurityBusy(false);
-                                    }
-                                  }}
-                                  className="flex items-center gap-1.5"
-                                >
-                                  <input
-                                    required
-                                    type="password"
-                                    autoComplete="new-password"
-                                    value={resetPwValue}
-                                    onChange={(e) => setResetPwValue(e.target.value)}
-                                    placeholder="New password (8+)"
-                                    className="glass-input w-36 rounded-lg px-2.5 py-1 text-xs"
-                                  />
-                                  <button
-                                    type="submit"
-                                    disabled={securityBusy}
-                                    className="btn-neon rounded-lg px-2.5 py-1 text-[11px] font-semibold disabled:opacity-50"
-                                  >
-                                    Save
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setResettingUserId(null);
-                                      setResetPwValue('');
-                                    }}
-                                    className="btn-glass rounded-lg px-2 py-1 text-[11px]"
-                                  >
-                                    Cancel
-                                  </button>
-                                </form>
-                              ) : (
-                                <button
-                                  type="button"
-                                  disabled={securityBusy}
-                                  title={`Reset password for ${u.username}`}
-                                  onClick={() => {
-                                    setResettingUserId(u.id);
-                                    setResetPwValue('');
-                                  }}
-                                  className="rounded-lg p-1.5 text-ng-muted hover:bg-[#8B5CF6]/15 hover:text-[#8B5CF6] dark:hover:text-[#00F0FF]"
-                                >
-                                  <KeyRound className="h-3.5 w-3.5" />
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                disabled={securityBusy}
-                                title={`Delete ${u.username}`}
-                                onClick={() => setConfirmDeleteUser(u)}
-                                className="rounded-lg p-1.5 text-ng-muted hover:bg-[#FF2A85]/15 hover:text-[#FF2A85] disabled:opacity-50"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-
-                    <form
-                      method="post"
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        setSecurityBusy(true);
-                        try {
-                          await client.createUser(newUsername, newPassword, newRole);
-                          onActionResult({
-                            ok: true,
-                            module: 'auth',
-                            action: 'create_user',
-                            message: `Created ${newRole} account '${newUsername}'.`,
-                            data: {},
-                          });
-                          setNewUsername('');
-                          setNewPassword('');
-                          setUsers(await client.listUsers());
-                        } catch (err) {
-                          onActionResult({
-                            ok: false,
-                            module: 'auth',
-                            action: 'create_user',
-                            message: err instanceof Error ? err.message : 'Failed to create user',
-                            data: {},
-                          });
-                        } finally {
-                          setSecurityBusy(false);
-                        }
-                      }}
-                      className="grid grid-cols-1 gap-2.5 pt-2 sm:grid-cols-4"
-                    >
-                      <input
-                        required
-                        name="new-username"
-                        autoComplete="username"
-                        value={newUsername}
-                        onChange={(e) => setNewUsername(e.target.value)}
-                        placeholder="New username"
-                        className="glass-input rounded-xl px-3 py-2 text-xs"
-                      />
-                      <input
-                        required
-                        name="new-password"
-                        type="password"
-                        autoComplete="new-password"
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        placeholder="Password (8+ chars)"
-                        className="glass-input rounded-xl px-3 py-2 text-xs"
-                      />
-                      <select
-                        value={newRole}
-                        onChange={(e) => setNewRole(e.target.value as 'user' | 'admin')}
-                        className="glass-input rounded-xl px-3 py-2 text-xs"
-                      >
-                        <option value="user">User (View + Music)</option>
-                        <option value="admin">Admin (Full Control)</option>
-                      </select>
-                      <button
-                        type="submit"
-                        disabled={securityBusy}
-                        className="btn-neon inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50"
-                      >
-                        <UserPlus className="h-3.5 w-3.5" /> Add Account
-                      </button>
-                    </form>
-                  </div>
-
-                  {/* Change My Password */}
-                  <div className="glass-well space-y-4 rounded-xl p-4">
-                    <div className="flex items-center gap-2">
-                      <KeyRound className="h-4 w-4 text-emerald-500 dark:text-emerald-400" />
-                      <div>
-                        <h4 className="text-sm font-semibold text-ng-primary">Change My Password</h4>
-                        <p className="text-xs text-ng-secondary">
-                          Updates your password and signs out all other devices/sessions.
-                        </p>
-                      </div>
-                    </div>
-
-                    <form
-                      method="post"
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        if (nextPw.length < 8) {
-                          onActionResult({
-                            ok: false,
-                            module: 'auth',
-                            action: 'change_password',
-                            message: 'New password must be at least 8 characters.',
-                            data: {},
-                          });
-                          return;
-                        }
-                        if (nextPw !== confirmNextPw) {
-                          onActionResult({
-                            ok: false,
-                            module: 'auth',
-                            action: 'change_password',
-                            message: 'New passwords do not match.',
-                            data: {},
-                          });
-                          return;
-                        }
-                        setSecurityBusy(true);
-                        try {
-                          await client.changePassword(curPw, nextPw);
-                          onActionResult({
-                            ok: true,
-                            module: 'auth',
-                            action: 'change_password',
-                            message: 'Password updated! All other sessions have been signed out.',
-                            data: {},
-                          });
-                          setCurPw('');
-                          setNextPw('');
-                          setConfirmNextPw('');
-                        } catch (err) {
-                          onActionResult({
-                            ok: false,
-                            module: 'auth',
-                            action: 'change_password',
-                            message: err instanceof Error ? err.message : 'Failed to change password',
-                            data: {},
-                          });
-                        } finally {
-                          setSecurityBusy(false);
-                        }
-                      }}
-                      className="grid grid-cols-1 gap-2.5 sm:grid-cols-4"
-                    >
-                      <input
-                        required
-                        name="current-password"
-                        type="password"
-                        autoComplete="current-password"
-                        value={curPw}
-                        onChange={(e) => setCurPw(e.target.value)}
-                        placeholder="Current password"
-                        className="glass-input rounded-xl px-3 py-2 text-xs"
-                      />
-                      <input
-                        required
-                        name="new-password"
-                        type="password"
-                        autoComplete="new-password"
-                        value={nextPw}
-                        onChange={(e) => setNextPw(e.target.value)}
-                        placeholder="New password (8+ chars)"
-                        className="glass-input rounded-xl px-3 py-2 text-xs"
-                      />
-                      <input
-                        required
-                        name="confirm-new-password"
-                        type="password"
-                        autoComplete="new-password"
-                        value={confirmNextPw}
-                        onChange={(e) => setConfirmNextPw(e.target.value)}
-                        placeholder="Confirm new password"
-                        className="glass-input rounded-xl px-3 py-2 text-xs"
-                      />
-                      <button
-                        type="submit"
-                        disabled={securityBusy}
-                        className="btn-neon-emerald inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50"
-                      >
-                        <Save className="h-3.5 w-3.5" /> Update Password
-                      </button>
-                    </form>
                   </div>
                 </>
               )}
@@ -1407,50 +1097,6 @@ export function SettingsView({
           if (!confirmDeleteServer) return;
           onDeleteServer(confirmDeleteServer.id);
           setConfirmDeleteServer(null);
-        }}
-      />
-
-      <ConfirmModal
-        open={Boolean(confirmDeleteUser)}
-        title="Delete User Account"
-        description={
-          <>
-            Permanently delete user{' '}
-            <strong className="text-ng-primary">{confirmDeleteUser?.username}</strong>? They will
-            immediately lose access to this server.
-          </>
-        }
-        target={confirmDeleteUser ? `${confirmDeleteUser.username} (${confirmDeleteUser.role})` : undefined}
-        confirmLabel="Delete User"
-        busyLabel="Deleting..."
-        busy={securityBusy}
-        onCancel={() => setConfirmDeleteUser(null)}
-        onConfirm={async () => {
-          if (!confirmDeleteUser || !client) return;
-          const target = confirmDeleteUser;
-          setSecurityBusy(true);
-          try {
-            await client.deleteUser(target.id);
-            onActionResult({
-              ok: true,
-              module: 'auth',
-              action: 'delete_user',
-              message: `Deleted user '${target.username}'.`,
-              data: {},
-            });
-            setUsers(await client.listUsers());
-            setConfirmDeleteUser(null);
-          } catch (err) {
-            onActionResult({
-              ok: false,
-              module: 'auth',
-              action: 'delete_user',
-              message: err instanceof Error ? err.message : 'Failed to delete user',
-              data: {},
-            });
-          } finally {
-            setSecurityBusy(false);
-          }
         }}
       />
     </div>

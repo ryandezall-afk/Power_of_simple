@@ -216,6 +216,10 @@ export function WelcomeOnboardingView({
           'Account created! Check your email to confirm your address, then switch to Sign In below.'
         );
         setStep1AuthMode('signin');
+      } else {
+        setStep1Error(
+          'Sign-in did not return an active session. Please check your email for a confirmation link or try again.'
+        );
       }
     } catch (err) {
       setStep1Error(err instanceof Error ? err.message : 'Authentication failed.');

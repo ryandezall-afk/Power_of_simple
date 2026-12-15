@@ -55,14 +55,12 @@ function ensureEcosystemInitialized(forceReinit = false): void {
   }
 }
 
-ensureEcosystemInitialized();
-
 export function initPowerOfSimpleEcosystem(): void {
   if (tokenSubscriptionInitialized) return;
   tokenSubscriptionInitialized = true;
 
-  // Re-initialize after initSecureStorage() has hydrated native Keystore/Keychain values
-  ensureEcosystemInitialized(true);
+  // Initialize once after initSecureStorage() has hydrated native Keystore/Keychain values
+  ensureEcosystemInitialized(false);
   if (!isEcosystemConfigured()) {
     return;
   }

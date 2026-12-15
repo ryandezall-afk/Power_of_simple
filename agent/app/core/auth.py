@@ -60,8 +60,8 @@ def _try_verify_supabase_token(
             supabase_url=settings.supabase_url,
             jwt_secret=settings.supabase_jwt_secret,
         )
-    except SupabaseJwtError:
-        return None, None, None
+    except SupabaseJwtError as exc:
+        return None, f"Supabase token verification failed: {exc}", status.HTTP_401_UNAUTHORIZED
 
     owner_store = get_owner_store(settings)
     claimed, allowed, is_owner = owner_store.check_access(
@@ -135,6 +135,8 @@ def inspect_session_user_from_request(
             return sb_user, False, None
         if err_code == status.HTTP_403_FORBIDDEN and err_detail and err_detail != "Server not claimed yet":
             return None, True, err_detail
+        if err_code == status.HTTP_401_UNAUTHORIZED and err_detail and not is_legacy_auth_enabled(cfg):
+            return None, False, err_detail
 
     # 2. Legacy local session cookie or X-Session-Token (only if legacy auth is enabled)
     if not is_legacy_auth_enabled(cfg) or not _auth_manager:
@@ -205,10 +207,13 @@ async def require_auth(
             _auth_limiter.reset(rate_key)
             return sb_user
         if err_detail and err_code:
-            # Do not burn rate limit on unclaimed server handshake
-            if err_detail != "Server not claimed yet":
-                _auth_limiter.record_failure(rate_key)
-            raise HTTPException(status_code=err_code, detail=err_detail)
+            # When legacy auth is enabled, a non-Supabase Bearer token (API key / local session)
+            # returns 401 from JWT verification — fall through to legacy auth below.
+            if not (err_code == status.HTTP_401_UNAUTHORIZED and is_legacy_auth_enabled(settings)):
+                # Do not burn rate limit on unclaimed server handshake
+                if err_detail != "Server not claimed yet":
+                    _auth_limiter.record_failure(rate_key)
+                raise HTTPException(status_code=err_code, detail=err_detail)
 
     # 2. Legacy auth fallback (only if explicitly enabled or Supabase auth not configured)
     if is_legacy_auth_enabled(settings):

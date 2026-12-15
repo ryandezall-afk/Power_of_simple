@@ -64,6 +64,8 @@ export function LoginView({
         setNotice('Account created! Check your email to confirm your address, then sign in.');
         setIsRegister(false);
         setPassword('');
+      } else {
+        setError('Sign-in did not return an active session. Please check your email for a confirmation link or try again.');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ecosystem authentication failed');

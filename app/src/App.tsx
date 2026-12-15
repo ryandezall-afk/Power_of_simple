@@ -541,8 +541,20 @@ export function App() {
       .then((st) => {
         if (!cancelled) setAuthState(st);
       })
-      .catch(() => {
-        if (!cancelled) setAuthState({ initialized: false, authenticated: false, user: null });
+      .catch((err) => {
+        if (cancelled) return;
+        if (isUnreachableError(err)) {
+          setServerUnreachable(true);
+          setConnError(err instanceof Error ? err.message : 'Unable to reach server');
+          setAuthState(null);
+          return;
+        }
+        setAuthState({
+          initialized: false,
+          authenticated: false,
+          user: null,
+          detail: err instanceof Error ? err.message : 'Unable to verify server authentication.',
+        });
       });
 
     client
@@ -563,10 +575,13 @@ export function App() {
           setServerUnreachable(true);
         }
         if (msg.includes('401') && activeServer && !isDemo) {
-          // HTTP 401 on a protected endpoint means authentication is required — show LoginView, not a connection error.
+          // HTTP 401 on a protected endpoint means authentication is required — preserve detail so UI never silently loops.
           if (!cancelled) {
+            setConnError(msg);
             setAuthState((prev) =>
-              prev ? { ...prev, authenticated: false, user: null } : { initialized: true, authenticated: false, user: null }
+              prev
+                ? { ...prev, authenticated: false, user: null, detail: prev.detail || msg }
+                : { initialized: true, authenticated: false, user: null, detail: msg }
             );
           }
           return;
@@ -1664,29 +1679,83 @@ export function App() {
                 </div>
               </div>
             </div>
-          ) : client && authState && !authState.authenticated && !isDemo ? (
-            <LoginView
-              serverName={activeServer.name}
-              onEcosystemAuthenticated={(session) => {
-                setCachedEcosystemAccessToken(session?.access_token ?? null);
-                setEcosystemSession(session);
-                setServers((prev) => prev.filter((s) => s.url !== 'demo://local'));
-                if (session?.user) {
-                  setAuthState({
-                    initialized: true,
-                    authenticated: true,
-                    user: {
-                      id: session.user.id,
-                      username: session.user.email || session.user.id,
-                      role: 'admin',
-                    },
-                  });
-                }
-                setConnError(null);
-                setRetryNonce((n) => n + 1);
-              }}
-              onQrSignIn={handleQrScanSignIn}
-            />
+          ) : client && authState && !authState.authenticated && !isDemo && !serverUnreachable ? (
+            ecosystemSession ? (
+              <div className="flex min-h-[70vh] items-center justify-center p-4">
+                <div className="glass-modal w-full max-w-md rounded-3xl p-7 text-center">
+                  <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-500 dark:text-amber-400">
+                    <Shield className="h-7 w-7" />
+                  </div>
+                  <h2 className="text-lg font-bold tracking-tight text-ng-primary">
+                    Server Did Not Accept Your Session
+                  </h2>
+                  <p className="mt-2 text-xs leading-relaxed text-ng-secondary">
+                    You are signed in as{' '}
+                    <span className="font-semibold text-ng-primary">
+                      {ecosystemSession.user?.email || ecosystemSession.user?.id}
+                    </span>
+                    , but <span className="font-semibold text-ng-primary">{activeServer.name}</span> rejected
+                    your session token.
+                  </p>
+                  <p className="glass-well mt-3 break-words rounded-xl px-3 py-2 text-left font-mono text-[11px] text-amber-500 dark:text-amber-300">
+                    {authState.detail ||
+                      connError ||
+                      'Make sure pos-agent on your Home Server is updated to v1.0.14+ and can reach Supabase.'}
+                  </p>
+                  <div className="mt-5 flex flex-col gap-2">
+                    <button
+                      type="button"
+                      disabled={retryingConnection}
+                      onClick={() => void handleRetryConnection()}
+                      className="btn-neon inline-flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${retryingConnection ? 'animate-spin' : ''}`} />
+                      {retryingConnection ? 'Retrying...' : 'Retry Connection'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingServer(activeServer);
+                        setPairingOpen(true);
+                      }}
+                      className="btn-glass inline-flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold"
+                    >
+                      <Pencil className="h-3.5 w-3.5" /> Edit Server URL
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSignOut()}
+                      className="btn-glass inline-flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold text-[#FF2A85]"
+                    >
+                      <LogOut className="h-3.5 w-3.5" /> Sign Out &amp; Switch Account
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <LoginView
+                serverName={activeServer.name}
+                onEcosystemAuthenticated={(session) => {
+                  setCachedEcosystemAccessToken(session?.access_token ?? null);
+                  setEcosystemSession(session);
+                  setServers((prev) => prev.filter((s) => s.url !== 'demo://local'));
+                  if (session?.user) {
+                    setAuthState({
+                      initialized: true,
+                      authenticated: true,
+                      user: {
+                        id: session.user.id,
+                        username: session.user.email || session.user.id,
+                        role: 'admin',
+                      },
+                    });
+                  }
+                  setConnError(null);
+                  setRetryNonce((n) => n + 1);
+                }}
+                onQrSignIn={handleQrScanSignIn}
+              />
+            )
           ) : connError && !caps ? (
             <div className="glass-panel flex flex-col items-start justify-between gap-4 rounded-2xl border-amber-500/35 p-6 sm:flex-row sm:items-center">
               <div className="flex items-start gap-3">

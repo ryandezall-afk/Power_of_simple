@@ -6,6 +6,7 @@ export const SERVERS_STORAGE_KEY = 'pos.servers.v1';
 export const SESSION_TOKENS_STORAGE_KEY = 'pos.sessionTokens.v1';
 export const LAST_SERVER_URL_STORAGE_KEY = 'pos.lastServerUrl.v1';
 const NATIVE_SECRETS_KEY = 'pos.credentials.v1';
+const NATIVE_CHUNK_SIZE = 1800; // Safely under Windows Credential Manager's 2560-byte limit
 const INIT_TIMEOUT_MS = 2000;
 
 interface AndroidSecretsBridge {
@@ -63,7 +64,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-async function readNativeSecret(key: string): Promise<{ available: boolean; value: string | null }> {
+async function readRawNativeSecret(key: string): Promise<{ available: boolean; value: string | null }> {
   const androidBridge = getAndroidBridge();
   if (androidBridge) {
     try {
@@ -83,7 +84,7 @@ async function readNativeSecret(key: string): Promise<{ available: boolean; valu
   }
 }
 
-async function writeNativeSecret(key: string, value: string): Promise<boolean> {
+async function writeRawNativeSecret(key: string, value: string): Promise<boolean> {
   const androidBridge = getAndroidBridge();
   if (androidBridge) {
     try {
@@ -101,6 +102,46 @@ async function writeNativeSecret(key: string, value: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+async function readNativeSecret(key: string): Promise<{ available: boolean; value: string | null }> {
+  const head = await readRawNativeSecret(key);
+  if (!head.available || !head.value) return head;
+  if (head.value.startsWith('{"__chunked":true,')) {
+    try {
+      const manifest = JSON.parse(head.value) as { __chunked?: boolean; count?: number };
+      const count = typeof manifest.count === 'number' ? manifest.count : 0;
+      if (count > 0 && count <= 32) {
+        let joined = '';
+        for (let i = 0; i < count; i += 1) {
+          const part = await readRawNativeSecret(`${key}.chunk.${i}`);
+          if (!part.available || part.value === null) {
+            return { available: true, value: null };
+          }
+          joined += part.value;
+        }
+        return { available: true, value: joined };
+      }
+    } catch {
+      return { available: true, value: null };
+    }
+  }
+  return head;
+}
+
+async function writeNativeSecret(key: string, value: string): Promise<boolean> {
+  if (value.length <= NATIVE_CHUNK_SIZE) {
+    return writeRawNativeSecret(key, value);
+  }
+  const chunks: string[] = [];
+  for (let i = 0; i < value.length; i += NATIVE_CHUNK_SIZE) {
+    chunks.push(value.slice(i, i + NATIVE_CHUNK_SIZE));
+  }
+  for (let i = 0; i < chunks.length; i += 1) {
+    const ok = await writeRawNativeSecret(`${key}.chunk.${i}`, chunks[i]);
+    if (!ok) return false;
+  }
+  return writeRawNativeSecret(key, JSON.stringify({ __chunked: true, count: chunks.length }));
 }
 
 function parsePayload(raw: string | null): SecretStorePayload {

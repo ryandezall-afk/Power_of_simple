@@ -4,6 +4,7 @@ import './index.css';
 import App from './App';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { registerGlobalErrorDiagnostics } from './lib/diagnostics';
+import { initPowerOfSimpleEcosystem } from './lib/ecosystem';
 import { initSecureStorage } from './lib/secureStorage';
 import { applyTextSize, loadTextSize } from './lib/textSize';
 
@@ -20,6 +21,7 @@ initSecureStorage()
     // Fallback to WebView storage if native secret store is unavailable
   })
   .finally(() => {
+    initPowerOfSimpleEcosystem();
     createRoot(document.getElementById('root')!).render(
       <StrictMode>
         <ErrorBoundary>

@@ -34,22 +34,23 @@ import {
 
 import { createPersistentEcosystemStorage } from './secureStorage';
 
-// Public Supabase client config (RLS-protected; overridable via VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY)
-const DEFAULT_SUPABASE_URL = 'https://uxbazomlsrvzqohlfylz.supabase.co';
-const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_g1BMoA8VwB8JWIwyNWzMnQ_u_ryhwui';
-
+// Supabase client config injected via VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY
+// (from .env.local in local dev or GitHub Secrets in CI)
 let cachedAccessToken: string | null = null;
 let tokenSubscriptionInitialized = false;
 
 function ensureEcosystemInitialized(forceReinit = false): void {
   if (forceReinit || !isEcosystemConfigured()) {
     const envUrl = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env
-      ?.VITE_SUPABASE_URL;
+      ?.VITE_SUPABASE_URL?.trim();
     const envKey = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env
-      ?.VITE_SUPABASE_ANON_KEY;
+      ?.VITE_SUPABASE_ANON_KEY?.trim();
+    if (!envUrl || !envKey) {
+      return;
+    }
     initEcosystem({
-      supabaseUrl: envUrl?.trim() || DEFAULT_SUPABASE_URL,
-      supabaseAnonKey: envKey?.trim() || DEFAULT_SUPABASE_PUBLISHABLE_KEY,
+      supabaseUrl: envUrl,
+      supabaseAnonKey: envKey,
       storage: createPersistentEcosystemStorage(),
     });
   }

@@ -32,9 +32,13 @@ jobs:
       - name: Run frontend tests & build
         working-directory: app
         env:
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: |
+          if [[ -z "$VITE_SUPABASE_URL" || -z "$VITE_SUPABASE_ANON_KEY" ]]; then
+            echo "ERROR: VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY secrets must be set."
+            exit 1
+          fi
           npm ci
           npm test
           npm run build
@@ -79,8 +83,8 @@ jobs:
         working-directory: app
         env:
           VITE_DIST_CHANNEL: github
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: npm run tauri -- build --bundles nsis
 
       - name: Stage Windows installers
@@ -127,8 +131,8 @@ jobs:
         working-directory: app
         env:
           VITE_DIST_CHANNEL: github
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: npm run tauri -- build --bundles dmg
 
       - name: Upload macOS DMG
@@ -184,8 +188,8 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
           VITE_DIST_CHANNEL: linux
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: npm run tauri -- build --bundles deb,appimage
 
       - name: Stage Linux packages
@@ -266,8 +270,8 @@ jobs:
         working-directory: app
         env:
           VITE_DIST_CHANNEL: github
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
         run: npm run tauri -- android build --apk --target aarch64
 
@@ -280,7 +284,7 @@ jobs:
           echo "Detected LOAD segment alignment: $ALIGN"
           python3 -c "assert int('$ALIGN', 16) >= 16384, f'Expected >= 16384 (0x4000), got $ALIGN'"
 
-      - name: Sign APK (persistent keystore from secrets, or fallback keystore)
+      - name: Sign APK (persistent keystore from GitHub secrets)
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
@@ -294,21 +298,16 @@ jobs:
             exit 1
           fi
           if [[ "$APK_PATH" == *"unsigned"* ]]; then
-            if [[ -n "$ANDROID_KEYSTORE_BASE64" ]]; then
-              echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/pos-release.keystore
-              KS_PASS="${ANDROID_KEYSTORE_PASS:-powerofsimple}"
-              KEY_ALIAS="${ANDROID_KEY_ALIAS:-pos}"
-              KEY_PASS="${ANDROID_KEY_PASS:-$KS_PASS}"
-            else
-              echo "WARNING: ANDROID_KEYSTORE_BASE64 secret not set; generating ephemeral keystore (in-place Android upgrades require a persistent secret)."
-              KS_PASS="powerofsimple"
-              KEY_ALIAS="pos"
-              KEY_PASS="powerofsimple"
-              keytool -genkey -v -keystore /tmp/pos-release.keystore -alias "$KEY_ALIAS" \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -storepass "$KS_PASS" -keypass "$KEY_PASS" \
-                -dname "CN=PowerOfSimple, O=SelfHosted, C=US"
-            fi
+            for var_name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASS ANDROID_KEY_ALIAS ANDROID_KEY_PASS; do
+              if [[ -z "${!var_name}" ]]; then
+                echo "ERROR: Required GitHub secret $var_name is not set."
+                exit 1
+              fi
+            done
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/pos-release.keystore
+            KS_PASS="$ANDROID_KEYSTORE_PASS"
+            KEY_ALIAS="$ANDROID_KEY_ALIAS"
+            KEY_PASS="$ANDROID_KEY_PASS"
             "$ANDROID_HOME/build-tools/35.0.0/zipalign" -P 16 -f -v 4 "$APK_PATH" /tmp/PowerOfSimple-aligned.apk
             "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
               --v1-signing-enabled true \
@@ -393,8 +392,8 @@ jobs:
         working-directory: app
         env:
           VITE_DIST_CHANNEL: play
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
         run: npm run tauri -- android build --aab --target aarch64 armv7
 
@@ -417,22 +416,21 @@ jobs:
           AAB_PATH=$(find app/src-tauri/gen/android/app/build/outputs/bundle -name "*.aab" | head -n 1)
           echo "Found AAB: $AAB_PATH"
           cp "$AAB_PATH" app/PowerOfSimple-play-release.aab
-          if [[ -n "$ANDROID_KEYSTORE_BASE64" ]]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/play-upload.keystore
-            KS_PASS="$ANDROID_KEYSTORE_PASS"
-            KEY_ALIAS="$ANDROID_KEY_ALIAS"
-            KEY_PASS="${ANDROID_KEY_PASS:-$KS_PASS}"
-            jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
-              -keystore /tmp/play-upload.keystore \
-              -storepass "$KS_PASS" -keypass "$KEY_PASS" \
-              app/PowerOfSimple-play-release.aab "$KEY_ALIAS"
-            jarsigner -verify -verbose -certs app/PowerOfSimple-play-release.aab
-          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            echo "ERROR: ANDROID_KEYSTORE_BASE64 must be set for tagged Play Store releases."
-            exit 1
-          else
-            echo "WARNING: ANDROID_KEYSTORE_BASE64 secret not set; leaving AAB unsigned for non-release CI check."
-          fi
+          for var_name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASS ANDROID_KEY_ALIAS ANDROID_KEY_PASS; do
+            if [[ -z "${!var_name}" ]]; then
+              echo "ERROR: Required GitHub secret $var_name is not set."
+              exit 1
+            fi
+          done
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/play-upload.keystore
+          KS_PASS="$ANDROID_KEYSTORE_PASS"
+          KEY_ALIAS="$ANDROID_KEY_ALIAS"
+          KEY_PASS="$ANDROID_KEY_PASS"
+          jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
+            -keystore /tmp/play-upload.keystore \
+            -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+            app/PowerOfSimple-play-release.aab "$KEY_ALIAS"
+          jarsigner -verify -verbose -certs app/PowerOfSimple-play-release.aab
 
       - name: Upload Play Store AAB
         uses: actions/upload-artifact@v7
@@ -445,8 +443,8 @@ jobs:
         working-directory: app
         env:
           VITE_DIST_CHANNEL: play
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
         run: npm run tauri -- android build --apk --target aarch64
 
@@ -464,20 +462,16 @@ jobs:
             exit 1
           fi
           if [[ "$APK_PATH" == *"unsigned"* ]]; then
-            if [[ -n "$ANDROID_KEYSTORE_BASE64" ]]; then
-              echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/play-test.keystore
-              KS_PASS="${ANDROID_KEYSTORE_PASS:-powerofsimple}"
-              KEY_ALIAS="${ANDROID_KEY_ALIAS:-pos}"
-              KEY_PASS="${ANDROID_KEY_PASS:-$KS_PASS}"
-            else
-              KS_PASS="powerofsimple"
-              KEY_ALIAS="pos"
-              KEY_PASS="powerofsimple"
-              keytool -genkey -v -keystore /tmp/play-test.keystore -alias "$KEY_ALIAS" \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -storepass "$KS_PASS" -keypass "$KEY_PASS" \
-                -dname "CN=PowerOfSimple, O=SelfHosted, C=US"
-            fi
+            for var_name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASS ANDROID_KEY_ALIAS ANDROID_KEY_PASS; do
+              if [[ -z "${!var_name}" ]]; then
+                echo "ERROR: Required GitHub secret $var_name is not set."
+                exit 1
+              fi
+            done
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/play-test.keystore
+            KS_PASS="$ANDROID_KEYSTORE_PASS"
+            KEY_ALIAS="$ANDROID_KEY_ALIAS"
+            KEY_PASS="$ANDROID_KEY_PASS"
             "$ANDROID_HOME/build-tools/35.0.0/zipalign" -P 16 -f -v 4 "$APK_PATH" /tmp/PowerOfSimple-play-aligned.apk
             "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
               --v1-signing-enabled true \
@@ -537,8 +531,8 @@ jobs:
         working-directory: app
         env:
           VITE_DIST_CHANNEL: appstore
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: |
           npm run build
           cd src-tauri

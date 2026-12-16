@@ -171,4 +171,61 @@ describe('api.ts auth, error, and offline handling', () => {
       'https://mybox.tail1234.ts.net/api/storage/raw?path=%2Fmedia%2Fmovie.mp4&token=secret_key_123'
     );
   });
+
+  it('retries idempotent GET once on transient network error without marking unreachable', async () => {
+    const events: boolean[] = [];
+    const unsub = AgentClient.subscribeReachability((_base, reachable) => {
+      events.push(reachable);
+    });
+
+    let attempts = 0;
+    globalThis.fetch = (async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new TypeError('Failed to fetch');
+      }
+      return new Response(JSON.stringify({ ok: true, server_name: 'Home', version: '1.0.17' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const client = new AgentClient({ url: 'http://192.168.1.10:8420', apiKey: 'k' });
+    const res = await client.health();
+    assert.equal(res.ok, true);
+    assert.equal(attempts, 2);
+    assert.deepEqual(events, [true]);
+    unsub();
+  });
+
+  it('does not mark server unreachable when caller aborts via external AbortSignal', async () => {
+    const events: boolean[] = [];
+    const unsub = AgentClient.subscribeReachability((_base, reachable) => {
+      events.push(reachable);
+    });
+
+    const controller = new AbortController();
+    globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            const abortErr = new Error('The user aborted a request.');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+          },
+          { once: true }
+        );
+      })) as typeof fetch;
+
+    const client = new AgentClient({ url: 'http://192.168.1.10:8420', apiKey: 'k' });
+    const pending = (
+      client as unknown as { request: (p: string, i?: RequestInit) => Promise<unknown> }
+    ).request('/api/health', { signal: controller.signal });
+    controller.abort();
+
+    await assert.rejects(() => pending, (err: unknown) => !(err instanceof AgentUnreachableError));
+    assert.deepEqual(events, []);
+    unsub();
+  });
 });

@@ -52,8 +52,9 @@ export function normalizeAgentUrl(raw: string): string {
   }
 }
 
-const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_TIMEOUT_MS = 15_000;
 const LONG_OPERATION_TIMEOUT_MS = 120_000;
+const TRANSIENT_RETRY_DELAY_MS = 250;
 
 export class AgentUnreachableError extends Error {
   readonly isTimeout: boolean;
@@ -144,10 +145,13 @@ async function fetchWithTimeout(
     }
     return resp;
   } catch (err) {
+    if (externalSignal?.aborted) {
+      throw err;
+    }
     const timedOut =
       (err instanceof Error && err.name === 'AbortError') ||
       (err instanceof Error && err.message.toLowerCase().includes('timed out'));
-    if (timedOut && !externalSignal?.aborted) {
+    if (timedOut) {
       throw new AgentUnreachableError('Connection timed out while reaching server.', true);
     }
     if (err instanceof TypeError || (err instanceof Error && isUnreachableError(err))) {
@@ -177,6 +181,10 @@ export class AgentClient {
     this.apiKey = server.apiKey.trim();
   }
 
+  getBaseUrl(): string {
+    return this.baseUrl;
+  }
+
   static subscribeReachability(listener: ReachabilityListener): () => void {
     reachabilityListeners.add(listener);
     return () => {
@@ -199,7 +207,8 @@ export class AgentClient {
   private async request<T>(
     path: string,
     init?: RequestInit & { timeoutMs?: number },
-    allowAuthRetry = true
+    allowAuthRetry = true,
+    allowNetworkRetry = true
   ): Promise<T> {
     const headers = new Headers(init?.headers);
     let ecosystemToken = getCachedEcosystemAccessToken();
@@ -244,7 +253,15 @@ export class AgentClient {
         }
       );
     } catch (err) {
-      if (isUnreachableError(err)) {
+      const method = (fetchInit.method ?? 'GET').toUpperCase();
+      const isIdempotent = method === 'GET' || method === 'HEAD';
+      const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+      const isTransientNetworkError = err instanceof AgentUnreachableError && !err.isTimeout;
+      if (allowNetworkRetry && isIdempotent && isOnline && isTransientNetworkError && !fetchInit.signal?.aborted) {
+        await new Promise((resolve) => globalThis.setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS));
+        return this.request<T>(path, init, allowAuthRetry, false);
+      }
+      if (!fetchInit.signal?.aborted && isUnreachableError(err)) {
         notifyReachability(this.baseUrl, false, err instanceof Error ? err : undefined);
       }
       recordDiagnosticError('api', err, [this.baseUrl, this.apiKey]);
@@ -442,7 +459,9 @@ export class AgentClient {
   }
 
   async folderBreakdown(): Promise<FolderBreakdown[]> {
-    const res = await this.request<{ folders: FolderBreakdown[] }>('/api/storage/breakdown');
+    const res = await this.request<{ folders: FolderBreakdown[] }>('/api/storage/breakdown', {
+      timeoutMs: LONG_OPERATION_TIMEOUT_MS,
+    });
     return res.folders;
   }
 

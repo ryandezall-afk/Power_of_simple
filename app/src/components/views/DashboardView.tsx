@@ -17,6 +17,7 @@ import {
 import type { AgentClient } from '../../lib/api';
 import { formatBytes } from '../../lib/format';
 import { useBackHandler } from '../../lib/useEscapeKey';
+import { loadWarmState, patchWarmState } from '../../lib/viewCache';
 import type { ActivityEvent, BreakdownCategory, OverviewResponse } from '../../types';
 import { ResourceBreakdownView } from './ResourceBreakdownView';
 
@@ -90,8 +91,9 @@ export function DashboardView({
   availableModules = [],
   refreshKey = 0,
 }: DashboardViewProps) {
-  const [overview, setOverview] = useState<OverviewResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const cacheKey = 'getBaseUrl' in client && typeof client.getBaseUrl === 'function' ? client.getBaseUrl() : null;
+  const [overview, setOverview] = useState<OverviewResponse | null>(() => loadWarmState(cacheKey)?.overview ?? null);
+  const [loading, setLoading] = useState(() => !loadWarmState(cacheKey)?.overview);
   const [error, setError] = useState<string | null>(null);
   const [breakdownCategory, setBreakdownCategory] = useState<BreakdownCategory | null>(null);
   useBackHandler(Boolean(breakdownCategory), () => setBreakdownCategory(null), {
@@ -99,11 +101,13 @@ export function DashboardView({
     isOverlay: false,
   });
 
-  const fetchOverview = async () => {
-    setLoading(true);
+  const fetchOverview = async (background = false) => {
+    if (!background) setLoading(true);
     setError(null);
     try {
-      setOverview(await client.overview());
+      const next = await client.overview();
+      setOverview(next);
+      if (cacheKey) patchWarmState(cacheKey, { overview: next });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load server telemetry');
     } finally {
@@ -112,7 +116,14 @@ export function DashboardView({
   };
 
   useEffect(() => {
-    fetchOverview();
+    const warm = loadWarmState(cacheKey)?.overview ?? null;
+    if (warm) {
+      setOverview((prev) => prev ?? warm);
+      setLoading(false);
+      fetchOverview(true);
+    } else {
+      fetchOverview(false);
+    }
   }, [client, refreshKey]);
 
   const cpu = liveSystem?.cpu ?? overview?.cpu;
@@ -208,7 +219,7 @@ export function DashboardView({
         </div>
 
         <button
-          onClick={fetchOverview}
+          onClick={() => void fetchOverview(false)}
           disabled={loading}
           className="btn-glass inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
         >
@@ -227,7 +238,7 @@ export function DashboardView({
           <p className="max-w-md text-xs text-ng-secondary">{error}</p>
           <button
             type="button"
-            onClick={fetchOverview}
+            onClick={() => void fetchOverview(false)}
             className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
           >
             <RefreshCw className="h-3.5 w-3.5 text-[#8B5CF6] dark:text-[#00F0FF]" /> Retry
@@ -240,7 +251,7 @@ export function DashboardView({
               <span className="text-ng-secondary">Refresh failed — showing last known telemetry ({error})</span>
               <button
                 type="button"
-                onClick={fetchOverview}
+                onClick={() => void fetchOverview(false)}
                 className="btn-glass shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold"
               >
                 Retry

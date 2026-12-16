@@ -6,6 +6,7 @@ import mimetypes
 import os
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -25,26 +26,57 @@ from app.modules.media_matcher import (
 )
 
 
-def _dir_size_fast(path: Path) -> int:
+_DIR_SIZE_CACHE_TTL_SEC = 120.0
+_DIR_SIZE_CACHE: dict[str, tuple[float, int]] = {}
+_DIR_SIZE_CACHE_LOCK = threading.Lock()
+
+
+def _get_cached_dir_size(path: Path) -> int | None:
+    key = str(path)
+    now = time.monotonic()
+    with _DIR_SIZE_CACHE_LOCK:
+        cached = _DIR_SIZE_CACHE.get(key)
+        if cached and (now - cached[0]) < _DIR_SIZE_CACHE_TTL_SEC:
+            return cached[1]
+    return None
+
+
+def _dir_size_fast(path: Path, timeout_sec: float = 4.0) -> int:
+    cached = _get_cached_dir_size(path)
+    if cached is not None:
+        return cached
+
+    key = str(path)
     try:
         res = subprocess.run(
-            ["du", "-sbx", "--", str(path)],
+            ["du", "-sbx", "--", key],
             capture_output=True,
             text=True,
-            timeout=8,
+            timeout=timeout_sec,
         )
         if res.returncode == 0 and res.stdout:
-            return int(res.stdout.split()[0])
-    except Exception:
+            size = int(res.stdout.split()[0])
+            with _DIR_SIZE_CACHE_LOCK:
+                _DIR_SIZE_CACHE[key] = (time.monotonic(), size)
+            return size
+    except subprocess.TimeoutExpired:
+        # Never fall back to an unbounded Python walk when `du` already timed out on a large/slow drive.
+        return 0
+    except (FileNotFoundError, OSError, ValueError):
         pass
 
+    deadline = time.monotonic() + timeout_sec
     total = 0
     stack = [path]
     while stack:
+        if time.monotonic() >= deadline:
+            return 0
         current = stack.pop()
         try:
             with os.scandir(current) as it:
                 for entry in it:
+                    if time.monotonic() >= deadline:
+                        return 0
                     try:
                         if entry.is_symlink():
                             continue
@@ -56,6 +88,8 @@ def _dir_size_fast(path: Path) -> int:
                         continue
         except OSError:
             continue
+    with _DIR_SIZE_CACHE_LOCK:
+        _DIR_SIZE_CACHE[key] = (time.monotonic(), total)
     return total
 
 
@@ -137,7 +171,7 @@ class StorageModule(AgentModule):
                     if src:
                         mount_map.setdefault(src, []).append(c.name)
 
-        items: list[FolderBreakdown] = []
+        candidates: list[tuple[str, str, list[str]]] = []
         seen: set[str] = set()
         for root in self._allowed_roots():
             if str(root) == "/":
@@ -159,20 +193,28 @@ class StorageModule(AgentModule):
                                 for cname in cnames
                             }
                         )
-                        items.append(
-                            FolderBreakdown(
-                                name=entry.name,
-                                path=p,
-                                size_bytes=_dir_size_fast(Path(p)),
-                                containers=matched_containers,
-                            )
-                        )
+                        candidates.append((entry.name, p, matched_containers))
             except OSError:
                 continue
+
+        sizes: list[int] = []
+        if candidates:
+            with ThreadPoolExecutor(max_workers=min(4, len(candidates))) as pool:
+                sizes = list(pool.map(lambda c: _dir_size_fast(Path(c[1]), timeout_sec=3.0), candidates))
+
+        items = [
+            FolderBreakdown(
+                name=name,
+                path=p,
+                size_bytes=sz,
+                containers=matched_containers,
+            )
+            for (name, p, matched_containers), sz in zip(candidates, sizes)
+        ]
         items.sort(key=lambda x: x.size_bytes, reverse=True)
         return items
 
-    def list_directory(self, path_str: str | None = None) -> dict[str, Any]:
+    def list_directory(self, path_str: str | None = None, include_sizes: bool = False) -> dict[str, Any]:
         roots = self._allowed_roots()
         if not roots:
             raise FileNotFoundError("No configured storage roots exist.")
@@ -205,11 +247,18 @@ class StorageModule(AgentModule):
                     continue
 
         if dir_paths:
-            with ThreadPoolExecutor(max_workers=min(8, len(dir_paths))) as pool:
-                sizes = list(pool.map(lambda item: _dir_size_fast(Path(item[1])), dir_paths))
-            for (idx, _), sz in zip(dir_paths, sizes):
-                name, resolved_str, is_dir, mtime, _ = raw_entries[idx]
-                raw_entries[idx] = (name, resolved_str, is_dir, mtime, sz)
+            if include_sizes:
+                with ThreadPoolExecutor(max_workers=min(4, len(dir_paths))) as pool:
+                    sizes = list(pool.map(lambda item: _dir_size_fast(Path(item[1]), timeout_sec=3.0), dir_paths))
+                for (idx, _), sz in zip(dir_paths, sizes):
+                    name, resolved_str, is_dir, mtime, _ = raw_entries[idx]
+                    raw_entries[idx] = (name, resolved_str, is_dir, mtime, sz)
+            else:
+                for idx, resolved_str in dir_paths:
+                    cached_sz = _get_cached_dir_size(Path(resolved_str))
+                    if cached_sz is not None:
+                        name, _, is_dir, mtime, _ = raw_entries[idx]
+                        raw_entries[idx] = (name, resolved_str, is_dir, mtime, cached_sz)
 
         entries = [
             FileEntry(

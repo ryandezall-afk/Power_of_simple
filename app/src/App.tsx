@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { AgentClient, isUnreachableError, normalizeAgentUrl } from './lib/api';
 import { LiveConnectionManager } from './lib/liveConnection';
+import { clearWarmState, loadWarmState, patchWarmState } from './lib/viewCache';
 import { DemoAgentClient } from './lib/demoClient';
 import {
   generateId,
@@ -156,12 +157,21 @@ export function App() {
     return list[0]?.id ?? null;
   });
 
+  const initialServer = useMemo(() => {
+    const found = servers.find((s) => s.id === activeId) ?? servers[0] ?? null;
+    if (!found || found.url === 'demo://local') return null;
+    return normalizeAgentUrl(found.url) || found.url.trim().replace(/\/+$/, '');
+  }, []);
+  const initialWarm = useMemo(() => loadWarmState(initialServer), [initialServer]);
+
   const [pairingOpen, setPairingOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>(
+    () => (initialWarm?.settingsSection as SettingsSection | undefined) ?? 'general'
+  );
   const [editingServer, setEditingServer] = useState<ServerProfile | null>(null);
   const [confirmRemoveServer, setConfirmRemoveServer] = useState<ServerProfile | null>(null);
   const [mobileServerMenuOpen, setMobileServerMenuOpen] = useState(false);
-  const [authState, setAuthState] = useState<AuthStatusResponse | null>(null);
+  const [authState, setAuthState] = useState<AuthStatusResponse | null>(() => initialWarm?.authState ?? null);
   const [serverClaimStatus, setServerClaimStatus] = useState<{
     claimed: boolean;
     supabase_auth_enabled?: boolean;
@@ -169,10 +179,13 @@ export function App() {
   } | null>(null);
   const [claimingServer, setClaimingServer] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
-  const [caps, setCaps] = useState<CapabilitiesResponse | null>(null);
-  const [agentVersion, setAgentVersion] = useState<string | null>(null);
+  const [caps, setCaps] = useState<CapabilitiesResponse | null>(() => initialWarm?.caps ?? null);
+  const [agentVersion, setAgentVersion] = useState<string | null>(() => initialWarm?.agentVersion ?? null);
   const [connError, setConnError] = useState<string | null>(null);
   const [serverUnreachable, setServerUnreachable] = useState(false);
+  const capsRef = useRef(caps);
+  capsRef.current = caps;
+  const unreachableTimerRef = useRef<number | null>(null);
   const [retryingConnection, setRetryingConnection] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const [wsConnected, setWsConnected] = useState(false);
@@ -182,7 +195,7 @@ export function App() {
     memory: OverviewResponse['memory'];
   } | null>(null);
   const [liveEvents, setLiveEvents] = useState<ActivityEvent[]>([]);
-  const [activeTab, setActiveTab] = useState<string>('overview');
+  const [activeTab, setActiveTab] = useState<string>(() => initialWarm?.activeTab ?? 'overview');
   const [toast, setToast] = useState<{ ok: boolean; msg: string } | null>(null);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -460,20 +473,57 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const clearUnreachableTimer = () => {
+      if (unreachableTimerRef.current !== null) {
+        window.clearTimeout(unreachableTimerRef.current);
+        unreachableTimerRef.current = null;
+      }
+    };
+
     if (!activeServer || isDemo) {
+      clearUnreachableTimer();
       setServerUnreachable(false);
       return;
     }
     const targetBase = normalizeAgentUrl(activeServer.url) || activeServer.url.trim().replace(/\/+$/, '');
-    return AgentClient.subscribeReachability((baseUrl, reachable) => {
-      if (baseUrl === targetBase) {
-        setServerUnreachable(!reachable);
-        if (reachable) {
-          setConnError(null);
-        }
+    const unsub = AgentClient.subscribeReachability((baseUrl, reachable) => {
+      if (baseUrl !== targetBase) return;
+      if (reachable) {
+        clearUnreachableTimer();
+        setServerUnreachable(false);
+        setConnError(null);
+        return;
+      }
+      const isDeviceOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      if (!capsRef.current || isDeviceOffline) {
+        clearUnreachableTimer();
+        setServerUnreachable(true);
+        return;
+      }
+      if (unreachableTimerRef.current === null) {
+        unreachableTimerRef.current = window.setTimeout(() => {
+          unreachableTimerRef.current = null;
+          if (!client) {
+            setServerUnreachable(true);
+            return;
+          }
+          client
+            .health()
+            .then(() => {
+              setServerUnreachable(false);
+              setConnError(null);
+            })
+            .catch(() => {
+              setServerUnreachable(true);
+            });
+        }, 2500);
       }
     });
-  }, [activeServer, isDemo]);
+    return () => {
+      clearUnreachableTimer();
+      unsub();
+    };
+  }, [activeServer, isDemo, client]);
 
   useEffect(() => {
     if (!activeServer || isDemo) return;
@@ -513,16 +563,26 @@ export function App() {
       setServerUnreachable(false);
       return;
     }
+    const cacheKey = !isDemo && 'getBaseUrl' in client ? client.getBaseUrl() : null;
+    const warm = loadWarmState(cacheKey);
+    if (warm) {
+      if (warm.authState?.authenticated) setAuthState((prev) => prev ?? warm.authState ?? null);
+      if (warm.caps) setCaps((prev) => prev ?? warm.caps ?? null);
+      if (warm.agentVersion) setAgentVersion((prev) => prev ?? warm.agentVersion ?? null);
+    }
     let cancelled = false;
     setConnError(null);
     setClaimError(null);
     client
       .health()
       .then((h) => {
-        if (!cancelled && h?.version) setAgentVersion(h.version);
+        if (!cancelled && h?.version) {
+          setAgentVersion(h.version);
+          if (cacheKey) patchWarmState(cacheKey, { agentVersion: h.version });
+        }
       })
       .catch(() => {
-        if (!cancelled) setAgentVersion(null);
+        if (!cancelled && !warm?.agentVersion) setAgentVersion(null);
       });
     if (!isDemo) {
       client
@@ -539,14 +599,21 @@ export function App() {
     client
       .authStatus()
       .then((st) => {
-        if (!cancelled) setAuthState(st);
+        if (!cancelled) {
+          setAuthState(st);
+          if (cacheKey && st.authenticated) {
+            patchWarmState(cacheKey, { authState: st });
+          }
+        }
       })
       .catch((err) => {
         if (cancelled) return;
         if (isUnreachableError(err)) {
-          setServerUnreachable(true);
-          setConnError(err instanceof Error ? err.message : 'Unable to reach server');
-          setAuthState(null);
+          if (!capsRef.current) {
+            setServerUnreachable(true);
+            setConnError(err instanceof Error ? err.message : 'Unable to reach server');
+            setAuthState(null);
+          }
           return;
         }
         setAuthState({
@@ -562,6 +629,7 @@ export function App() {
       .then((res) => {
         if (cancelled) return;
         setCaps(res);
+        if (cacheKey) patchWarmState(cacheKey, { caps: res });
         setServerUnreachable(false);
         const enabled = res.modules.filter((m) => m.enabled && m.configured);
         if (activeTab !== 'overview' && activeTab !== 'settings' && enabled.length > 0 && !enabled.some((m) => m.id === activeTab)) {
@@ -572,7 +640,9 @@ export function App() {
         if (cancelled) return;
         const msg = err instanceof Error ? err.message : 'Unable to reach server';
         if (isUnreachableError(err)) {
-          setServerUnreachable(true);
+          if (!capsRef.current) {
+            setServerUnreachable(true);
+          }
         }
         if (msg.includes('401') && activeServer && !isDemo) {
           // HTTP 401 on a protected endpoint means authentication is required — preserve detail so UI never silently loops.
@@ -597,6 +667,11 @@ export function App() {
   }, [client, retryNonce]);
 
   useEffect(() => {
+    if (!client || isDemo || !('getBaseUrl' in client)) return;
+    patchWarmState(client.getBaseUrl(), { activeTab, settingsSection });
+  }, [client, isDemo, activeTab, settingsSection]);
+
+  useEffect(() => {
     setLiveDownloads(null);
     setLiveSystem(null);
     setLiveEvents([]);
@@ -610,6 +685,7 @@ export function App() {
     }
     const manager = new LiveConnectionManager({
       url: () => client.eventsWebSocketUrl(),
+      staleHiddenMs: 60_000,
       onStatusChange: (connected) => setWsConnected(connected),
       onRefreshNeeded: () => setRetryNonce((n) => n + 1),
       onMessage: (raw) => {
@@ -651,6 +727,7 @@ export function App() {
     if (client && !isDemo) {
       await client.authLogout().catch(() => {});
     }
+    clearWarmState();
     setWsConnected(false);
     setCaps(null);
     setLiveDownloads(null);

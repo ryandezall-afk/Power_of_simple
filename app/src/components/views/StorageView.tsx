@@ -22,6 +22,7 @@ import {
 import type { AgentClient } from '../../lib/api';
 import { formatBytes } from '../../lib/format';
 import { useBackHandler, useEscapeKey } from '../../lib/useEscapeKey';
+import { loadWarmState, patchWarmState } from '../../lib/viewCache';
 import type {
   ActionResult,
   DriveInfo,
@@ -57,10 +58,12 @@ function loadFavorites(): FavoriteFolder[] {
 }
 
 export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageViewProps) {
-  const [drives, setDrives] = useState<DriveInfo[]>([]);
+  const cacheKey = 'getBaseUrl' in client && typeof client.getBaseUrl === 'function' ? client.getBaseUrl() : null;
+  const initialWarm = loadWarmState(cacheKey);
+  const [drives, setDrives] = useState<DriveInfo[]>(() => initialWarm?.drives ?? []);
   const [parentMode, setParentMode] = useState<'drives' | 'local'>('drives');
-  const [fileList, setFileList] = useState<FileListResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [fileList, setFileList] = useState<FileListResponse | null>(() => initialWarm?.storageFiles ?? null);
+  const [loading, setLoading] = useState(() => !initialWarm?.storageFiles);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [favorites, setFavorites] = useState<FavoriteFolder[]>(() => loadFavorites());
   const [newFolderOpen, setNewFolderOpen] = useState(false);
@@ -127,9 +130,9 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
 
   const primaryExternalDrive = externalDrives[0] ?? null;
 
-  const loadAll = async (targetPath?: string) => {
+  const loadAll = async (targetPath?: string, background = false) => {
     const reqId = ++requestIdRef.current;
-    setLoading(true);
+    if (!background) setLoading(true);
     setLoadError(null);
     try {
       const [d, fl] = await Promise.all([
@@ -140,6 +143,13 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
       cacheRef.current.set(fl.path, fl);
       setDrives(d);
       setFileList(fl);
+      if (cacheKey) {
+        patchWarmState(cacheKey, {
+          drives: d,
+          storageFiles: fl,
+          storagePath: fl.path,
+        });
+      }
     } catch (err) {
       if (reqId === requestIdRef.current) {
         setLoadError(err instanceof Error ? err.message : 'Unable to load storage files');
@@ -153,7 +163,16 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
 
   useEffect(() => {
     cacheRef.current.clear();
-    loadAll();
+    const warm = loadWarmState(cacheKey);
+    if (warm?.storageFiles) {
+      cacheRef.current.set(warm.storageFiles.path, warm.storageFiles);
+      setDrives(warm.drives ?? []);
+      setFileList(warm.storageFiles);
+      setLoading(false);
+      loadAll(warm.storagePath ?? warm.storageFiles.path, true);
+    } else {
+      loadAll(warm?.storagePath, false);
+    }
   }, [client]);
 
   useEffect(() => {
@@ -169,13 +188,19 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
     if (cached) {
       setFileList(cached);
     }
-    setLoading(true);
+    setLoading(!cached);
     setLoadError(null);
     try {
       const fl = await client.files(path);
       if (reqId !== requestIdRef.current) return;
       cacheRef.current.set(fl.path, fl);
       setFileList(fl);
+      if (cacheKey) {
+        patchWarmState(cacheKey, {
+          storageFiles: fl,
+          storagePath: fl.path,
+        });
+      }
     } catch (err) {
       if (reqId === requestIdRef.current) {
         setLoadError(err instanceof Error ? err.message : 'Unable to open folder');
@@ -834,7 +859,7 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
                       ) : (
                         <>
                           <span className="font-mono text-ng-muted">
-                            {formatBytes(entry.size_bytes)}
+                            {entry.is_dir && entry.size_bytes <= 0 ? '—' : formatBytes(entry.size_bytes)}
                           </span>
                           {entry.is_dir ? (
                             <button

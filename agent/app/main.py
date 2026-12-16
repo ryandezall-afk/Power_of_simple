@@ -709,9 +709,12 @@ async def storage_breakdown() -> dict[str, Any]:
 
 
 @app.get("/api/storage/files", dependencies=[Depends(require_auth)])
-async def storage_files(path: str | None = Query(default=None)) -> dict[str, Any]:
+async def storage_files(
+    path: str | None = Query(default=None),
+    include_sizes: bool = Query(default=False),
+) -> dict[str, Any]:
     try:
-        return await asyncio.to_thread(storage_mod.list_directory, path)
+        return await asyncio.to_thread(storage_mod.list_directory, path, include_sizes)
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except FileNotFoundError as exc:

@@ -73,6 +73,7 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
   const [renameValue, setRenameValue] = useState('');
   const [renaming, setRenaming] = useState(false);
   const requestIdRef = useRef(0);
+  const requestAbortRef = useRef<AbortController | null>(null);
   const cacheRef = useRef<Map<string, FileListResponse>>(new Map());
 
   const [preview, setPreview] = useState<FilePreviewResponse | null>(null);
@@ -131,15 +132,18 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
   const primaryExternalDrive = externalDrives[0] ?? null;
 
   const loadAll = async (targetPath?: string, background = false) => {
+    requestAbortRef.current?.abort();
+    const controller = new AbortController();
+    requestAbortRef.current = controller;
     const reqId = ++requestIdRef.current;
     if (!background) setLoading(true);
     setLoadError(null);
     try {
       const [d, fl] = await Promise.all([
         client.drives().catch(() => [] as DriveInfo[]),
-        client.files(targetPath),
+        client.files(targetPath, controller.signal),
       ]);
-      if (reqId !== requestIdRef.current) return;
+      if (reqId !== requestIdRef.current || controller.signal.aborted) return;
       cacheRef.current.set(fl.path, fl);
       setDrives(d);
       setFileList(fl);
@@ -151,9 +155,8 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
         });
       }
     } catch (err) {
-      if (reqId === requestIdRef.current) {
-        setLoadError(err instanceof Error ? err.message : 'Unable to load storage files');
-      }
+      if (controller.signal.aborted || reqId !== requestIdRef.current) return;
+      setLoadError(err instanceof Error ? err.message : 'Unable to load storage files');
     } finally {
       if (reqId === requestIdRef.current) {
         setLoading(false);
@@ -173,6 +176,9 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
     } else {
       loadAll(warm?.storagePath, false);
     }
+    return () => {
+      requestAbortRef.current?.abort();
+    };
   }, [client]);
 
   useEffect(() => {
@@ -183,6 +189,9 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
   }, [refreshKey]);
 
   const browse = async (path: string) => {
+    requestAbortRef.current?.abort();
+    const controller = new AbortController();
+    requestAbortRef.current = controller;
     const reqId = ++requestIdRef.current;
     const cached = cacheRef.current.get(path);
     if (cached) {
@@ -191,8 +200,8 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
     setLoading(!cached);
     setLoadError(null);
     try {
-      const fl = await client.files(path);
-      if (reqId !== requestIdRef.current) return;
+      const fl = await client.files(path, controller.signal);
+      if (reqId !== requestIdRef.current || controller.signal.aborted) return;
       cacheRef.current.set(fl.path, fl);
       setFileList(fl);
       if (cacheKey) {
@@ -202,9 +211,8 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
         });
       }
     } catch (err) {
-      if (reqId === requestIdRef.current) {
-        setLoadError(err instanceof Error ? err.message : 'Unable to open folder');
-      }
+      if (controller.signal.aborted || reqId !== requestIdRef.current) return;
+      setLoadError(err instanceof Error ? err.message : 'Unable to open folder');
     } finally {
       if (reqId === requestIdRef.current) {
         setLoading(false);
@@ -596,7 +604,8 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
                 </p>
               </div>
             </div>
-            <span className="shrink-0 rounded-lg bg-[#8B5CF6]/12 px-2.5 py-1 font-mono text-xs font-bold text-[#8B5CF6] dark:text-violet-300">
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#8B5CF6]/12 px-2.5 py-1 font-mono text-xs font-bold text-[#8B5CF6] dark:text-violet-300">
+              {loading && parentMode === 'drives' && <Loader2 className="h-3 w-3 animate-spin" />}
               {primaryExternalDrive ? `${formatBytes(primaryExternalDrive.free_bytes)} left` : '—'}
             </span>
           </div>
@@ -644,7 +653,8 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
                 </p>
               </div>
             </div>
-            <span className="shrink-0 rounded-lg bg-[#00F0FF]/12 px-2.5 py-1 font-mono text-xs font-bold text-sky-700 dark:text-[#00F0FF]">
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#00F0FF]/12 px-2.5 py-1 font-mono text-xs font-bold text-sky-700 dark:text-[#00F0FF]">
+              {loading && parentMode === 'local' && <Loader2 className="h-3 w-3 animate-spin" />}
               {localDrive ? `${formatBytes(localDrive.free_bytes)} left` : '—'}
             </span>
           </div>

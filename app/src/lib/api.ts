@@ -53,6 +53,7 @@ export function normalizeAgentUrl(raw: string): string {
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+const STORAGE_LIST_TIMEOUT_MS = 45_000;
 const LONG_OPERATION_TIMEOUT_MS = 120_000;
 const TRANSIENT_RETRY_DELAY_MS = 250;
 
@@ -206,7 +207,7 @@ export class AgentClient {
 
   private async request<T>(
     path: string,
-    init?: RequestInit & { timeoutMs?: number },
+    init?: RequestInit & { timeoutMs?: number; notifyOnTimeout?: boolean },
     allowAuthRetry = true,
     allowNetworkRetry = true
   ): Promise<T> {
@@ -236,7 +237,7 @@ export class AgentClient {
       headers.set('Content-Type', 'application/json');
     }
 
-    const { timeoutMs, ...fetchInit } = init ?? {};
+    const { timeoutMs, notifyOnTimeout = true, ...fetchInit } = init ?? {};
     let resp: Response;
     let rawBody = '';
     try {
@@ -261,7 +262,8 @@ export class AgentClient {
         await new Promise((resolve) => globalThis.setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS));
         return this.request<T>(path, init, allowAuthRetry, false);
       }
-      if (!fetchInit.signal?.aborted && isUnreachableError(err)) {
+      const isTimeoutErr = err instanceof AgentUnreachableError && err.isTimeout;
+      if (!fetchInit.signal?.aborted && isUnreachableError(err) && (notifyOnTimeout || !isTimeoutErr)) {
         notifyReachability(this.baseUrl, false, err instanceof Error ? err : undefined);
       }
       recordDiagnosticError('api', err, [this.baseUrl, this.apiKey]);
@@ -461,13 +463,18 @@ export class AgentClient {
   async folderBreakdown(): Promise<FolderBreakdown[]> {
     const res = await this.request<{ folders: FolderBreakdown[] }>('/api/storage/breakdown', {
       timeoutMs: LONG_OPERATION_TIMEOUT_MS,
+      notifyOnTimeout: false,
     });
     return res.folders;
   }
 
-  files(path?: string): Promise<FileListResponse> {
+  files(path?: string, signal?: AbortSignal): Promise<FileListResponse> {
     const qs = path ? `?path=${encodeURIComponent(path)}` : '';
-    return this.request(`/api/storage/files${qs}`);
+    return this.request(`/api/storage/files${qs}`, {
+      timeoutMs: STORAGE_LIST_TIMEOUT_MS,
+      notifyOnTimeout: false,
+      signal,
+    });
   }
 
   filePreview(path: string): Promise<FilePreviewResponse> {
@@ -483,6 +490,7 @@ export class AgentClient {
     const qs = path ? `?path=${encodeURIComponent(path)}` : '';
     return this.request(`/api/storage/downloads-cleanup-preview${qs}`, {
       timeoutMs: LONG_OPERATION_TIMEOUT_MS,
+      notifyOnTimeout: false,
     });
   }
 
@@ -490,6 +498,7 @@ export class AgentClient {
     const qs = path ? `?path=${encodeURIComponent(path)}` : '';
     return this.request(`/api/downloads/scan${qs}`, {
       timeoutMs: LONG_OPERATION_TIMEOUT_MS,
+      notifyOnTimeout: false,
     });
   }
 
@@ -497,6 +506,7 @@ export class AgentClient {
     const qs = path ? `?path=${encodeURIComponent(path)}` : '';
     return this.request(`/api/storage/duplicates-preview${qs}`, {
       timeoutMs: LONG_OPERATION_TIMEOUT_MS,
+      notifyOnTimeout: false,
     });
   }
 

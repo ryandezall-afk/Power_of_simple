@@ -228,4 +228,33 @@ describe('api.ts auth, error, and offline handling', () => {
     assert.deepEqual(events, []);
     unsub();
   });
+
+  it('does not mark server unreachable on timeout when notifyOnTimeout is false', async () => {
+    const events: boolean[] = [];
+    const unsub = AgentClient.subscribeReachability((_base, reachable) => {
+      events.push(reachable);
+    });
+
+    globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(init.signal?.reason ?? new Error('Request timed out')),
+          { once: true }
+        );
+      })) as typeof fetch;
+
+    const client = new AgentClient({ url: 'http://192.168.1.10:8420', apiKey: 'k' });
+    await assert.rejects(
+      () =>
+        (
+          client as unknown as {
+            request: (p: string, i?: { timeoutMs?: number; notifyOnTimeout?: boolean }) => Promise<unknown>;
+          }
+        ).request('/api/storage/files?path=%2Fmnt%2Fmedia', { timeoutMs: 20, notifyOnTimeout: false }),
+      (err: unknown) => err instanceof AgentUnreachableError && err.isTimeout
+    );
+    assert.deepEqual(events, []);
+    unsub();
+  });
 });

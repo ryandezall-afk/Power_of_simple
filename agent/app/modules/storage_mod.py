@@ -117,12 +117,13 @@ class StorageModule(AgentModule):
                 roots.append(p)
         return roots
 
-    def _is_within_roots(self, target: Path) -> bool:
+    def _is_within_roots(self, target: Path, roots: list[Path] | None = None) -> bool:
         try:
             resolved = target.resolve()
         except (OSError, RuntimeError):
             return False
-        for root in self._allowed_roots():
+        allowed = roots if roots is not None else self._allowed_roots()
+        for root in allowed:
             if resolved == root or root in resolved.parents:
                 return True
         return False
@@ -219,7 +220,7 @@ class StorageModule(AgentModule):
         if not roots:
             raise FileNotFoundError("No configured storage roots exist.")
         target = Path(path_str).resolve() if path_str else roots[0]
-        if not self._is_within_roots(target):
+        if not self._is_within_roots(target, roots):
             raise PermissionError(f"Path '{target}' is outside configured storage roots.")
         if not target.exists() or not target.is_dir():
             raise FileNotFoundError(f"Directory '{target}' does not exist.")
@@ -231,7 +232,7 @@ class StorageModule(AgentModule):
             for entry in it:
                 try:
                     resolved_path = Path(entry.path).resolve()
-                    if not self._is_within_roots(resolved_path):
+                    if not self._is_within_roots(resolved_path, roots):
                         continue
                     stat = entry.stat(follow_symlinks=False)
                     is_dir = entry.is_dir(follow_symlinks=False)

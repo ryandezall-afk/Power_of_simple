@@ -207,15 +207,16 @@ describe('api.ts auth, error, and offline handling', () => {
     const controller = new AbortController();
     globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener(
-          'abort',
-          () => {
-            const abortErr = new Error('The user aborted a request.');
-            abortErr.name = 'AbortError';
-            reject(abortErr);
-          },
-          { once: true }
-        );
+        const rejectAbort = () => {
+          const abortErr = new Error('The user aborted a request.');
+          abortErr.name = 'AbortError';
+          reject(abortErr);
+        };
+        if (init?.signal?.aborted) {
+          rejectAbort();
+          return;
+        }
+        init?.signal?.addEventListener('abort', rejectAbort, { once: true });
       })) as typeof fetch;
 
     const client = new AgentClient({ url: 'http://192.168.1.10:8420', apiKey: 'k' });

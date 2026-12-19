@@ -140,6 +140,11 @@ async function fetchWithTimeout(
   }
   const timer = globalThis.setTimeout(() => controller.abort(new Error('Request timed out')), timeoutMs);
   try {
+    if (controller.signal.aborted) {
+      throw controller.signal.reason instanceof Error
+        ? controller.signal.reason
+        : new DOMException('The operation was aborted.', 'AbortError');
+    }
     const resp = await fetch(input, { ...init, signal: controller.signal });
     if (readBody) {
       await readBody(resp, controller.signal);

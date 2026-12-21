@@ -114,41 +114,83 @@ _AUTO_DETECT_CONTAINER_PORTS: dict[str, int] = {
     "suwayomi": 4567,
     "kavita": 5000,
     "audiobookshelf": 80,
+    "readarr": 8787,
+    "prowlarr": 9696,
+    "komga": 25600,
+    "qbittorrent": 8080,
 }
 
 
-def _detect_companion_container_url(service_id: str) -> str | None:
-    """Detect a running companion container and route via gluetun if sharing its network namespace."""
-    port = _AUTO_DETECT_CONTAINER_PORTS.get(service_id)
-    if not port:
-        return None
+def _get_running_containers_map() -> dict[str, Any] | None:
+    """Return a map of lowercase container name -> running Container, or None if Docker is unavailable."""
     try:
         import docker  # type: ignore
 
         client = docker.from_env(timeout=2)
         try:
-            c = client.containers.get(service_id)
-            nm = str(((c.attrs or {}).get("HostConfig") or {}).get("NetworkMode") or "")
-            if nm == "service:gluetun":
-                return f"http://gluetun:{port}"
-            if nm.startswith("container:"):
-                target_ref = nm.split(":", 1)[1]
-                try:
-                    gluetun = client.containers.get("gluetun")
-                    if target_ref in (gluetun.id, gluetun.short_id, "gluetun"):
-                        return f"http://gluetun:{port}"
-                except Exception:
-                    pass
-            return f"http://{service_id}:{port}"
+            running = client.containers.list(filters={"status": "running"})
+            return {
+                str(c.name or "").lstrip("/").strip().lower(): c
+                for c in running
+                if getattr(c, "name", None)
+            }
         finally:
             client.close()
     except Exception:
         return None
 
 
+def _url_for_running_container(
+    service_id: str,
+    running_containers: dict[str, Any],
+) -> str | None:
+    """Build the reachable internal URL for a running companion container (routing via gluetun when VPN-routed)."""
+    port = _AUTO_DETECT_CONTAINER_PORTS.get(service_id)
+    if not port and service_id in KNOWN_ENDPOINTS:
+        port = int(KNOWN_ENDPOINTS[service_id]["port"])
+    if not port:
+        return None
+
+    c = running_containers.get(service_id)
+    if c is None:
+        return None
+
+    nm = str(((c.attrs or {}).get("HostConfig") or {}).get("NetworkMode") or "")
+    if nm == "service:gluetun":
+        return f"http://gluetun:{port}"
+    if nm.startswith("container:"):
+        target_ref = nm.split(":", 1)[1]
+        gluetun = running_containers.get("gluetun")
+        if target_ref == "gluetun" or (
+            gluetun is not None and target_ref in (gluetun.id, gluetun.short_id)
+        ):
+            return f"http://gluetun:{port}"
+    return f"http://{service_id}:{port}"
+
+
+def _detect_companion_container_url(service_id: str) -> str | None:
+    """Detect a running companion container and route via gluetun if sharing its network namespace."""
+    running_containers = _get_running_containers_map()
+    if not running_containers:
+        return None
+    return _url_for_running_container(service_id, running_containers)
+
+
+def _is_internal_service_host(url: str, service_id: str) -> bool:
+    """True when a URL targets the bare Docker service hostname (e.g. http://shelfmark:8084)."""
+    from urllib.parse import urlparse
+
+    try:
+        host = (urlparse(url).hostname or "").strip().lower()
+        return host == service_id
+    except Exception:
+        return False
+
+
 def _resolve_service_target(service_id: str, settings: Settings) -> tuple[str | None, str | None, dict[str, Any]]:
     meta = ALLOWED_COMPANION_SERVICES[service_id]
-    base_url = getattr(settings, meta["url_attr"], None)
+    explicit_url = getattr(settings, meta["url_attr"], None)
+    base_url = explicit_url
     api_key = getattr(settings, meta["key_attr"], None) if meta["key_attr"] else None
 
     if not base_url or not api_key:
@@ -160,8 +202,16 @@ def _resolve_service_target(service_id: str, settings: Settings) -> tuple[str | 
                     api_key = svc.get("api_key") or svc.get("token")
                 break
 
-    if not base_url and service_id in _AUTO_DETECT_CONTAINER_PORTS:
-        base_url = _detect_companion_container_url(service_id)
+    detected_url = _detect_companion_container_url(service_id)
+    if detected_url:
+        # If the container is running behind gluetun, a stale custom_services.yaml URL
+        # pointing to http://<service_id>:<port> will fail to resolve; prefer http://gluetun:<port>.
+        if not base_url or (
+            not explicit_url
+            and detected_url.startswith("http://gluetun:")
+            and _is_internal_service_host(str(base_url), service_id)
+        ):
+            base_url = detected_url
 
     if not base_url and service_id in KNOWN_ENDPOINTS:
         ep = KNOWN_ENDPOINTS[service_id]
@@ -210,24 +260,42 @@ async def _resolve_kavita_jwt(base_url: str, api_key: str) -> str:
 
 
 def list_companion_services(settings: Settings) -> list[dict[str, Any]]:
-    """Return configured companion services without exposing any API keys or secrets."""
+    """Return configured companion services without exposing any API keys or secrets.
+
+    When Docker is reachable, a local container-backed service is only reported as
+    configured if its container is actually running (preventing deleted/stopped
+    containers with leftover config files on disk from appearing as Connected).
+    Explicit external URLs (e.g. a separate host/IP) remain supported.
+    """
     items: list[dict[str, Any]] = []
     custom_services = load_custom_services(settings.custom_services_path)
+    running_containers = _get_running_containers_map()
+
     for sid, meta in ALLOWED_COMPANION_SERVICES.items():
         explicit_url = getattr(settings, meta["url_attr"], None)
         explicit_key = getattr(settings, meta["key_attr"], None) if meta["key_attr"] else None
-        custom_match = any(
-            str(s.get("id", "")).strip().lower() == sid
-            for s in custom_services
+        custom_entry = next(
+            (s for s in custom_services if str(s.get("id", "")).strip().lower() == sid),
+            None,
         )
-        detected_key = bool(meta["key_attr"] and read_service_api_key(sid).get("api_key"))
-        detected_container = bool(sid in _AUTO_DETECT_CONTAINER_PORTS and _detect_companion_container_url(sid))
+
+        if running_containers is not None:
+            container_running = sid in running_containers
+            # Allow explicit env-var URLs pointing to an external/non-container host even if no local container exists
+            has_external_explicit_url = bool(
+                explicit_url and not _is_internal_service_host(str(explicit_url), sid)
+            )
+            configured = bool(container_running or has_external_explicit_url)
+        else:
+            # Docker socket unavailable (e.g. unit tests or non-Docker host): rely on explicit/custom config only.
+            configured = bool(explicit_url or explicit_key or custom_entry is not None)
+
         items.append(
             {
                 "id": sid,
                 "name": meta["name"],
                 "category": meta["category"],
-                "configured": bool(explicit_url or explicit_key or custom_match or detected_key or detected_container),
+                "configured": configured,
             }
         )
     return items

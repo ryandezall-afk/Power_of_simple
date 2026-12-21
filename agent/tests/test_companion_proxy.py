@@ -123,3 +123,50 @@ def test_stream_token_and_range_streaming_proxy(tmp_path: Path) -> None:
         assert bad_resp.status_code == 401
     finally:
         app.dependency_overrides.clear()
+
+
+def test_deleted_container_with_leftover_config_not_reported_configured(tmp_path: Path) -> None:
+    from app.modules.companion_proxy import _resolve_service_target
+
+    cfg = Settings(
+        api_key="test-agent-secret-key",
+        enable_legacy_auth=True,
+        supabase_url=None,
+        supabase_jwt_secret=None,
+        db_path=str(tmp_path / "agent.db"),
+        owner_state_path=str(tmp_path / "owner.json"),
+        custom_services_path=str(tmp_path / "custom_services.yaml"),
+    )
+
+    # Simulate Docker running kavita, suwayomi, and shelfmark (behind gluetun), while readarr was deleted
+    fake_gluetun = MagicMock(id="gluetun-full-id", short_id="gluetun123")
+    fake_shelfmark = MagicMock(attrs={"HostConfig": {"NetworkMode": "service:gluetun"}})
+    fake_kavita = MagicMock(attrs={"HostConfig": {"NetworkMode": "bridge"}})
+    fake_suwayomi = MagicMock(attrs={"HostConfig": {"NetworkMode": "bridge"}})
+    running = {
+        "gluetun": fake_gluetun,
+        "shelfmark": fake_shelfmark,
+        "kavita": fake_kavita,
+        "suwayomi": fake_suwayomi,
+    }
+
+    stale_custom = [
+        {"id": "readarr", "url": "http://192.168.1.236:8787", "internal_url": "http://readarr:8787", "api_key": "old-key"},
+        {"id": "shelfmark", "url": "http://192.168.1.236:8084", "internal_url": "http://shelfmark:8084"},
+    ]
+
+    with (
+        patch("app.modules.companion_proxy._get_running_containers_map", return_value=running),
+        patch("app.modules.companion_proxy.load_custom_services", return_value=stale_custom),
+        patch("app.modules.companion_proxy.read_service_api_key", return_value={"api_key": "stale-disk-key"}),
+    ):
+        services = {s["id"]: s["configured"] for s in list_companion_services(cfg)}
+        assert services["readarr"] is False
+        assert services["shelfmark"] is True
+        assert services["kavita"] is True
+        assert services["suwayomi"] is True
+
+        # Shelfmark behind gluetun must resolve to http://gluetun:8084 even with stale http://shelfmark:8084 in custom_services.yaml
+        sm_url, _, _ = _resolve_service_target("shelfmark", cfg)
+        assert sm_url == "http://gluetun:8084"
+

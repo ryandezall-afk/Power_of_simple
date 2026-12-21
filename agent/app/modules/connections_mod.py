@@ -1477,13 +1477,15 @@ async def autowire_targets(
         base = _service_base_url("prowlarr")
         headers = {"X-Api-Key": my_key, "Host": "localhost"}
         errors: list[str] = []
-        async with httpx.AsyncClient(timeout=6.0) as client:
+        async with httpx.AsyncClient(timeout=8.0) as client:
             apps_resp = await client.get(f"{base}/api/v1/applications", headers=headers)
+            seen_app_targets: set[str] = set()
             if apps_resp.status_code == 200:
                 for app in apps_resp.json():
                     impl = str(app.get("implementation") or app.get("name") or "").lower()
                     tid = _infer_target_id(impl)
                     if tid in targets and tid in KNOWN_ENDPOINTS:
+                        seen_app_targets.add(tid)
                         ep = KNOWN_ENDPOINTS[tid]
                         t_key = read_service_api_key(tid).get("api_key")
                         changed = False
@@ -1509,10 +1511,43 @@ async def autowire_targets(
                         else:
                             updated_names.append(f"{ep['name']} (already configured)")
 
+            # Create missing Prowlarr application entries for selected targets
+            missing_apps = [t for t in targets if t in ("radarr", "sonarr", "lidarr", "readarr") and t not in seen_app_targets]
+            if missing_apps:
+                schema_r = await client.get(f"{base}/api/v1/applications/schema", headers=headers)
+                schemas = schema_r.json() if schema_r.status_code == 200 and isinstance(schema_r.json(), list) else []
+                for tid in missing_apps:
+                    ep = KNOWN_ENDPOINTS[tid]
+                    t_key = read_service_api_key(tid).get("api_key")
+                    if not t_key:
+                        errors.append(f"{ep['name']}: API key not found yet — start {ep['name']} or save its API key first")
+                        continue
+                    tmpl = next((s for s in schemas if str(s.get("implementation", "")).lower() == tid), None)
+                    if not tmpl:
+                        errors.append(f"{ep['name']}: Prowlarr schema not found")
+                        continue
+                    payload = dict(tmpl)
+                    payload["name"] = ep["name"]
+                    payload["syncLevel"] = payload.get("syncLevel") or "fullSync"
+                    for f in payload.get("fields") or []:
+                        if f.get("name") == "baseUrl":
+                            f["value"] = f"http://{ep['host']}:{ep['port']}"
+                        elif f.get("name") == "prowlarrUrl":
+                            f["value"] = base
+                        elif f.get("name") == "apiKey":
+                            f["value"] = t_key
+                    post_r = await client.post(f"{base}/api/v1/applications", headers=headers, json=payload)
+                    if post_r.status_code >= 400:
+                        errors.append(f"{ep['name']}: HTTP {post_r.status_code} ({post_r.text[:160]})")
+                    else:
+                        updated_names.append(f"Created {ep['name']} ({ep['host']}:{ep['port']})")
+
             if "flaresolverr" in targets:
                 prx_resp = await client.get(f"{base}/api/v1/indexerproxy", headers=headers)
+                seen_flaresolverr = False
                 if prx_resp.status_code == 200:
                     for prx in prx_resp.json():
+                        seen_flaresolverr = True
                         changed = False
                         for f in prx.get("fields") or []:
                             if f.get("name") == "host" and f.get("value") != "http://flaresolverr:8191":
@@ -1526,6 +1561,21 @@ async def autowire_targets(
                                 updated_names.append("FlareSolverr (flaresolverr:8191)")
                         else:
                             updated_names.append("FlareSolverr (already configured)")
+                if not seen_flaresolverr:
+                    ps_r = await client.get(f"{base}/api/v1/indexerproxy/schema", headers=headers)
+                    ps_list = ps_r.json() if ps_r.status_code == 200 and isinstance(ps_r.json(), list) else []
+                    tmpl = next((s for s in ps_list if "flaresolverr" in str(s.get("implementation", "")).lower()), None)
+                    if tmpl:
+                        payload = dict(tmpl)
+                        payload["name"] = "FlareSolverr"
+                        for f in payload.get("fields") or []:
+                            if f.get("name") == "host":
+                                f["value"] = "http://flaresolverr:8191"
+                        post_r = await client.post(f"{base}/api/v1/indexerproxy", headers=headers, json=payload)
+                        if post_r.status_code < 400:
+                            updated_names.append("Created FlareSolverr (flaresolverr:8191)")
+                        else:
+                            errors.append(f"FlareSolverr: HTTP {post_r.status_code} ({post_r.text[:160]})")
 
         if errors:
             return {"ok": False, "message": f"Auto-wire failed: {'; '.join(errors)}"}
@@ -1543,13 +1593,15 @@ async def autowire_targets(
         base = _service_base_url(sid)
         headers = {"X-Api-Key": my_key, "Host": "localhost"}
         errors: list[str] = []
-        async with httpx.AsyncClient(timeout=6.0) as client:
+        async with httpx.AsyncClient(timeout=8.0) as client:
             if "qbittorrent" in targets or "sabnzbd" in targets:
                 dc_resp = await client.get(f"{base}/api/{api_ver}/downloadclient", headers=headers)
+                seen_dc_targets: set[str] = set()
                 if dc_resp.status_code == 200:
                     for dc in dc_resp.json():
                         tid = _infer_target_id(str(dc.get("implementation") or dc.get("name") or ""))
                         if tid in targets and tid in KNOWN_ENDPOINTS:
+                            seen_dc_targets.add(tid)
                             ep = KNOWN_ENDPOINTS[tid]
                             changed = False
                             for f in dc.get("fields") or []:
@@ -1570,6 +1622,42 @@ async def autowire_targets(
                                     updated_names.append(f"{ep['name']} ({ep['host']}:{ep['port']})")
                             else:
                                 updated_names.append(f"{ep['name']} (already configured)")
+
+                missing_dc = [t for t in targets if t in ("qbittorrent", "sabnzbd") and t not in seen_dc_targets]
+                if missing_dc:
+                    dc_schema_r = await client.get(f"{base}/api/{api_ver}/downloadclient/schema", headers=headers)
+                    dc_schemas = dc_schema_r.json() if dc_schema_r.status_code == 200 and isinstance(dc_schema_r.json(), list) else []
+                    settings = get_settings()
+                    for tid in missing_dc:
+                        ep = KNOWN_ENDPOINTS[tid]
+                        tmpl = next((s for s in dc_schemas if str(s.get("implementation", "")).lower() == tid), None)
+                        if not tmpl:
+                            errors.append(f"{ep['name']}: Download client schema not found")
+                            continue
+                        payload = dict(tmpl)
+                        payload["enable"] = True
+                        payload["name"] = ep["name"]
+                        for f in payload.get("fields") or []:
+                            fname = f.get("name")
+                            if fname == "host":
+                                f["value"] = ep["host"]
+                            elif fname == "port":
+                                f["value"] = ep["port"]
+                            elif fname == "useSsl":
+                                f["value"] = False
+                            elif tid == "qbittorrent" and fname == "username" and settings.qbittorrent_username:
+                                f["value"] = settings.qbittorrent_username
+                            elif tid == "qbittorrent" and fname == "password" and settings.qbittorrent_password:
+                                f["value"] = settings.qbittorrent_password
+                            elif tid == "sabnzbd" and fname == "apiKey":
+                                sab_key = read_service_api_key("sabnzbd").get("api_key")
+                                if sab_key:
+                                    f["value"] = sab_key
+                        post_r = await client.post(f"{base}/api/{api_ver}/downloadclient", headers=headers, json=payload)
+                        if post_r.status_code >= 400:
+                            errors.append(f"{ep['name']}: HTTP {post_r.status_code} ({post_r.text[:160]})")
+                        else:
+                            updated_names.append(f"Created {ep['name']} ({ep['host']}:{ep['port']})")
 
             if "prowlarr" in targets:
                 idx_resp = await client.get(f"{base}/api/{api_ver}/indexer", headers=headers)

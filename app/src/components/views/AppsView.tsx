@@ -623,8 +623,8 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
       image: 'ghcr.io/calibrain/shelfmark:latest',
       hostPort: '8084',
       containerPort: '8084',
-      volumes: '/data/configs/shelfmark:/config\n/data/media/Books:/books\n/data/media/Downloads:/downloads',
-      env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton\nINGEST_DIR=/books\nFLASK_PORT=8084',
+      volumes: '/data/configs/shelfmark:/config\n/data/media/Books:/books\n/data/media/Audiobooks:/audiobooks\n/data/media/Downloads:/downloads',
+      env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton\nINGEST_DIR=/books\nDESTINATION_AUDIOBOOK=/audiobooks\nFLASK_PORT=8084',
     },
     {
       label: 'Suwayomi (Manga Downloader)',
@@ -1272,7 +1272,6 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
       if (res.ok) {
         if (
           depAutoHttps &&
-          !depRouteVpn &&
           depNetworkMode !== 'host' &&
           depNetworkMode !== 'none' &&
           hp &&
@@ -2027,10 +2026,12 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
                 </div>
               </div>
 
-              {!depRouteVpn && depNetworkMode !== 'host' && depNetworkMode !== 'none' && (
+              {depNetworkMode !== 'host' && depNetworkMode !== 'none' && (
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="mb-1 block font-medium text-ng-secondary">Host Port (optional)</label>
+                    <label className="mb-1 block font-medium text-ng-secondary">
+                      Host Port {depRouteVpn ? '(auto-exposed on Gluetun)' : '(optional)'}
+                    </label>
                     <input
                       type="number"
                       value={depHostPort}

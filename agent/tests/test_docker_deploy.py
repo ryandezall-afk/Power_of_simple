@@ -109,6 +109,77 @@ class TestDockerDeploy(unittest.TestCase):
         self.assertEqual(svc["command"], "serve")
         self.assertEqual(svc["deploy"]["resources"]["reservations"]["devices"][0]["driver"], "nvidia")
 
+    def test_deploy_route_via_vpn_exposes_port_on_gluetun(self) -> None:
+        (self.server_dir / "docker-compose.yml").write_text(
+            "services:\n  gluetun:\n    image: qmcgaw/gluetun:latest\n    ports:\n      - 127.0.0.1:8080:8080\n",
+            encoding="utf-8",
+        )
+        client = MagicMock()
+        client.api.create_host_config.return_value = {"mock": True}
+        client.api.create_container.side_effect = [{"Id": "gluetun-new"}, {"Id": "shelfmark-id"}]
+
+        gluetun_old = MagicMock()
+        gluetun_old.id = "gluetun-old"
+        gluetun_old.short_id = "gluetun-o"
+        gluetun_old.name = "gluetun"
+        gluetun_old.status = "running"
+        gluetun_old.attrs = {
+            "Config": {"Image": "qmcgaw/gluetun:latest", "ExposedPorts": {"8080/tcp": {}}, "Env": []},
+            "HostConfig": {"PortBindings": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}]}},
+            "NetworkSettings": {"Networks": {}},
+        }
+
+        gluetun_new = MagicMock()
+        gluetun_new.id = "gluetun-new"
+        gluetun_new.short_id = "gluetun-n"
+        gluetun_new.name = "gluetun"
+        gluetun_new.status = "running"
+
+        shelfmark_c = MagicMock()
+        shelfmark_c.id = "shelfmark-id"
+        shelfmark_c.short_id = "shelfmark"
+        shelfmark_c.status = "running"
+
+        def get_container(cid: str) -> MagicMock:
+            if cid == "gluetun":
+                return gluetun_old
+            if cid == "gluetun-new":
+                return gluetun_new
+            if cid == "shelfmark-id":
+                return shelfmark_c
+            raise docker_mod.NotFound("not found")
+
+        client.containers.get.side_effect = get_container
+        client.containers.list.return_value = [gluetun_old]
+
+        with (
+            patch.object(self.mod, "_client", return_value=client),
+            patch.object(docker_mod, "HOST_SERVER_DIR", self.server_dir),
+        ):
+            res = self.mod._create_container_sync(
+                {
+                    "name": "shelfmark",
+                    "image": "ghcr.io/calibrain/shelfmark:latest",
+                    "ports": [{"host_port": "8084", "container_port": "8084", "protocol": "tcp"}],
+                    "bind_localhost": True,
+                    "route_via_vpn": True,
+                    "save_to_compose": True,
+                }
+            )
+
+        self.assertTrue(res.ok, res.message)
+        self.assertIn("8084/tcp", res.message)
+        gluetun_create = client.api.create_container.call_args_list[0].kwargs
+        self.assertIn("8084/tcp", gluetun_create["ports"])
+        self.assertIn("8084/tcp", gluetun_create["host_config"]["PortBindings"])
+
+        shelfmark_hc = client.api.create_host_config.call_args.kwargs
+        self.assertEqual(shelfmark_hc["network_mode"], "container:gluetun-new")
+
+        compose = yaml.safe_load((self.server_dir / "docker-compose.yml").read_text(encoding="utf-8"))
+        self.assertIn("127.0.0.1:8084:8084", compose["services"]["gluetun"]["ports"])
+        self.assertEqual(compose["services"]["shelfmark"]["network_mode"], "service:gluetun")
+
 
 if __name__ == "__main__":
     unittest.main()

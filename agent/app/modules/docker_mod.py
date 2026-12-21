@@ -361,8 +361,9 @@ class DockerModule(AgentModule):
         use_gpu = bool(payload.get("use_gpu", False))
         raw_ports = payload.get("ports") or []
 
-        # Host/none/container network modes do not publish container ports.
-        skip_ports = route_via_vpn or raw_net_mode in ("host", "none") or raw_net_mode.startswith(("container:", "service:"))
+        # Host/none/container network modes do not publish ports on the container itself.
+        # Note: route_via_vpn still parses raw_ports so they can be auto-exposed on Gluetun.
+        skip_ports = raw_net_mode in ("host", "none") or raw_net_mode.startswith(("container:", "service:"))
         port_bindings: dict[str, Any] = {}
         exposed_ports: list[str] = []
         compose_ports: list[str] = []
@@ -393,8 +394,19 @@ class DockerModule(AgentModule):
 
             network_mode: str | None = None
             attach_net: str | None = None
+            gluetun_ports_added: list[str] = []
+            gluetun_reattached: list[str] = []
             if route_via_vpn:
                 gluetun = client.containers.get("gluetun")
+                if port_bindings:
+                    gluetun, gluetun_ports_added, gluetun_reattached = self._ensure_gluetun_ports(
+                        client,
+                        gluetun,
+                        port_bindings=port_bindings,
+                        exposed_ports=exposed_ports,
+                        compose_ports=compose_ports,
+                        save_to_compose=save_to_compose,
+                    )
                 network_mode = f"container:{gluetun.id}"
             elif raw_net_mode:
                 network_mode = raw_net_mode
@@ -439,7 +451,7 @@ class DockerModule(AgentModule):
                 name=name,
                 command=command,
                 environment=env or None,
-                ports=exposed_ports or None,
+                ports=None if (route_via_vpn or network_mode) else (exposed_ports or None),
                 host_config=host_config,
             )
             new_c = client.containers.get(created["Id"])
@@ -474,6 +486,10 @@ class DockerModule(AgentModule):
                     compose_error = str(exc)
 
             msg = f"Deployed '{name}' ({new_c.status})."
+            if gluetun_ports_added:
+                msg += f" Exposed {', '.join(gluetun_ports_added)} on Gluetun."
+            if gluetun_reattached:
+                msg += f" Reattached {', '.join(gluetun_reattached)}."
             if compose_saved:
                 msg += " Saved to docker-compose.yml."
             elif compose_error:
@@ -701,6 +717,93 @@ class DockerModule(AgentModule):
         finally:
             client.close()
 
+    def _add_ports_to_compose_service(self, service_name: str, compose_ports: list[str]) -> bool:
+        compose_path = HOST_SERVER_DIR / "docker-compose.yml"
+        if not compose_path.exists() or not compose_ports:
+            return False
+        raw = compose_path.read_text(encoding="utf-8")
+        parsed = yaml.safe_load(raw) or {}
+        services = parsed.get("services") or {}
+        svc = services.get(service_name)
+        if not isinstance(svc, dict):
+            return False
+        existing = [str(p) for p in (svc.get("ports") or [])]
+        to_add = [p for p in compose_ports if p not in existing]
+        if not to_add:
+            return False
+        shutil.copy2(compose_path, HOST_SERVER_DIR / "docker-compose.yml.bak")
+        svc["ports"] = existing + to_add
+        compose_path.write_text(yaml.safe_dump(parsed, sort_keys=False), encoding="utf-8")
+        return True
+
+    def _find_network_dependents(self, client: docker.DockerClient, container: Any) -> list[Any]:
+        old_id = container.id
+        old_short_id = container.short_id
+        cname = container.name
+        dependents = []
+        for other in client.containers.list(all=True):
+            if other.id == old_id:
+                continue
+            other_nm = str(((other.attrs or {}).get("HostConfig") or {}).get("NetworkMode") or "")
+            if other_nm in (f"container:{old_id}", f"container:{old_short_id}", f"container:{cname}", f"service:{cname}"):
+                dependents.append(other)
+        return dependents
+
+    def _ensure_gluetun_ports(
+        self,
+        client: docker.DockerClient,
+        gluetun: Any,
+        *,
+        port_bindings: dict[str, Any],
+        exposed_ports: list[str],
+        compose_ports: list[str],
+        save_to_compose: bool,
+    ) -> tuple[Any, list[str], list[str]]:
+        gluetun.reload()
+        attrs = gluetun.attrs or {}
+        hc = attrs.get("HostConfig") or {}
+        cfg = attrs.get("Config") or {}
+        cur_pb = dict(hc.get("PortBindings") or {})
+        cur_ep = list((cfg.get("ExposedPorts") or {}).keys())
+
+        added_keys: list[str] = []
+        for key, binding in port_bindings.items():
+            if key not in cur_pb:
+                bind_ip, host_port = binding
+                cur_pb[key] = [{"HostIp": str(bind_ip), "HostPort": str(host_port)}]
+                added_keys.append(key)
+            if key not in cur_ep:
+                cur_ep.append(key)
+
+        if not added_keys:
+            if save_to_compose:
+                try:
+                    self._add_ports_to_compose_service("gluetun", compose_ports)
+                except Exception:
+                    pass
+            return gluetun, [], []
+
+        dependents = self._find_network_dependents(client, gluetun)
+        new_gluetun = self._recreate_container_with_overrides(
+            client,
+            gluetun,
+            new_port_bindings=cur_pb,
+            new_exposed_ports=cur_ep,
+        )
+        reattached: list[str] = []
+        for dep in dependents:
+            try:
+                self._recreate_container_with_overrides(client, dep, new_network_mode=f"container:{new_gluetun.id}")
+                reattached.append(dep.name)
+            except Exception:
+                pass
+        if save_to_compose:
+            try:
+                self._add_ports_to_compose_service("gluetun", compose_ports)
+            except Exception:
+                pass
+        return new_gluetun, added_keys, reattached
+
     def _recreate_container_with_overrides(
         self,
         client: docker.DockerClient,
@@ -708,6 +811,8 @@ class DockerModule(AgentModule):
         *,
         new_env: list[str] | None = None,
         new_network_mode: str | None = None,
+        new_port_bindings: dict[str, Any] | None = None,
+        new_exposed_ports: list[str] | None = None,
     ) -> Any:
         """Atomically recreate a container preserving full HostConfig & all networks with rollback."""
         attrs = container.attrs or {}
@@ -720,6 +825,9 @@ class DockerModule(AgentModule):
         networks = list((net_settings.get("Networks") or {}).keys())
         effective_net_mode = new_network_mode if new_network_mode is not None else hc.get("NetworkMode")
         effective_env = new_env if new_env is not None else (cfg.get("Env") or [])
+        effective_exposed_ports = (
+            new_exposed_ports if new_exposed_ports is not None else list((cfg.get("ExposedPorts") or {}).keys())
+        )
 
         recreate_hc = {
             k: hc[k]
@@ -730,6 +838,8 @@ class DockerModule(AgentModule):
             )
             if hc.get(k) is not None
         }
+        if new_port_bindings is not None:
+            recreate_hc["PortBindings"] = new_port_bindings
         if effective_net_mode:
             recreate_hc["NetworkMode"] = effective_net_mode
 
@@ -748,7 +858,7 @@ class DockerModule(AgentModule):
                 image=image,
                 name=cname,
                 environment=effective_env,
-                ports=list((cfg.get("ExposedPorts") or {}).keys()) or None,
+                ports=effective_exposed_ports or None,
                 volumes=list((cfg.get("Volumes") or {}).keys()) or None,
                 command=cfg.get("Cmd"),
                 entrypoint=cfg.get("Entrypoint"),

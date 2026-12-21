@@ -57,7 +57,7 @@ COMPATIBLE_TARGETS: dict[str, list[str]] = {
     "sonarr": ["qbittorrent", "sabnzbd", "prowlarr", "jellyfin"],
     "radarr": ["qbittorrent", "sabnzbd", "prowlarr", "jellyfin"],
     "lidarr": ["qbittorrent", "sabnzbd", "prowlarr", "jellyfin"],
-    "readarr": ["qbittorrent", "sabnzbd", "prowlarr", "audiobookshelf", "kavita"],
+    "readarr": ["qbittorrent", "sabnzbd", "prowlarr"],
     "bazarr": ["sonarr", "radarr"],
 }
 
@@ -1433,10 +1433,13 @@ async def autowire_targets(
             updated_names.append("Sonarr (sonarr:8989)")
 
         if "jellyfin" in targets:
+            jf_key = read_service_api_key("jellyfin").get("api_key") or ""
             jf = data.setdefault("jellyfin", {})
             jf["ip"] = "jellyfin"
             jf["port"] = 8096
             jf["useSsl"] = False
+            if jf_key:
+                jf["apiKey"] = jf_key
             updated_names.append("Jellyfin (jellyfin:8096)")
 
         json_path.write_text(json.dumps(data, indent=1), encoding="utf-8")
@@ -1687,11 +1690,78 @@ async def autowire_targets(
                                 else:
                                     updated_names.append("Prowlarr (prowlarr:9696)")
                 if not found_prowlarr_idx:
-                    prowlarr_res = await autowire_targets("prowlarr", [sid])
+                    prowlarr_res = await autowire_targets("prowlarr", [sid], docker_mod)
                     if prowlarr_res.get("ok"):
                         updated_names.append("Prowlarr (prowlarr:9696)")
                     else:
                         errors.append(prowlarr_res.get("message") or "Prowlarr auto-wire failed")
+
+            if "jellyfin" in targets:
+                ep = KNOWN_ENDPOINTS["jellyfin"]
+                jf_key = read_service_api_key("jellyfin").get("api_key") or ""
+                notif_resp = await client.get(f"{base}/api/{api_ver}/notification", headers=headers)
+                seen_jf = False
+                if notif_resp.status_code == 200:
+                    for n in notif_resp.json():
+                        impl = str(n.get("implementation") or n.get("name") or "").lower()
+                        if impl in ("mediabrowser", "jellyfin", "emby"):
+                            seen_jf = True
+                            changed = False
+                            for f in n.get("fields") or []:
+                                fname = f.get("name")
+                                if fname == "host" and f.get("value") != ep["host"]:
+                                    f["value"] = ep["host"]
+                                    changed = True
+                                elif fname == "port" and f.get("value") != ep["port"]:
+                                    f["value"] = ep["port"]
+                                    changed = True
+                                elif fname == "useSsl" and f.get("value") is not False:
+                                    f["value"] = False
+                                    changed = True
+                                elif fname == "apiKey" and jf_key and f.get("value") != jf_key:
+                                    f["value"] = jf_key
+                                    changed = True
+                            if changed:
+                                put_r = await client.put(f"{base}/api/{api_ver}/notification/{n['id']}", headers=headers, json=n)
+                                if put_r.status_code >= 400:
+                                    errors.append(f"Jellyfin: HTTP {put_r.status_code} ({put_r.text[:160]})")
+                                else:
+                                    updated_names.append("Jellyfin (jellyfin:8096)")
+                            else:
+                                updated_names.append("Jellyfin (already configured)")
+                if not seen_jf:
+                    if not jf_key:
+                        errors.append("Jellyfin: API key not found yet — save Jellyfin's API key first")
+                    else:
+                        ns_r = await client.get(f"{base}/api/{api_ver}/notification/schema", headers=headers)
+                        ns_list = ns_r.json() if ns_r.status_code == 200 and isinstance(ns_r.json(), list) else []
+                        tmpl = next(
+                            (s for s in ns_list if str(s.get("implementation", "")).lower() in ("mediabrowser", "jellyfin")),
+                            None,
+                        )
+                        if not tmpl:
+                            errors.append("Jellyfin: Notification schema not found")
+                        else:
+                            payload = dict(tmpl)
+                            payload["name"] = "Jellyfin"
+                            for flag in ("onGrab", "onDownload", "onUpgrade", "onRename", "onSeriesDelete", "onMovieDelete", "onEpisodeFileDelete"):
+                                if flag in payload:
+                                    payload[flag] = flag in ("onDownload", "onUpgrade", "onRename")
+                            for f in payload.get("fields") or []:
+                                fname = f.get("name")
+                                if fname == "host":
+                                    f["value"] = ep["host"]
+                                elif fname == "port":
+                                    f["value"] = ep["port"]
+                                elif fname == "useSsl":
+                                    f["value"] = False
+                                elif fname == "apiKey":
+                                    f["value"] = jf_key
+                            post_r = await client.post(f"{base}/api/{api_ver}/notification", headers=headers, json=payload)
+                            if post_r.status_code >= 400:
+                                errors.append(f"Jellyfin: HTTP {post_r.status_code} ({post_r.text[:160]})")
+                            else:
+                                updated_names.append("Created Jellyfin (jellyfin:8096)")
 
         if errors:
             return {"ok": False, "message": f"Auto-wire failed: {'; '.join(errors)}"}

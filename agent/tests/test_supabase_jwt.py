@@ -166,9 +166,10 @@ def test_legacy_auth_gating() -> None:
     assert is_legacy_auth_enabled(with_url_explicit) is True
 
 
-def test_companion_services_never_expose_secrets() -> None:
+def test_companion_services_never_expose_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.modules.companion_proxy import list_companion_services
 
+    monkeypatch.setattr("app.modules.companion_proxy._get_running_containers_map", lambda: None)
     cfg = Settings(readarr_url="http://readarr:8787", readarr_api_key="top-secret-key")
     services = list_companion_services(cfg)
     readarr = next(s for s in services if s["id"] == "readarr")

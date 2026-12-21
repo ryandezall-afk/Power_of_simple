@@ -736,6 +736,49 @@ class DockerModule(AgentModule):
         compose_path.write_text(yaml.safe_dump(parsed, sort_keys=False), encoding="utf-8")
         return True
 
+    def _sync_compose_service(
+        self,
+        container_name: str,
+        *,
+        volumes: list[str] | None = None,
+        ports: list[str] | None = None,
+        env: list[str] | None = None,
+    ) -> bool:
+        compose_path = HOST_SERVER_DIR / "docker-compose.yml"
+        if not compose_path.exists():
+            return False
+        raw = compose_path.read_text(encoding="utf-8")
+        parsed = yaml.safe_load(raw) or {}
+        services = parsed.get("services") or {}
+        if not isinstance(services, dict):
+            return False
+        target_svc = services.get(container_name)
+        if not isinstance(target_svc, dict):
+            for svc_def in services.values():
+                if isinstance(svc_def, dict) and str(svc_def.get("container_name") or "") == container_name:
+                    target_svc = svc_def
+                    break
+        if not isinstance(target_svc, dict):
+            return False
+        changed = False
+        if volumes is not None:
+            target_svc["volumes"] = volumes
+            changed = True
+        if ports is not None:
+            if ports:
+                target_svc["ports"] = ports
+            else:
+                target_svc.pop("ports", None)
+            changed = True
+        if env is not None:
+            target_svc["environment"] = env
+            changed = True
+        if not changed:
+            return False
+        shutil.copy2(compose_path, HOST_SERVER_DIR / "docker-compose.yml.bak")
+        compose_path.write_text(yaml.safe_dump(parsed, sort_keys=False), encoding="utf-8")
+        return True
+
     def _find_network_dependents(self, client: docker.DockerClient, container: Any) -> list[Any]:
         old_id = container.id
         old_short_id = container.short_id
@@ -969,6 +1012,10 @@ class DockerModule(AgentModule):
                         dependents.append(other)
 
                 new_c = self._recreate_container_with_overrides(client, container, new_env=new_env)
+                try:
+                    self._sync_compose_service(cname, env=new_env)
+                except Exception:
+                    pass
                 reattached: list[str] = []
                 reattach_errors: list[str] = []
                 for dep in dependents:
@@ -1003,9 +1050,11 @@ class DockerModule(AgentModule):
 
                 new_pb: dict[str, Any] | None = None
                 new_ep: list[str] | None = None
+                compose_ports_sync: list[str] | None = None
                 if isinstance(raw_ports, list):
                     new_pb = {}
                     new_ep = []
+                    compose_ports_sync = []
                     for item in raw_ports:
                         if isinstance(item, dict):
                             hp = str(item.get("host_port") or "").strip()
@@ -1018,6 +1067,9 @@ class DockerModule(AgentModule):
                                 key = f"{cp}/{proto}"
                                 new_ep.append(key)
                                 new_pb[key] = [{"HostIp": bind_ip, "HostPort": hp}]
+                                suffix = "/udp" if proto == "udp" else ""
+                                prefix = f"{bind_ip}:" if bind_ip else ""
+                                compose_ports_sync.append(f"{prefix}{hp}:{cp}{suffix}")
 
                 new_env_list: list[str] | None = None
                 if isinstance(raw_env, list):
@@ -1032,6 +1084,15 @@ class DockerModule(AgentModule):
                     new_port_bindings=new_pb,
                     new_exposed_ports=new_ep,
                 )
+                try:
+                    self._sync_compose_service(
+                        cname,
+                        volumes=new_binds,
+                        ports=compose_ports_sync,
+                        env=new_env_list,
+                    )
+                except Exception:
+                    pass
                 reattached = []
                 reattach_errors = []
                 for dep in dependents:
@@ -1041,7 +1102,17 @@ class DockerModule(AgentModule):
                     except Exception as exc:
                         reattach_errors.append(f"{dep.name}: {exc}")
 
-                msg = f"Recreated '{cname}' with updated volumes/ports."
+                updated_parts = [
+                    label
+                    for label, val in (
+                        ("environment", new_env_list),
+                        ("volumes", new_binds),
+                        ("ports", new_pb),
+                    )
+                    if val is not None
+                ]
+                what = "/".join(updated_parts) if updated_parts else "configuration"
+                msg = f"Recreated '{cname}' with updated {what}."
                 if reattached:
                     msg += f" Reattached dependent container(s): {', '.join(reattached)}."
                 if reattach_errors:

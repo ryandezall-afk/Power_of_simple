@@ -14,6 +14,7 @@ import {
   Link2,
   Pencil,
   Play,
+  Plus,
   RefreshCw,
   RotateCw,
   Save,
@@ -101,6 +102,24 @@ export function ToolDashboardView({
   const [memCapInput, setMemCapInput] = useState(container?.memory_cap_mb ? String(container.memory_cap_mb) : '');
   const [restartPolicyInput, setRestartPolicyInput] = useState(container?.restart_policy || 'unless-stopped');
   const [envText, setEnvText] = useState((container?.env ?? []).join('\n'));
+  const [mountRows, setMountRows] = useState<Array<{ source: string; destination: string; mode: string }>>(() =>
+    (container?.mounts ?? []).map((m) => ({
+      source: m.source || '',
+      destination: m.destination || '',
+      mode: m.mode === 'ro' ? 'ro' : 'rw',
+    }))
+  );
+  const [portsText, setPortsText] = useState(() =>
+    (container?.ports ?? [])
+      .map((p) => {
+        const arrow = p.match(/^(\d+)->(\d+)(?:\/(tcp|udp))?/i);
+        if (arrow) {
+          return `${arrow[1]}:${arrow[2]}${arrow[3] && arrow[3].toLowerCase() === 'udp' ? '/udp' : ''}`;
+        }
+        return p;
+      })
+      .join('\n')
+  );
 
   // Logs state
   const [logs, setLogs] = useState('');
@@ -126,6 +145,24 @@ export function ToolDashboardView({
     setMemCapInput(container?.memory_cap_mb ? String(container.memory_cap_mb) : '');
     setRestartPolicyInput(container?.restart_policy || 'unless-stopped');
     setEnvText((container?.env ?? []).join('\n'));
+    setMountRows(
+      (container?.mounts ?? []).map((m) => ({
+        source: m.source || '',
+        destination: m.destination || '',
+        mode: m.mode === 'ro' ? 'ro' : 'rw',
+      }))
+    );
+    setPortsText(
+      (container?.ports ?? [])
+        .map((p) => {
+          const arrow = p.match(/^(\d+)->(\d+)(?:\/(tcp|udp))?/i);
+          if (arrow) {
+            return `${arrow[1]}:${arrow[2]}${arrow[3] && arrow[3].toLowerCase() === 'udp' ? '/udp' : ''}`;
+          }
+          return p;
+        })
+        .join('\n')
+    );
   }, [container]);
 
   const loadApiDashboard = async () => {
@@ -333,6 +370,77 @@ export function ToolDashboardView({
         module: 'docker',
         action: 'update_env',
         message: err instanceof Error ? err.message : 'Failed to update environment variables.',
+        data: {},
+      });
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleSaveMounts = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!container) return;
+    setSavingSettings(true);
+    try {
+      const volumes = mountRows
+        .map((r) => ({
+          source: r.source.trim(),
+          destination: r.destination.trim(),
+          mode: r.mode === 'ro' ? 'ro' : 'rw',
+        }))
+        .filter((r) => r.source && r.destination)
+        .map((r) => `${r.source}:${r.destination}${r.mode === 'ro' ? ':ro' : ''}`);
+      const res = await client.dispatchAction('docker', 'update_config', {
+        container_id: container.id,
+        volumes,
+      });
+      onActionResult(res);
+      if (res.ok) await onRefreshParent();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action: 'update_config',
+        message: err instanceof Error ? err.message : 'Failed to update volume mounts.',
+        data: {},
+      });
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleSavePorts = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!container) return;
+    setSavingSettings(true);
+    try {
+      const ports: Array<{ host_port: string; container_port: string; protocol: string; host_ip?: string }> = [];
+      for (const line of portsText.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const [portPart, protoPart] = trimmed.split('/');
+        const parts = portPart.split(':').map((s) => s.trim());
+        const proto = (protoPart || 'tcp').trim().toLowerCase() === 'udp' ? 'udp' : 'tcp';
+        if (parts.length === 3 && /^\d+$/.test(parts[1]) && /^\d+$/.test(parts[2])) {
+          ports.push({ host_ip: parts[0], host_port: parts[1], container_port: parts[2], protocol: proto });
+        } else if (parts.length >= 2 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1])) {
+          ports.push({ host_port: parts[0], container_port: parts[1], protocol: proto });
+        } else if (parts.length === 1 && /^\d+$/.test(parts[0])) {
+          ports.push({ host_port: parts[0], container_port: parts[0], protocol: proto });
+        }
+      }
+      const res = await client.dispatchAction('docker', 'update_config', {
+        container_id: container.id,
+        ports,
+      });
+      onActionResult(res);
+      if (res.ok) await onRefreshParent();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action: 'update_config',
+        message: err instanceof Error ? err.message : 'Failed to update container ports.',
         data: {},
       });
     } finally {
@@ -1447,22 +1555,128 @@ export function ToolDashboardView({
             />
           </form>
 
-          <div className="glass-well min-w-0 max-w-full space-y-4 rounded-2xl p-4 text-xs">
-            <div>
-              <h3 className="mb-2 text-sm font-semibold text-ng-primary">Volume Mounts ({container.mounts.length})</h3>
-              {container.mounts.length === 0 ? (
-                <p className="text-ng-muted">No volume mounts configured.</p>
+          <div className="min-w-0 max-w-full space-y-4">
+            <form
+              onSubmit={handleSaveMounts}
+              className="glass-well min-w-0 max-w-full space-y-3 rounded-2xl p-4 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-ng-primary">Volume Mounts ({mountRows.length})</h3>
+                  <p className="text-[11px] text-amber-600 dark:text-amber-300">
+                    Saving recreates the container and updates docker-compose.yml.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setMountRows((prev) => [...prev, { source: '', destination: '', mode: 'rw' }])}
+                    className="btn-glass inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingSettings}
+                    className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
+                  >
+                    <Save className="h-3.5 w-3.5" /> {savingSettings ? 'Recreating...' : 'Save & Recreate'}
+                  </button>
+                </div>
+              </div>
+
+              {mountRows.length === 0 ? (
+                <p className="text-ng-muted">No volume mounts configured. Click Add to create one.</p>
               ) : (
-                <div className="space-y-1.5">
-                  {container.mounts.map((m, idx) => (
-                    <div key={idx} className="glass-well rounded-xl p-2.5 font-mono text-[11px]">
-                      <div className="truncate text-ng-primary">{m.source}</div>
-                      <div className="truncate text-ng-muted">→ {m.destination} ({m.mode || 'rw'})</div>
+                <div className="space-y-2">
+                  {mountRows.map((m, idx) => (
+                    <div key={idx} className="glass-well space-y-1.5 rounded-xl p-2.5">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={m.source}
+                          onChange={(e) =>
+                            setMountRows((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, source: e.target.value } : row))
+                            )
+                          }
+                          placeholder="/mnt/media/Media/Audiobooks"
+                          aria-label="Host path"
+                          className="glass-input min-w-0 flex-1 rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setMountRows((prev) => prev.filter((_, i) => i !== idx))}
+                          title="Remove mount"
+                          className="btn-glass shrink-0 rounded-lg p-1.5 text-rose-500 hover:bg-rose-500/15"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="shrink-0 font-mono text-[11px] text-ng-muted">→</span>
+                        <input
+                          type="text"
+                          value={m.destination}
+                          onChange={(e) =>
+                            setMountRows((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, destination: e.target.value } : row))
+                            )
+                          }
+                          placeholder="/downloads"
+                          aria-label="Container path"
+                          className="glass-input min-w-0 flex-1 rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
+                        />
+                        <select
+                          value={m.mode}
+                          onChange={(e) =>
+                            setMountRows((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, mode: e.target.value } : row))
+                            )
+                          }
+                          aria-label="Mount mode"
+                          className="glass-input shrink-0 rounded-lg px-2 py-1.5 font-mono text-[11px]"
+                        >
+                          <option value="rw">rw</option>
+                          <option value="ro">ro</option>
+                        </select>
+                      </div>
                     </div>
                   ))}
                 </div>
               )}
-            </div>
+            </form>
+
+            {!container.vpn_routed && (
+              <form
+                onSubmit={handleSavePorts}
+                className="glass-well min-w-0 max-w-full space-y-3 rounded-2xl p-4 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-ng-primary">Exposed Ports</h3>
+                    <p className="text-[11px] text-ng-muted">
+                      One per line: <span className="font-mono">host:container[/udp]</span> or{' '}
+                      <span className="font-mono">127.0.0.1:host:container</span>
+                    </p>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingSettings}
+                    className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
+                  >
+                    <Save className="h-3.5 w-3.5" /> {savingSettings ? 'Recreating...' : 'Save Ports'}
+                  </button>
+                </div>
+                <textarea
+                  rows={3}
+                  value={portsText}
+                  onChange={(e) => setPortsText(e.target.value)}
+                  placeholder="127.0.0.1:5030:5030"
+                  className="glass-input w-full rounded-xl p-3 font-mono text-xs"
+                />
+              </form>
+            )}
           </div>
         </div>
         </CollapseCard>

@@ -166,7 +166,7 @@ export function ToolDashboardView({
       setConnData(res);
       setSelectedTargets(
         res.available_targets
-          .filter((t) => t.recommended && t.installed)
+          .filter((t) => !t.connected && t.recommended && t.installed)
           .map((t) => t.id)
       );
     } catch (err) {
@@ -952,8 +952,8 @@ export function ToolDashboardView({
               )}
             </div>
 
-            {/* Auto-Wire Container Checklist */}
-            {connData.available_targets.length > 0 && (
+            {/* Auto-Wire Container Checklist (only show unconnected compatible targets) */}
+            {connData.available_targets.some((t) => !t.connected) && (
               <div className="glass-panel rounded-2xl p-5">
                 <div className="mb-3.5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <div>
@@ -961,7 +961,7 @@ export function ToolDashboardView({
                       Auto-Wire Compatible Containers
                     </h3>
                     <p className="text-xs text-ng-secondary">
-                      Only recommended compatible containers installed on your server are pre-selected. Auto-wiring sets internal Docker addresses &amp; API keys automatically.
+                      Only unconnected compatible containers are shown here. Auto-wiring adds missing connections and sets internal Docker addresses &amp; API keys automatically.
                     </p>
                   </div>
                   <button
@@ -1002,7 +1002,9 @@ export function ToolDashboardView({
                 </div>
 
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  {connData.available_targets.map((t) => {
+                  {connData.available_targets
+                    .filter((t) => !t.connected)
+                    .map((t) => {
                     const checked = selectedTargets.includes(t.id);
                     return (
                       <button

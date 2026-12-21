@@ -592,7 +592,7 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
     {
       label: 'Readarr (Books)',
       name: 'readarr',
-      image: 'lscr.io/linuxserver/readarr:develop',
+      image: 'ghcr.io/pennydreadful/bookshelf:hardcover',
       hostPort: '8787',
       containerPort: '8787',
       volumes: '/data/configs/readarr:/config\n/data/media:/media',

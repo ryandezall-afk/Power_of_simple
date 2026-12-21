@@ -66,7 +66,7 @@ RECOMMENDED_TARGETS: dict[str, list[str]] = {
     "seerr": ["radarr", "sonarr", "jellyfin"],
     "jellyseerr": ["radarr", "sonarr", "jellyfin"],
     "overseerr": ["radarr", "sonarr", "jellyfin"],
-    "prowlarr": ["radarr", "sonarr", "flaresolverr"],
+    "prowlarr": ["radarr", "sonarr", "lidarr", "readarr", "flaresolverr"],
     "sonarr": ["qbittorrent", "prowlarr"],
     "radarr": ["qbittorrent", "prowlarr"],
     "lidarr": ["qbittorrent", "prowlarr"],
@@ -1541,6 +1541,15 @@ async def autowire_targets(
                         errors.append(f"{ep['name']}: HTTP {post_r.status_code} ({post_r.text[:160]})")
                     else:
                         updated_names.append(f"Created {ep['name']} ({ep['host']}:{ep['port']})")
+                if not errors and updated_names:
+                    try:
+                        await client.post(
+                            f"{base}/api/v1/command",
+                            headers=headers,
+                            json={"name": "ApplicationIndexerSync"},
+                        )
+                    except Exception:
+                        pass
 
             if "flaresolverr" in targets:
                 prx_resp = await client.get(f"{base}/api/v1/indexerproxy", headers=headers)
@@ -1660,12 +1669,14 @@ async def autowire_targets(
                             updated_names.append(f"Created {ep['name']} ({ep['host']}:{ep['port']})")
 
             if "prowlarr" in targets:
+                found_prowlarr_idx = False
                 idx_resp = await client.get(f"{base}/api/{api_ver}/indexer", headers=headers)
                 if idx_resp.status_code == 200:
                     for idx in idx_resp.json():
                         fields = {f["name"]: f for f in (idx.get("fields") or []) if "name" in f}
                         base_field = fields.get("baseUrl")
                         if base_field and ("prowlarr" in str(idx.get("name", "")).lower() or ":9696" in str(base_field.get("value", ""))):
+                            found_prowlarr_idx = True
                             cur_url = str(base_field.get("value", ""))
                             new_url = re.sub(r"https?://[^/:]+:9696", "http://prowlarr:9696", cur_url)
                             if new_url != cur_url:
@@ -1675,6 +1686,12 @@ async def autowire_targets(
                                     errors.append(f"Prowlarr indexer #{idx['id']}: HTTP {put_r.status_code}")
                                 else:
                                     updated_names.append("Prowlarr (prowlarr:9696)")
+                if not found_prowlarr_idx:
+                    prowlarr_res = await autowire_targets("prowlarr", [sid])
+                    if prowlarr_res.get("ok"):
+                        updated_names.append("Prowlarr (prowlarr:9696)")
+                    else:
+                        errors.append(prowlarr_res.get("message") or "Prowlarr auto-wire failed")
 
         if errors:
             return {"ok": False, "message": f"Auto-wire failed: {'; '.join(errors)}"}

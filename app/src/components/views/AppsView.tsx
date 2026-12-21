@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AgentClient } from '../../lib/api';
+import { applyStorageRootsToVolumes, useStoragePaths } from '../../lib/storagePaths';
 import { useBackHandler, useEscapeKey } from '../../lib/useEscapeKey';
 import type { ActionResult, ContainerInfo, CustomService } from '../../types';
 import { AppIcon } from '../ui/AppIcon';
@@ -93,7 +94,10 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
   const [memCapInput, setMemCapInput] = useState('');
   const [restartPolicyInput, setRestartPolicyInput] = useState('unless-stopped');
   const [envText, setEnvText] = useState('');
+  const [mountsText, setMountsText] = useState('');
+  const [portsText, setPortsText] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
+  const [storagePaths, setStoragePaths] = useStoragePaths();
 
   // Tool / API Key Modal
   const [toolModalOpen, setToolModalOpen] = useState(false);
@@ -605,8 +609,8 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
       image: 'ghcr.io/advplyr/audiobookshelf:latest',
       hostPort: '13378',
       containerPort: '80',
-      volumes: '/data/configs/audiobookshelf:/config\n/data/media:/media',
-      env: 'TZ=America/Edmonton',
+      volumes: '/data/configs/audiobookshelf:/config\n/data/configs/audiobookshelf/metadata:/metadata\n/data/media/Audiobooks:/audiobooks',
+      env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton',
     },
     {
       label: 'Kavita (Manga & Books)',
@@ -633,7 +637,7 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
       hostPort: '4567',
       containerPort: '4567',
       volumes: '/data/configs/suwayomi:/home/suwayomi/.local/share/Tachidesk\n/data/media/Manga:/downloads',
-      env: 'TZ=America/Edmonton',
+      env: 'PUID=1000\nPGID=1000\nTZ=America/Edmonton\nDOWNLOADS_PATH=/downloads\nDOWNLOAD_AS_CBZ=true',
     },
     {
       label: 'qBittorrent (Downloads)',
@@ -1159,7 +1163,7 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
     setDepImage(tpl.image);
     setDepHostPort(tpl.hostPort);
     setDepContainerPort(tpl.containerPort);
-    setDepVolumesText(tpl.volumes);
+    setDepVolumesText(applyStorageRootsToVolumes(tpl.volumes, storagePaths));
     setDepEnvText(tpl.env);
     setDepExtraPortsText(tpl.extraPorts ?? '');
     setDepNetworkMode(tpl.networkMode ?? '');
@@ -1362,6 +1366,69 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
     setMemCapInput(c.memory_cap_mb ? String(c.memory_cap_mb) : '');
     setRestartPolicyInput(c.restart_policy || 'unless-stopped');
     setEnvText((c.env ?? []).join('\n'));
+    setMountsText(
+      (c.mounts ?? [])
+        .map((m) => `${m.source}:${m.destination}${m.mode && m.mode !== 'rw' ? `:${m.mode}` : ''}`)
+        .join('\n')
+    );
+    setPortsText(
+      (c.ports ?? [])
+        .map((p) => {
+          const arrow = p.match(/^(\d+)->(\d+)(?:\/(tcp|udp))?/i);
+          if (arrow) {
+            return `${arrow[1]}:${arrow[2]}${arrow[3] && arrow[3].toLowerCase() === 'udp' ? '/udp' : ''}`;
+          }
+          return p;
+        })
+        .join('\n')
+    );
+  };
+
+  const handleSaveMountsAndPorts = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settingsContainer) return;
+    setSavingSettings(true);
+    try {
+      const volumes = mountsText
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.includes(':'));
+      const ports: Array<{ host_port: string; container_port: string; protocol: string; host_ip?: string }> = [];
+      for (const line of portsText.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const [portPart, protoPart] = trimmed.split('/');
+        const parts = portPart.split(':').map((s) => s.trim());
+        const proto = (protoPart || 'tcp').trim().toLowerCase() === 'udp' ? 'udp' : 'tcp';
+        if (parts.length === 3 && /^\d+$/.test(parts[1]) && /^\d+$/.test(parts[2])) {
+          ports.push({ host_ip: parts[0], host_port: parts[1], container_port: parts[2], protocol: proto });
+        } else if (parts.length >= 2 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1])) {
+          ports.push({ host_port: parts[0], container_port: parts[1], protocol: proto });
+        } else if (parts.length === 1 && /^\d+$/.test(parts[0])) {
+          ports.push({ host_port: parts[0], container_port: parts[0], protocol: proto });
+        }
+      }
+      const res = await client.dispatchAction('docker', 'update_config', {
+        container_id: settingsContainer.id,
+        volumes,
+        ports,
+      });
+      onActionResult(res);
+      if (res.ok) {
+        setSettingsContainer(null);
+        await loadAll();
+      }
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action: 'update_config',
+        message: err instanceof Error ? err.message : 'Failed to update volumes & ports.',
+        data: {},
+      });
+    } finally {
+      setSavingSettings(false);
+    }
   };
 
   const handleSaveLimits = async (e: React.FormEvent) => {
@@ -1879,37 +1946,43 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
             )}
 
             {settingsTab === 'mounts' && (
-              <div className="space-y-3 text-xs">
+              <form onSubmit={handleSaveMountsAndPorts} className="space-y-3 text-xs">
+                <p className="text-[11px] font-medium text-amber-600 dark:text-amber-300">
+                  Saving volume mounts or ports recreates the container (and reattaches any VPN-routed dependents).
+                </p>
                 <div>
-                  <h4 className="mb-1.5 font-semibold text-ng-primary">Volume Mounts</h4>
-                  {settingsContainer.mounts.length === 0 ? (
-                    <p className="text-ng-muted">No volume mounts.</p>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {settingsContainer.mounts.map((m, idx) => (
-                        <div key={idx} className="glass-well rounded-xl p-2.5 font-mono text-[11px]">
-                          <div className="truncate text-ng-primary">{m.source}</div>
-                          <div className="truncate text-ng-muted">→ {m.destination} ({m.mode || 'rw'})</div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  <label className="mb-1 block font-semibold text-ng-primary">
+                    Volume Mounts (one per line: <span className="font-mono font-normal text-ng-muted">host:container[:ro]</span>)
+                  </label>
+                  <textarea
+                    rows={6}
+                    value={mountsText}
+                    onChange={(e) => setMountsText(e.target.value)}
+                    placeholder="/mnt/media/Media/Books:/books"
+                    className="glass-input w-full rounded-xl p-3 font-mono text-xs"
+                  />
                 </div>
                 <div>
-                  <h4 className="mb-1.5 font-semibold text-ng-primary">Ports</h4>
-                  <div className="flex flex-wrap gap-1.5">
-                    {settingsContainer.ports.length === 0 ? (
-                      <span className="text-ng-muted">No exposed ports.</span>
-                    ) : (
-                      settingsContainer.ports.map((p) => (
-                        <span key={p} className="glass-well rounded-lg px-2.5 py-1 font-mono text-[11px] text-ng-primary">
-                          {p}
-                        </span>
-                      ))
-                    )}
-                  </div>
+                  <label className="mb-1 block font-semibold text-ng-primary">
+                    Exposed Ports (one per line: <span className="font-mono font-normal text-ng-muted">host:container[/udp]</span> or <span className="font-mono font-normal text-ng-muted">127.0.0.1:host:container</span>)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={portsText}
+                    onChange={(e) => setPortsText(e.target.value)}
+                    placeholder="8084:8084"
+                    className="glass-input w-full rounded-xl p-3 font-mono text-xs"
+                  />
                 </div>
-              </div>
+                <div className="flex justify-end gap-2 pt-1">
+                  <button type="button" onClick={() => setSettingsContainer(null)} className="btn-glass rounded-xl px-3.5 py-2 text-xs font-semibold">
+                    Cancel
+                  </button>
+                  <button type="submit" disabled={savingSettings} className="btn-neon rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50">
+                    {savingSettings ? 'Recreating...' : 'Save & Recreate'}
+                  </button>
+                </div>
+              </form>
             )}
           </div>
         </div>
@@ -1959,6 +2032,27 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
               <button onClick={() => setDeployOpen(false)} className="btn-glass rounded-lg p-1.5 text-ng-muted hover:text-ng-primary">
                 <X className="h-4 w-4" />
               </button>
+            </div>
+
+            <div className="mb-3 grid grid-cols-1 gap-2 rounded-xl border border-ng/60 bg-white/5 p-2.5 text-[11px] sm:grid-cols-2">
+              <div>
+                <label className="mb-0.5 block font-semibold text-ng-muted">Media Root (for templates)</label>
+                <input
+                  type="text"
+                  value={storagePaths.mediaRoot}
+                  onChange={(e) => setStoragePaths({ mediaRoot: e.target.value })}
+                  className="glass-input w-full rounded-lg px-2.5 py-1 font-mono text-[11px]"
+                />
+              </div>
+              <div>
+                <label className="mb-0.5 block font-semibold text-ng-muted">Config Root (for templates)</label>
+                <input
+                  type="text"
+                  value={storagePaths.configRoot}
+                  onChange={(e) => setStoragePaths({ configRoot: e.target.value })}
+                  className="glass-input w-full rounded-lg px-2.5 py-1 font-mono text-[11px]"
+                />
+              </div>
             </div>
 
             <div className="mb-4">

@@ -109,26 +109,37 @@ ALLOWED_COMPANION_SERVICES: dict[str, dict[str, Any]] = {
 ALLOWED_PROXY_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
 
 
-def _detect_shelfmark_container_url() -> str | None:
-    """Detect running Shelfmark container and route via gluetun if sharing its network namespace."""
+_AUTO_DETECT_CONTAINER_PORTS: dict[str, int] = {
+    "shelfmark": 8084,
+    "suwayomi": 4567,
+    "kavita": 5000,
+    "audiobookshelf": 80,
+}
+
+
+def _detect_companion_container_url(service_id: str) -> str | None:
+    """Detect a running companion container and route via gluetun if sharing its network namespace."""
+    port = _AUTO_DETECT_CONTAINER_PORTS.get(service_id)
+    if not port:
+        return None
     try:
         import docker  # type: ignore
 
         client = docker.from_env(timeout=2)
         try:
-            c = client.containers.get("shelfmark")
+            c = client.containers.get(service_id)
             nm = str(((c.attrs or {}).get("HostConfig") or {}).get("NetworkMode") or "")
             if nm == "service:gluetun":
-                return "http://gluetun:8084"
+                return f"http://gluetun:{port}"
             if nm.startswith("container:"):
                 target_ref = nm.split(":", 1)[1]
                 try:
                     gluetun = client.containers.get("gluetun")
                     if target_ref in (gluetun.id, gluetun.short_id, "gluetun"):
-                        return "http://gluetun:8084"
+                        return f"http://gluetun:{port}"
                 except Exception:
                     pass
-            return "http://shelfmark:8084"
+            return f"http://{service_id}:{port}"
         finally:
             client.close()
     except Exception:
@@ -149,8 +160,8 @@ def _resolve_service_target(service_id: str, settings: Settings) -> tuple[str | 
                     api_key = svc.get("api_key") or svc.get("token")
                 break
 
-    if not base_url and service_id == "shelfmark":
-        base_url = _detect_shelfmark_container_url()
+    if not base_url and service_id in _AUTO_DETECT_CONTAINER_PORTS:
+        base_url = _detect_companion_container_url(service_id)
 
     if not base_url and service_id in KNOWN_ENDPOINTS:
         ep = KNOWN_ENDPOINTS[service_id]
@@ -210,7 +221,7 @@ def list_companion_services(settings: Settings) -> list[dict[str, Any]]:
             for s in custom_services
         )
         detected_key = bool(meta["key_attr"] and read_service_api_key(sid).get("api_key"))
-        detected_container = bool(sid == "shelfmark" and _detect_shelfmark_container_url())
+        detected_container = bool(sid in _AUTO_DETECT_CONTAINER_PORTS and _detect_companion_container_url(sid))
         items.append(
             {
                 "id": sid,

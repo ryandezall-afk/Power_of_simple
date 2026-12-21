@@ -43,6 +43,7 @@ import {
 import { getAppPlatform, getDistChannel, platformFeatures } from '../../lib/platform';
 import type { ResolvedTheme, ThemePreference } from '../../lib/theme';
 import { useTextSize, type TextSizePreference } from '../../lib/textSize';
+import { DEFAULT_CONFIG_ROOT, DEFAULT_MEDIA_ROOT, useStoragePaths } from '../../lib/storagePaths';
 import {
   CURRENT_APP_VERSION,
   detectPlatform,
@@ -110,6 +111,10 @@ export function SettingsView({
   onActionResult,
 }: SettingsViewProps) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [storagePaths, setStoragePaths] = useStoragePaths();
+  const [mediaRootDraft, setMediaRootDraft] = useState(storagePaths.mediaRoot);
+  const [configRootDraft, setConfigRootDraft] = useState(storagePaths.configRoot);
+  const [savedPathsNotice, setSavedPathsNotice] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [updatingServer, setUpdatingServer] = useState(false);
   const [qrPayload, setQrPayload] = useState<string | null>(null);
@@ -517,6 +522,82 @@ export function SettingsView({
         <div className="glass-panel rounded-2xl p-5 lg:col-span-9">
           {section === 'general' && (
             <div className="space-y-6">
+              <div>
+                <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-ng-muted">
+                  Storage & Default Deploy Paths
+                </h3>
+                <p className="mb-3 text-[11px] text-ng-secondary">
+                  Used automatically by all 1-Click App Templates when deploying containers (editable per container before deploy).
+                </p>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-ng-secondary">Host Media Root</label>
+                    <input
+                      type="text"
+                      value={mediaRootDraft}
+                      onChange={(e) => {
+                        setMediaRootDraft(e.target.value);
+                        setSavedPathsNotice(false);
+                      }}
+                      placeholder={DEFAULT_MEDIA_ROOT}
+                      className="glass-input w-full rounded-xl px-3 py-2 font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-ng-secondary">Host Config Root</label>
+                    <input
+                      type="text"
+                      value={configRootDraft}
+                      onChange={(e) => {
+                        setConfigRootDraft(e.target.value);
+                        setSavedPathsNotice(false);
+                      }}
+                      placeholder={DEFAULT_CONFIG_ROOT}
+                      className="glass-input w-full rounded-xl px-3 py-2 font-mono text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMediaRootDraft(DEFAULT_MEDIA_ROOT);
+                        setConfigRootDraft(DEFAULT_CONFIG_ROOT);
+                        setStoragePaths({ mediaRoot: DEFAULT_MEDIA_ROOT, configRoot: DEFAULT_CONFIG_ROOT });
+                        setSavedPathsNotice(true);
+                      }}
+                      className="btn-glass rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                    >
+                      Server Default (/mnt/media/Media)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMediaRootDraft('/data/media');
+                        setConfigRootDraft('/data/configs');
+                        setStoragePaths({ mediaRoot: '/data/media', configRoot: '/data/configs' });
+                        setSavedPathsNotice(true);
+                      }}
+                      className="btn-glass rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                    >
+                      Standard (/data/media)
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStoragePaths({ mediaRoot: mediaRootDraft, configRoot: configRootDraft });
+                      setSavedPathsNotice(true);
+                    }}
+                    className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold"
+                  >
+                    {savedPathsNotice ? <Check className="h-3.5 w-3.5" /> : null}
+                    {savedPathsNotice ? 'Saved' : 'Save Paths'}
+                  </button>
+                </div>
+              </div>
+
               <div>
                 <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-ng-muted">
                   Appearance & Theme

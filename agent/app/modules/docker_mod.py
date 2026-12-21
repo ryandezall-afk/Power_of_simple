@@ -813,6 +813,7 @@ class DockerModule(AgentModule):
         new_network_mode: str | None = None,
         new_port_bindings: dict[str, Any] | None = None,
         new_exposed_ports: list[str] | None = None,
+        new_binds: list[str] | None = None,
     ) -> Any:
         """Atomically recreate a container preserving full HostConfig & all networks with rollback."""
         attrs = container.attrs or {}
@@ -838,6 +839,8 @@ class DockerModule(AgentModule):
             )
             if hc.get(k) is not None
         }
+        if new_binds is not None:
+            recreate_hc["Binds"] = new_binds
         if new_port_bindings is not None:
             recreate_hc["PortBindings"] = new_port_bindings
         if effective_net_mode:
@@ -976,6 +979,69 @@ class DockerModule(AgentModule):
                         reattach_errors.append(f"{dep.name}: {exc}")
 
                 msg = f"Recreated '{cname}' with updated environment."
+                if reattached:
+                    msg += f" Reattached dependent container(s): {', '.join(reattached)}."
+                if reattach_errors:
+                    msg += f" Warning: failed to reattach {', '.join(reattach_errors)}."
+                return ActionResult(
+                    ok=True,
+                    module=self.id,
+                    action=action,
+                    message=msg,
+                    data={"id": new_c.short_id, "name": cname, "reattached": reattached},
+                )
+            elif action == "update_config":
+                cname = container.name
+                raw_volumes = payload.get("volumes")
+                raw_ports = payload.get("ports")
+                raw_env = payload.get("env")
+
+                new_binds: list[str] | None = None
+                if isinstance(raw_volumes, list):
+                    new_binds = [str(v).strip() for v in raw_volumes if ":" in str(v)]
+                    self._ensure_host_volume_dirs(new_binds)
+
+                new_pb: dict[str, Any] | None = None
+                new_ep: list[str] | None = None
+                if isinstance(raw_ports, list):
+                    new_pb = {}
+                    new_ep = []
+                    for item in raw_ports:
+                        if isinstance(item, dict):
+                            hp = str(item.get("host_port") or "").strip()
+                            cp = str(item.get("container_port") or hp).strip()
+                            proto = str(item.get("protocol") or "tcp").strip().lower()
+                            bind_ip = str(item.get("host_ip") or "").strip()
+                            if proto not in ("tcp", "udp"):
+                                proto = "tcp"
+                            if hp.isdigit() and cp.isdigit():
+                                key = f"{cp}/{proto}"
+                                new_ep.append(key)
+                                new_pb[key] = [{"HostIp": bind_ip, "HostPort": hp}]
+
+                new_env_list: list[str] | None = None
+                if isinstance(raw_env, list):
+                    new_env_list = [str(x).strip() for x in raw_env if "=" in str(x)]
+
+                dependents = self._find_network_dependents(client, container)
+                new_c = self._recreate_container_with_overrides(
+                    client,
+                    container,
+                    new_env=new_env_list,
+                    new_binds=new_binds,
+                    new_port_bindings=new_pb,
+                    new_exposed_ports=new_ep,
+                )
+                reattached = []
+                reattach_errors = []
+                for dep in dependents:
+                    try:
+                        self._recreate_container_with_overrides(client, dep, new_network_mode=f"container:{new_c.id}")
+                        reattached.append(dep.name)
+                    except Exception as exc:
+                        reattach_errors.append(f"{dep.name}: {exc}")
+
+                msg = f"Recreated '{cname}' with updated volumes/ports."
                 if reattached:
                     msg += f" Reattached dependent container(s): {', '.join(reattached)}."
                 if reattach_errors:

@@ -36,6 +36,7 @@ KNOWN_ENDPOINTS: dict[str, dict[str, Any]] = {
     "suwayomi": {"name": "Suwayomi", "host": "suwayomi", "port": 4567, "scheme": "http", "health_path": "/api/v1/settings/about"},
     "lidarr": {"name": "Lidarr", "host": "lidarr", "port": 8686, "scheme": "http", "health_path": "/api/v1/system/status"},
     "readarr": {"name": "Readarr", "host": "readarr", "port": 8787, "scheme": "http", "health_path": "/api/v1/system/status"},
+    "shelfmark": {"name": "Shelfmark", "host": "shelfmark", "port": 8084, "scheme": "http", "health_path": "/api/stats"},
     "bazarr": {"name": "Bazarr", "host": "bazarr", "port": 6767, "scheme": "http", "health_path": "/api/system/status"},
     "sabnzbd": {"name": "SABnzbd", "host": "sabnzbd", "port": 8080, "scheme": "http", "health_path": "/api?mode=version&output=json"},
     "audiobookshelf": {"name": "Audiobookshelf", "host": "audiobookshelf", "port": 80, "scheme": "http", "health_path": "/healthcheck"},

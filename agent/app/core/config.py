@@ -122,6 +122,9 @@ class Settings(BaseSettings):
     readarr_url: str | None = None
     readarr_api_key: str | None = None
 
+    shelfmark_url: str | None = None
+    shelfmark_api_key: str | None = None
+
     prowlarr_url: str | None = None
     prowlarr_api_key: str | None = None
 

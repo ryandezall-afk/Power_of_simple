@@ -20,6 +20,13 @@ ALLOWED_COMPANION_SERVICES: dict[str, dict[str, Any]] = {
         "key_attr": "readarr_api_key",
         "auth_style": "x-api-key",
     },
+    "shelfmark": {
+        "name": "Shelfmark",
+        "category": "books",
+        "url_attr": "shelfmark_url",
+        "key_attr": "shelfmark_api_key",
+        "auth_style": "x-api-key",
+    },
     "prowlarr": {
         "name": "Prowlarr",
         "category": "indexers",
@@ -102,6 +109,32 @@ ALLOWED_COMPANION_SERVICES: dict[str, dict[str, Any]] = {
 ALLOWED_PROXY_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
 
 
+def _detect_shelfmark_container_url() -> str | None:
+    """Detect running Shelfmark container and route via gluetun if sharing its network namespace."""
+    try:
+        import docker  # type: ignore
+
+        client = docker.from_env(timeout=2)
+        try:
+            c = client.containers.get("shelfmark")
+            nm = str(((c.attrs or {}).get("HostConfig") or {}).get("NetworkMode") or "")
+            if nm == "service:gluetun":
+                return "http://gluetun:8084"
+            if nm.startswith("container:"):
+                target_ref = nm.split(":", 1)[1]
+                try:
+                    gluetun = client.containers.get("gluetun")
+                    if target_ref in (gluetun.id, gluetun.short_id, "gluetun"):
+                        return "http://gluetun:8084"
+                except Exception:
+                    pass
+            return "http://shelfmark:8084"
+        finally:
+            client.close()
+    except Exception:
+        return None
+
+
 def _resolve_service_target(service_id: str, settings: Settings) -> tuple[str | None, str | None, dict[str, Any]]:
     meta = ALLOWED_COMPANION_SERVICES[service_id]
     base_url = getattr(settings, meta["url_attr"], None)
@@ -115,6 +148,9 @@ def _resolve_service_target(service_id: str, settings: Settings) -> tuple[str | 
                 if not api_key:
                     api_key = svc.get("api_key") or svc.get("token")
                 break
+
+    if not base_url and service_id == "shelfmark":
+        base_url = _detect_shelfmark_container_url()
 
     if not base_url and service_id in KNOWN_ENDPOINTS:
         ep = KNOWN_ENDPOINTS[service_id]
@@ -174,12 +210,13 @@ def list_companion_services(settings: Settings) -> list[dict[str, Any]]:
             for s in custom_services
         )
         detected_key = bool(meta["key_attr"] and read_service_api_key(sid).get("api_key"))
+        detected_container = bool(sid == "shelfmark" and _detect_shelfmark_container_url())
         items.append(
             {
                 "id": sid,
                 "name": meta["name"],
                 "category": meta["category"],
-                "configured": bool(explicit_url or explicit_key or custom_match or detected_key),
+                "configured": bool(explicit_url or explicit_key or custom_match or detected_key or detected_container),
             }
         )
     return items

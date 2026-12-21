@@ -259,6 +259,8 @@ async def save_tool_setting_section(
         return await _portainer_save_section(base, key, section_id, values)
     if adapter == "kavita":
         return await _kavita_save_section(base, key, section_id, values)
+    if adapter == "suwayomi":
+        return await _suwayomi_save_section(base, section_id, values)
     if adapter == "bazarr":
         return await _bazarr_save_section(base, key, section_id, values)
     if adapter == "sabnzbd":
@@ -303,6 +305,10 @@ async def mutate_tool_setting_item(
         return await _syncthing_mutate_item(base, key, section_id, op, item_id, data)
     if adapter == "suwayomi":
         return await _suwayomi_mutate_item(base, section_id, op, item_id, data)
+    if adapter == "kavita":
+        return await _kavita_mutate_item(base, key, section_id, op, item_id, data)
+    if adapter == "audiobookshelf":
+        return await _audiobookshelf_mutate_item(base, key, section_id, op, item_id, data)
 
     return {"ok": False, "message": f"Item {op} not supported for {adapter}"}
 
@@ -371,6 +377,8 @@ async def run_tool_system_action(
         return await _arr_system_action(kind, base, key, action, payload)
     if adapter == "kavita":
         return await _kavita_system_action(base, key, action)
+    if adapter == "suwayomi":
+        return await _suwayomi_system_action(base, action)
     if adapter == "qbittorrent":
         return await _qbit_system_action(base, action)
     if adapter == "jellyfin":
@@ -3211,8 +3219,8 @@ async def _kavita_settings(base: str, key: str) -> dict[str, Any]:
                 "id": "kavita_libraries",
                 "label": "Libraries",
                 "kind": "collection",
-                "canCreate": False,
-                "canDelete": False,
+                "canCreate": True,
+                "canDelete": True,
                 "canTest": False,
                 "canToggle": False,
                 "items": [
@@ -3224,6 +3232,29 @@ async def _kavita_settings(base: str, key: str) -> dict[str, Any]:
                         "raw": l,
                     }
                     for l in lib_r.json()
+                ],
+                "createFields": [
+                    {"key": "name", "label": "Library Name", "type": "text", "value": ""},
+                    {
+                        "key": "type",
+                        "label": "Library Type",
+                        "type": "select",
+                        "value": 0,
+                        "options": [
+                            {"value": 0, "label": "Manga"},
+                            {"value": 1, "label": "Comic"},
+                            {"value": 2, "label": "Book"},
+                            {"value": 3, "label": "Light Novel"},
+                            {"value": 4, "label": "Images"},
+                        ],
+                    },
+                    {"key": "folders", "label": "Folders (comma-separated, e.g. /manga)", "type": "text", "value": "/manga"},
+                    {"key": "folderWatching", "label": "Folder Watching", "type": "boolean", "value": True},
+                    {"key": "includeInDashboard", "label": "Include in Dashboard", "type": "boolean", "value": True},
+                    {"key": "includeInRecommended", "label": "Include in Recommended", "type": "boolean", "value": True},
+                    {"key": "includeInSearch", "label": "Include in Search", "type": "boolean", "value": True},
+                    {"key": "manageCollections", "label": "Manage Collections", "type": "boolean", "value": True},
+                    {"key": "manageReadingLists", "label": "Manage Reading Lists", "type": "boolean", "value": True},
                 ],
             }
         )
@@ -3263,6 +3294,53 @@ async def _kavita_save_section(base: str, key: str, section_id: str, values: dic
         return {"ok": r.status_code == 200, "message": "Saved Kavita settings" if r.status_code == 200 else f"HTTP {r.status_code}"}
 
 
+async def _kavita_mutate_item(
+    base: str, key: str, section_id: str, op: str, item_id: str | None, payload: dict[str, Any]
+) -> dict[str, Any]:
+    if not key:
+        return {"ok": False, "message": "Kavita API key is required."}
+    if section_id != "kavita_libraries":
+        return {"ok": False, "message": f"Unsupported Kavita section '{section_id}'"}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        headers = await _kavita_auth_headers(client, base, key)
+        if op == "create":
+            name = str(payload.get("name") or "").strip()
+            if not name:
+                return {"ok": False, "message": "Library name is required."}
+            raw_folders = payload.get("folders")
+            folders = (
+                [str(f).strip() for f in raw_folders if str(f).strip()]
+                if isinstance(raw_folders, list)
+                else [f.strip() for f in str(raw_folders or "").split(",") if f.strip()]
+            )
+            if not folders:
+                return {"ok": False, "message": "At least one folder path is required."}
+            body = {
+                "name": name,
+                "type": int(payload.get("type") or 0),
+                "folders": folders,
+                "folderWatching": bool(payload.get("folderWatching", True)),
+                "includeInDashboard": bool(payload.get("includeInDashboard", True)),
+                "includeInRecommended": bool(payload.get("includeInRecommended", True)),
+                "includeInSearch": bool(payload.get("includeInSearch", True)),
+                "manageCollections": bool(payload.get("manageCollections", True)),
+                "manageReadingLists": bool(payload.get("manageReadingLists", True)),
+                "fileGroupTypes": [0, 1, 2, 3],
+            }
+            r = await client.post(f"{base}/api/Library/create", headers=headers, json=body)
+            return {
+                "ok": r.status_code in (200, 201),
+                "message": f"Created Kavita library '{name}'" if r.status_code in (200, 201) else f"HTTP {r.status_code}: {r.text[:160]}",
+            }
+        if op == "delete" and item_id:
+            r = await client.delete(f"{base}/api/Library/delete", headers=headers, params={"libraryId": item_id})
+            return {
+                "ok": r.status_code in (200, 204),
+                "message": f"Deleted Kavita library #{item_id}" if r.status_code in (200, 204) else f"HTTP {r.status_code}",
+            }
+    return {"ok": False, "message": f"Unsupported op '{op}'"}
+
+
 async def _kavita_system(sid: str, base: str, key: str) -> dict[str, Any]:
     sys_data = _docker_container_system(sid, "kavita")
     if key and base:
@@ -3275,33 +3353,108 @@ async def _kavita_system(sid: str, base: str, key: str) -> dict[str, Any]:
                 if r.status_code == 200 and isinstance(r.json(), dict):
                     info = r.json()
                     sys_data["status"].update({"kavitaVersion": info.get("kavitaVersion"), "installId": info.get("installId")})
-                    sys_data["actions"] = [{"id": "kavita_scan_all", "label": "Scan All Libraries"}, *sys_data.get("actions", [])]
+                    sys_data["actions"] = [
+                        {"id": "kavita_scan_all", "label": "Scan All Libraries"},
+                        {"id": "kavita_refresh_metadata", "label": "Refresh Metadata"},
+                        {"id": "kavita_backup_db", "label": "Backup Database"},
+                        {"id": "kavita_clear_cache", "label": "Clear Cache"},
+                        *sys_data.get("actions", []),
+                    ]
         except Exception:
             pass
     return sys_data
 
 
 async def _kavita_system_action(base: str, key: str, action: str) -> dict[str, Any]:
-    if action == "kavita_scan_all":
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            headers = await _kavita_auth_headers(client, base, key)
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        headers = await _kavita_auth_headers(client, base, key)
+        if action == "kavita_scan_all":
             r = await client.post(f"{base}/api/Library/scan-all", headers=headers)
             return {"ok": r.status_code == 200, "message": "Kavita library scan started" if r.status_code == 200 else f"HTTP {r.status_code}"}
+        if action == "kavita_refresh_metadata":
+            r = await client.post(f"{base}/api/Library/refresh-metadata", headers=headers)
+            return {"ok": r.status_code == 200, "message": "Kavita metadata refresh started" if r.status_code == 200 else f"HTTP {r.status_code}"}
+        if action == "kavita_backup_db":
+            r = await client.post(f"{base}/api/Server/backup-db", headers=headers)
+            return {"ok": r.status_code == 200, "message": "Kavita database backup started" if r.status_code == 200 else f"HTTP {r.status_code}"}
+        if action == "kavita_clear_cache":
+            r = await client.post(f"{base}/api/Server/clear-cache", headers=headers)
+            return {"ok": r.status_code == 200, "message": "Kavita cache cleared" if r.status_code == 200 else f"HTTP {r.status_code}"}
     return {"ok": False, "message": f"Unknown action {action}"}
+
+
+_SUWAYOMI_SETTINGS_QUERY = """
+query GetSuwayomiSettings {
+  settings {
+    downloadsPath
+    downloadAsCbz
+    autoDownloadNewChapters
+    autoDownloadNewChaptersLimit
+    excludeEntryWithUnreadChapters
+    extensionRepos
+    maxSourcesInParallel
+    globalUpdateInterval
+  }
+}
+"""
 
 
 async def _suwayomi_settings(base: str) -> dict[str, Any]:
     sections: list[dict[str, Any]] = []
     try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            ab_r, cat_r, src_r = await asyncio.gather(
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            ab_r, gql_r, ext_r, cat_r, src_r = await asyncio.gather(
                 client.get(f"{base}/api/v1/settings/about"),
+                client.post(f"{base}/api/graphql", json={"query": _SUWAYOMI_SETTINGS_QUERY}),
+                client.get(f"{base}/api/v1/extension/list"),
                 client.get(f"{base}/api/v1/category"),
                 client.get(f"{base}/api/v1/source/list"),
                 return_exceptions=True,
             )
+        if isinstance(gql_r, httpx.Response) and gql_r.status_code == 200:
+            gql_data = (gql_r.json() or {}).get("data") or {}
+            st = gql_data.get("settings")
+            if isinstance(st, dict) and st:
+                st_display = dict(st)
+                if isinstance(st_display.get("extensionRepos"), list):
+                    st_display["extensionRepos"] = ", ".join(st_display["extensionRepos"])
+                sections.append(
+                    {
+                        "id": "suwayomi_settings",
+                        "label": "Download & Extension Settings",
+                        "kind": "form",
+                        "fields": _dict_to_fields(st_display),
+                        "raw": st_display,
+                    }
+                )
         if isinstance(ab_r, httpx.Response) and ab_r.status_code == 200 and isinstance(ab_r.json(), dict):
             sections.append({"id": "suwayomi_about", "label": "Server Info", "kind": "form", "fields": _dict_to_fields(ab_r.json()), "raw": ab_r.json()})
+        if isinstance(ext_r, httpx.Response) and ext_r.status_code == 200 and isinstance(ext_r.json(), list):
+            exts = ext_r.json()
+            # Sort installed extensions first, then by name
+            exts_sorted = sorted(exts, key=lambda e: (not bool(e.get("installed")), str(e.get("name", "")).lower()))
+            sections.append(
+                {
+                    "id": "suwayomi_extensions",
+                    "label": "Extensions",
+                    "kind": "collection",
+                    "canCreate": False,
+                    "canDelete": True,
+                    "canTest": False,
+                    "canToggle": True,
+                    "items": [
+                        {
+                            "id": str(e.get("pkgName") or e.get("apkName") or i),
+                            "title": str(e.get("name") or e.get("pkgName") or "Extension"),
+                            "subtitle": f"{e.get('lang', 'all')} · v{e.get('versionName', '?')} · {'Installed' if e.get('installed') else 'Available'}",
+                            "enabled": bool(e.get("installed")),
+                            "fields": _dict_to_fields(e),
+                            "raw": e,
+                        }
+                        for i, e in enumerate(exts_sorted[:120])
+                    ],
+                }
+            )
         if isinstance(cat_r, httpx.Response) and cat_r.status_code == 200 and isinstance(cat_r.json(), list):
             sections.append(
                 {
@@ -3334,12 +3487,62 @@ async def _suwayomi_settings(base: str) -> dict[str, Any]:
     return {"adapter": "suwayomi", "service_id": "suwayomi", "sections": sections}
 
 
+async def _suwayomi_save_section(base: str, section_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    if section_id != "suwayomi_settings":
+        return {"ok": False, "message": f"Saving '{section_id}' is not supported for Suwayomi."}
+    settings_input: dict[str, Any] = {}
+    for k in (
+        "downloadsPath",
+        "downloadAsCbz",
+        "autoDownloadNewChapters",
+        "autoDownloadNewChaptersLimit",
+        "excludeEntryWithUnreadChapters",
+        "maxSourcesInParallel",
+        "globalUpdateInterval",
+    ):
+        if k in values:
+            settings_input[k] = values[k]
+    if "extensionRepos" in values:
+        raw_repos = values["extensionRepos"]
+        settings_input["extensionRepos"] = (
+            [str(r).strip() for r in raw_repos if str(r).strip()]
+            if isinstance(raw_repos, list)
+            else [r.strip() for r in str(raw_repos or "").split(",") if r.strip()]
+        )
+    mutation = """
+    mutation SetSuwayomiSettings($input: SetSettingsInput!) {
+      setSettings(input: $input) {
+        settings { downloadsPath downloadAsCbz }
+      }
+    }
+    """
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        r = await client.post(f"{base}/api/graphql", json={"query": mutation, "variables": {"input": {"settings": settings_input}}})
+    if r.status_code == 200 and not (r.json() or {}).get("errors"):
+        return {"ok": True, "message": "Saved Suwayomi settings"}
+    return {"ok": False, "message": f"Save failed (HTTP {r.status_code}): {r.text[:160]}"}
+
+
 async def _suwayomi_mutate_item(
     base: str, section_id: str, op: str, item_id: str | None, payload: dict[str, Any]
 ) -> dict[str, Any]:
-    if section_id != "suwayomi_categories":
-        return {"ok": False, "message": f"Unsupported Suwayomi section '{section_id}'"}
-    async with httpx.AsyncClient(timeout=8.0) as client:
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        if section_id == "suwayomi_extensions" and item_id:
+            if op == "toggle":
+                install = bool(payload.get("enabled", True))
+                endpoint = "install" if install else "uninstall"
+                r = await client.get(f"{base}/api/v1/extension/{endpoint}/{item_id}")
+                return {
+                    "ok": r.status_code in (200, 204),
+                    "message": f"{'Installed' if install else 'Uninstalled'} extension {item_id}" if r.status_code in (200, 204) else f"HTTP {r.status_code}",
+                }
+            if op == "delete":
+                r = await client.get(f"{base}/api/v1/extension/uninstall/{item_id}")
+                return {"ok": r.status_code in (200, 204), "message": f"Uninstalled extension {item_id}" if r.status_code in (200, 204) else f"HTTP {r.status_code}"}
+            return {"ok": False, "message": f"Unsupported op '{op}' for extensions"}
+
+        if section_id != "suwayomi_categories":
+            return {"ok": False, "message": f"Unsupported Suwayomi section '{section_id}'"}
         if op == "create":
             name = str(payload.get("name") or "").strip()
             if not name:
@@ -3364,9 +3567,33 @@ async def _suwayomi_system(sid: str, base: str) -> dict[str, Any]:
             if r.status_code == 200 and isinstance(r.json(), dict):
                 ab = r.json()
                 sys_data["status"].update({"suwayomiVersion": ab.get("version"), "buildType": ab.get("buildType")})
+                sys_data["actions"] = [
+                    {"id": "suwayomi_update_library", "label": "Update Library Chapters"},
+                    {"id": "suwayomi_download_start", "label": "Start Download Queue"},
+                    {"id": "suwayomi_download_stop", "label": "Pause Download Queue"},
+                    {"id": "suwayomi_download_clear", "label": "Clear Download Queue"},
+                    *sys_data.get("actions", []),
+                ]
     except Exception:
         pass
     return sys_data
+
+
+async def _suwayomi_system_action(base: str, action: str) -> dict[str, Any]:
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        if action == "suwayomi_update_library":
+            r = await client.post(f"{base}/api/v1/update/fetch")
+            return {"ok": r.status_code in (200, 204), "message": "Suwayomi library update started" if r.status_code in (200, 204) else f"HTTP {r.status_code}"}
+        if action == "suwayomi_download_start":
+            r = await client.get(f"{base}/api/v1/download/start")
+            return {"ok": r.status_code in (200, 204), "message": "Suwayomi download queue started" if r.status_code in (200, 204) else f"HTTP {r.status_code}"}
+        if action == "suwayomi_download_stop":
+            r = await client.get(f"{base}/api/v1/download/stop")
+            return {"ok": r.status_code in (200, 204), "message": "Suwayomi download queue paused" if r.status_code in (200, 204) else f"HTTP {r.status_code}"}
+        if action == "suwayomi_download_clear":
+            r = await client.get(f"{base}/api/v1/download/clear")
+            return {"ok": r.status_code in (200, 204), "message": "Suwayomi download queue cleared" if r.status_code in (200, 204) else f"HTTP {r.status_code}"}
+    return {"ok": False, "message": f"Unknown action '{action}'"}
 
 
 # ---------------- BAZARR / SABNZBD / AUDIOBOOKSHELF / TAUTULLI / SYNCTHING ----------------
@@ -3587,9 +3814,10 @@ async def _audiobookshelf_settings(base: str, key: str) -> dict[str, Any]:
     sections: list[dict[str, Any]] = []
     try:
         async with httpx.AsyncClient(timeout=6.0) as client:
-            auth_r, lib_r = await asyncio.gather(
+            auth_r, lib_r, usr_r = await asyncio.gather(
                 client.post(f"{base}/api/authorize", headers=headers),
                 client.get(f"{base}/api/libraries", headers=headers),
+                client.get(f"{base}/api/users", headers=headers),
                 return_exceptions=True,
             )
         if isinstance(lib_r, httpx.Response) and lib_r.status_code in (401, 403):
@@ -3608,7 +3836,72 @@ async def _audiobookshelf_settings(base: str, key: str) -> dict[str, Any]:
                 )
         if isinstance(lib_r, httpx.Response) and lib_r.status_code == 200:
             libs = (lib_r.json() or {}).get("libraries") or []
-            sections.append({"id": "abs_libraries", "label": "Libraries", "kind": "collection", "canCreate": False, "canDelete": False, "canTest": False, "canToggle": False, "items": [{"id": str(l.get("id")), "title": str(l.get("name")), "subtitle": str(l.get("mediaType", "")), "fields": _dict_to_fields(l), "raw": l} for l in libs]})
+            sections.append(
+                {
+                    "id": "abs_libraries",
+                    "label": "Libraries",
+                    "kind": "collection",
+                    "canCreate": True,
+                    "canDelete": True,
+                    "canTest": False,
+                    "canToggle": False,
+                    "items": [{"id": str(l.get("id")), "title": str(l.get("name")), "subtitle": str(l.get("mediaType", "")), "fields": _dict_to_fields(l), "raw": l} for l in libs],
+                    "createFields": [
+                        {"key": "name", "label": "Library Name", "type": "text", "value": "Audiobooks"},
+                        {
+                            "key": "mediaType",
+                            "label": "Media Type",
+                            "type": "select",
+                            "value": "book",
+                            "options": [
+                                {"value": "book", "label": "Audiobooks / Books"},
+                                {"value": "podcast", "label": "Podcasts"},
+                            ],
+                        },
+                        {"key": "folders", "label": "Folders (comma-separated, e.g. /audiobooks)", "type": "text", "value": "/audiobooks"},
+                        {
+                            "key": "provider",
+                            "label": "Metadata Provider",
+                            "type": "select",
+                            "value": "audible",
+                            "options": [
+                                {"value": "audible", "label": "Audible"},
+                                {"value": "google", "label": "Google Books"},
+                                {"value": "openlibrary", "label": "Open Library"},
+                                {"value": "itunes", "label": "iTunes"},
+                            ],
+                        },
+                    ],
+                }
+            )
+        if isinstance(usr_r, httpx.Response) and usr_r.status_code == 200:
+            users = (usr_r.json() or {}).get("users") or []
+            sections.append(
+                {
+                    "id": "abs_users",
+                    "label": "Users",
+                    "kind": "collection",
+                    "canCreate": True,
+                    "canDelete": True,
+                    "canTest": False,
+                    "canToggle": False,
+                    "items": [{"id": str(u.get("id")), "title": str(u.get("username")), "subtitle": str(u.get("type", "user")), "fields": _dict_to_fields(u, exclude={"token"}), "raw": u} for u in users],
+                    "createFields": [
+                        {"key": "username", "label": "Username", "type": "text", "value": ""},
+                        {"key": "password", "label": "Password", "type": "password", "value": ""},
+                        {
+                            "key": "type",
+                            "label": "Role",
+                            "type": "select",
+                            "value": "user",
+                            "options": [
+                                {"value": "user", "label": "User"},
+                                {"value": "admin", "label": "Admin"},
+                            ],
+                        },
+                    ],
+                }
+            )
     except Exception as exc:
         return {"adapter": "audiobookshelf", "service_id": "audiobookshelf", "message": f"Audiobookshelf unreachable at {base}: {exc}", "sections": []}
     return {"adapter": "audiobookshelf", "service_id": "audiobookshelf", "sections": sections}
@@ -3627,6 +3920,56 @@ async def _audiobookshelf_save_section(base: str, key: str, section_id: str, val
     }
 
 
+async def _audiobookshelf_mutate_item(
+    base: str, key: str, section_id: str, op: str, item_id: str | None, payload: dict[str, Any]
+) -> dict[str, Any]:
+    if not key:
+        return {"ok": False, "message": "Audiobookshelf API token is required."}
+    headers = {"Authorization": f"Bearer {key}"}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        if section_id == "abs_libraries":
+            if op == "create":
+                name = str(payload.get("name") or "").strip()
+                raw_folders = payload.get("folders")
+                folder_list = (
+                    [str(f).strip() for f in raw_folders if str(f).strip()]
+                    if isinstance(raw_folders, list)
+                    else [f.strip() for f in str(raw_folders or "").split(",") if f.strip()]
+                )
+                if not name or not folder_list:
+                    return {"ok": False, "message": "Library name and at least one folder path are required."}
+                body = {
+                    "name": name,
+                    "mediaType": str(payload.get("mediaType") or "book"),
+                    "provider": str(payload.get("provider") or "audible"),
+                    "folders": [{"fullPath": fp} for fp in folder_list],
+                }
+                r = await client.post(f"{base}/api/libraries", headers=headers, json=body)
+                return {
+                    "ok": r.status_code in (200, 201),
+                    "message": f"Created library '{name}'" if r.status_code in (200, 201) else f"HTTP {r.status_code}: {r.text[:160]}",
+                }
+            if op == "delete" and item_id:
+                r = await client.delete(f"{base}/api/libraries/{item_id}", headers=headers)
+                return {"ok": r.status_code in (200, 204), "message": "Deleted library" if r.status_code in (200, 204) else f"HTTP {r.status_code}"}
+        if section_id == "abs_users":
+            if op == "create":
+                username = str(payload.get("username") or "").strip()
+                password = str(payload.get("password") or "")
+                if not username or not password:
+                    return {"ok": False, "message": "Username and password are required."}
+                r = await client.post(
+                    f"{base}/api/users",
+                    headers=headers,
+                    json={"username": username, "password": password, "type": str(payload.get("type") or "user"), "isActive": True},
+                )
+                return {"ok": r.status_code in (200, 201), "message": f"Created user '{username}'" if r.status_code in (200, 201) else f"HTTP {r.status_code}"}
+            if op == "delete" and item_id:
+                r = await client.delete(f"{base}/api/users/{item_id}", headers=headers)
+                return {"ok": r.status_code in (200, 204), "message": "Deleted user" if r.status_code in (200, 204) else f"HTTP {r.status_code}"}
+    return {"ok": False, "message": f"Unsupported op '{op}' for {section_id}"}
+
+
 async def _audiobookshelf_system(sid: str, base: str, key: str) -> dict[str, Any]:
     sys_data = _docker_container_system(sid, "audiobookshelf")
     if base:
@@ -3637,7 +3980,11 @@ async def _audiobookshelf_system(sid: str, base: str, key: str) -> dict[str, Any
                     st = r.json()
                     sys_data["status"].update({"serverVersion": st.get("serverVersion"), "isInit": st.get("isInit")})
                 if key:
-                    sys_data["actions"] = [{"id": "abs_scan_all", "label": "Scan All Libraries"}, *sys_data.get("actions", [])]
+                    sys_data["actions"] = [
+                        {"id": "abs_scan_all", "label": "Scan All Libraries"},
+                        {"id": "abs_backup", "label": "Create Backup"},
+                        *sys_data.get("actions", []),
+                    ]
         except Exception:
             pass
     return sys_data
@@ -3646,6 +3993,11 @@ async def _audiobookshelf_system(sid: str, base: str, key: str) -> dict[str, Any
 async def _audiobookshelf_system_action(base: str, key: str, action: str) -> dict[str, Any]:
     if not key:
         return {"ok": False, "message": "Audiobookshelf API token is required."}
+    headers = {"Authorization": f"Bearer {key}"}
+    if action == "abs_backup":
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r = await client.post(f"{base}/api/backups", headers=headers)
+        return {"ok": r.status_code in (200, 201), "message": "Audiobookshelf backup created" if r.status_code in (200, 201) else f"HTTP {r.status_code}"}
     if action == "abs_scan_all":
         headers = {"Authorization": f"Bearer {key}"}
         async with httpx.AsyncClient(timeout=10.0) as client:

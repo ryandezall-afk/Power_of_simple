@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import time
 from typing import Any
 from urllib.parse import urljoin
 
@@ -8,7 +9,7 @@ import httpx
 from fastapi.responses import StreamingResponse
 
 from app.core.config import Settings, load_custom_services
-from app.modules.connections_mod import KNOWN_ENDPOINTS
+from app.modules.connections_mod import KNOWN_ENDPOINTS, read_service_api_key
 from app.modules.storage_mod import StorageModule
 
 ALLOWED_COMPANION_SERVICES: dict[str, dict[str, Any]] = {
@@ -46,6 +47,13 @@ ALLOWED_COMPANION_SERVICES: dict[str, dict[str, Any]] = {
         "url_attr": "komga_url",
         "key_attr": "komga_api_key",
         "auth_style": "x-api-key",
+    },
+    "suwayomi": {
+        "name": "Suwayomi",
+        "category": "manga",
+        "url_attr": "suwayomi_url",
+        "key_attr": None,
+        "auth_style": "none",
     },
     "qbittorrent": {
         "name": "qBittorrent",
@@ -112,25 +120,66 @@ def _resolve_service_target(service_id: str, settings: Settings) -> tuple[str | 
         ep = KNOWN_ENDPOINTS[service_id]
         base_url = f"{ep['scheme']}://{ep['host']}:{ep['port']}"
 
+    if not api_key and meta["key_attr"]:
+        detected = read_service_api_key(service_id).get("api_key")
+        if detected:
+            api_key = str(detected).strip()
+
     return (str(base_url).rstrip("/") if base_url else None, str(api_key).strip() if api_key else None, meta)
+
+
+_KAVITA_JWT_CACHE: dict[tuple[str, str], tuple[str, float]] = {}
+_KAVITA_JWT_TTL_SECONDS = 900.0
+
+
+async def _resolve_kavita_jwt(base_url: str, api_key: str) -> str:
+    """Exchange a Kavita API key for a Bearer JWT, caching briefly to avoid per-page auth."""
+    clean_key = api_key.strip()
+    if "/opds/" in clean_key:
+        clean_key = clean_key.rsplit("/opds/", 1)[-1].strip("/")
+    if clean_key.count(".") == 2:
+        return clean_key
+
+    cache_key = (base_url.rstrip("/"), clean_key)
+    cached = _KAVITA_JWT_CACHE.get(cache_key)
+    now = time.monotonic()
+    if cached and cached[1] > now:
+        return cached[0]
+
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.post(
+                f"{base_url.rstrip('/')}/api/Plugin/authenticate",
+                params={"apiKey": clean_key, "pluginName": "PowerOfSimple"},
+            )
+            if resp.status_code == 200:
+                token = str(resp.json().get("token") or "").strip()
+                if token:
+                    _KAVITA_JWT_CACHE[cache_key] = (token, now + _KAVITA_JWT_TTL_SECONDS)
+                    return token
+    except Exception:
+        pass
+    return clean_key
 
 
 def list_companion_services(settings: Settings) -> list[dict[str, Any]]:
     """Return configured companion services without exposing any API keys or secrets."""
     items: list[dict[str, Any]] = []
+    custom_services = load_custom_services(settings.custom_services_path)
     for sid, meta in ALLOWED_COMPANION_SERVICES.items():
         explicit_url = getattr(settings, meta["url_attr"], None)
         explicit_key = getattr(settings, meta["key_attr"], None) if meta["key_attr"] else None
         custom_match = any(
             str(s.get("id", "")).strip().lower() == sid
-            for s in load_custom_services(settings.custom_services_path)
+            for s in custom_services
         )
+        detected_key = bool(meta["key_attr"] and read_service_api_key(sid).get("api_key"))
         items.append(
             {
                 "id": sid,
                 "name": meta["name"],
                 "category": meta["category"],
-                "configured": bool(explicit_url or explicit_key or custom_match),
+                "configured": bool(explicit_url or explicit_key or custom_match or detected_key),
             }
         )
     return items
@@ -145,7 +194,7 @@ def get_companion_media_storage(storage_mod: StorageModule, settings: Settings) 
     }
 
 
-def _prepare_companion_request(
+async def _prepare_companion_request(
     service_id: str,
     *,
     method: str,
@@ -180,7 +229,8 @@ def _prepare_companion_request(
         if style == "x-api-key":
             headers["X-Api-Key"] = api_key
         elif style == "bearer":
-            headers["Authorization"] = f"Bearer {api_key}"
+            bearer_token = await _resolve_kavita_jwt(base_url, api_key) if sid == "kavita" else api_key
+            headers["Authorization"] = f"Bearer {bearer_token}"
         elif style == "mediabrowser":
             headers["X-Emby-Token"] = api_key
         elif style == "cookie-arl":
@@ -203,7 +253,7 @@ async def proxy_companion_request(
     Forward an authenticated companion app request to a whitelisted internal container,
     injecting server-side API keys strictly on the backend.
     """
-    sid, upper_method, target_url, headers, cookies = _prepare_companion_request(
+    sid, upper_method, target_url, headers, cookies = await _prepare_companion_request(
         service_id,
         method=method,
         path=path,
@@ -285,7 +335,7 @@ async def stream_companion_request(
         if val:
             extra_headers[h_name] = val
 
-    _sid, upper_method, target_url, headers, cookies = _prepare_companion_request(
+    _sid, upper_method, target_url, headers, cookies = await _prepare_companion_request(
         service_id,
         method=method,
         path=path,

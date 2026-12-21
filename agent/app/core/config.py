@@ -134,6 +134,8 @@ class Settings(BaseSettings):
     komga_url: str | None = None
     komga_api_key: str | None = None
 
+    suwayomi_url: str | None = None
+
     lidarr_url: str | None = None
     lidarr_api_key: str | None = None
 

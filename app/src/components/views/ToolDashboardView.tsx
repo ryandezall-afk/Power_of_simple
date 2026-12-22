@@ -409,6 +409,29 @@ export function ToolDashboardView({
     }
   };
 
+  const handleToggleVpnRouting = async (enableVpn: boolean) => {
+    if (!container) return;
+    setSavingSettings(true);
+    try {
+      const res = await client.dispatchAction('docker', 'update_config', {
+        container_id: container.id,
+        route_via_vpn: enableVpn,
+      });
+      onActionResult(res);
+      if (res.ok) await onRefreshParent();
+    } catch (err) {
+      onActionResult({
+        ok: false,
+        module: 'docker',
+        action: 'update_config',
+        message: err instanceof Error ? err.message : 'Failed to update VPN routing.',
+        data: {},
+      });
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
   const handleSavePorts = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!container) return;
@@ -1646,6 +1669,40 @@ export function ToolDashboardView({
                 </div>
               )}
             </form>
+
+            {container.name.toLowerCase() !== 'gluetun' && (
+              <div className="glass-well min-w-0 max-w-full space-y-2.5 rounded-2xl p-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="flex items-center gap-1.5 text-sm font-semibold text-ng-primary">
+                      <ShieldCheck className="h-4 w-4 text-emerald-500" /> VPN Routing (Gluetun)
+                    </h3>
+                    <p className="text-[11px] text-ng-muted">
+                      {container.vpn_routed
+                        ? 'All traffic is routed through Gluetun. Disabling restores direct bridge networking.'
+                        : 'Route this container through Gluetun VPN. Existing exposed ports will be moved to Gluetun automatically.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingSettings}
+                    onClick={() => handleToggleVpnRouting(!container.vpn_routed)}
+                    className={
+                      container.vpn_routed
+                        ? 'btn-glass inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold text-amber-500 hover:bg-amber-500/15 disabled:opacity-50'
+                        : 'btn-neon inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50'
+                    }
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    {savingSettings
+                      ? 'Recreating...'
+                      : container.vpn_routed
+                        ? 'Disable VPN Routing'
+                        : 'Route via VPN (Gluetun)'}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {!container.vpn_routed && (
               <form

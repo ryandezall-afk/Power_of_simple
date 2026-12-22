@@ -180,6 +180,101 @@ class TestDockerDeploy(unittest.TestCase):
         self.assertIn("127.0.0.1:8084:8084", compose["services"]["gluetun"]["ports"])
         self.assertEqual(compose["services"]["shelfmark"]["network_mode"], "service:gluetun")
 
+    def test_update_config_toggle_route_via_vpn_moves_ports_to_gluetun(self) -> None:
+        import asyncio
+
+        (self.server_dir / "docker-compose.yml").write_text(
+            "services:\n"
+            "  gluetun:\n"
+            "    image: qmcgaw/gluetun:latest\n"
+            "    ports:\n"
+            "      - 8080:8080\n"
+            "  slskd:\n"
+            "    image: slskd/slskd:latest\n"
+            "    ports:\n"
+            "      - 5030:5030\n",
+            encoding="utf-8",
+        )
+
+        client = MagicMock()
+        client.api.create_container.side_effect = [{"Id": "gluetun-new"}, {"Id": "slskd-new"}]
+
+        gluetun_old = MagicMock()
+        gluetun_old.id = "gluetun-old"
+        gluetun_old.short_id = "gluetun-old"
+        gluetun_old.name = "gluetun"
+        gluetun_old.status = "running"
+        gluetun_old.attrs = {
+            "Config": {"Image": "qmcgaw/gluetun:latest", "Env": [], "ExposedPorts": {"8080/tcp": {}}},
+            "HostConfig": {
+                "PortBindings": {"8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]},
+                "NetworkMode": "server_default",
+            },
+            "NetworkSettings": {"Networks": {"server_default": {}}},
+        }
+        gluetun_new = MagicMock()
+        gluetun_new.id = "gluetun-new"
+        gluetun_new.short_id = "gluetun-new"
+        gluetun_new.name = "gluetun"
+        gluetun_new.status = "running"
+
+        slskd_old = MagicMock()
+        slskd_old.id = "slskd-old"
+        slskd_old.short_id = "slskd-old"
+        slskd_old.name = "slskd"
+        slskd_old.status = "running"
+        slskd_old.attrs = {
+            "Config": {"Image": "slskd/slskd:latest", "Env": ["SLSKD_USERNAME=admin"], "ExposedPorts": {"5030/tcp": {}}},
+            "HostConfig": {
+                "PortBindings": {"5030/tcp": [{"HostIp": "0.0.0.0", "HostPort": "5030"}]},
+                "NetworkMode": "server_default",
+            },
+            "NetworkSettings": {"Networks": {"server_default": {}}},
+        }
+        slskd_new = MagicMock()
+        slskd_new.id = "slskd-new"
+        slskd_new.short_id = "slskd-new"
+        slskd_new.name = "slskd"
+        slskd_new.status = "running"
+
+        def get_container(cid: str) -> MagicMock:
+            if cid == "gluetun":
+                return gluetun_old
+            if cid == "gluetun-new":
+                return gluetun_new
+            if cid == "slskd-old":
+                return slskd_old
+            if cid == "slskd-new":
+                return slskd_new
+            raise docker_mod.NotFound("not found")
+
+        client.containers.get.side_effect = get_container
+        client.containers.list.return_value = [gluetun_old, slskd_old]
+
+        with (
+            patch.object(self.mod, "_client", return_value=client),
+            patch.object(docker_mod, "HOST_SERVER_DIR", self.server_dir),
+        ):
+            res = asyncio.run(
+                self.mod.perform_action("update_config", {"container_id": "slskd-old", "route_via_vpn": True})
+            )
+
+        self.assertTrue(res.ok, res.message)
+        self.assertIn("5030/tcp", res.message)
+        gluetun_create = client.api.create_container.call_args_list[0].kwargs
+        self.assertIn("5030/tcp", gluetun_create["ports"])
+        self.assertIn("5030/tcp", gluetun_create["host_config"]["PortBindings"])
+
+        slskd_create = client.api.create_container.call_args_list[1].kwargs
+        self.assertEqual(slskd_create["host_config"]["NetworkMode"], "container:gluetun-new")
+        self.assertNotIn("PortBindings", slskd_create["host_config"])
+        self.assertIsNone(slskd_create["ports"])
+
+        compose = yaml.safe_load((self.server_dir / "docker-compose.yml").read_text(encoding="utf-8"))
+        self.assertIn("5030:5030", compose["services"]["gluetun"]["ports"])
+        self.assertEqual(compose["services"]["slskd"]["network_mode"], "service:gluetun")
+        self.assertNotIn("ports", compose["services"]["slskd"])
+
 
 if __name__ == "__main__":
     unittest.main()

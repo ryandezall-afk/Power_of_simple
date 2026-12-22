@@ -2,8 +2,10 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   Box,
+  Check,
   CheckCircle2,
   ChevronDown,
+  Copy,
   Download,
   HardDrive,
   LayoutDashboard,
@@ -197,6 +199,8 @@ export function App() {
   const [liveEvents, setLiveEvents] = useState<ActivityEvent[]>([]);
   const [activeTab, setActiveTab] = useState<string>(() => initialWarm?.activeTab ?? 'overview');
   const [toast, setToast] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [toastCopied, setToastCopied] = useState(false);
+  const toastTimerRef = useRef<number | null>(null);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
@@ -713,9 +717,93 @@ export function App() {
     };
   }, [client, isDemo, authState?.authenticated, ecosystemSession?.access_token]);
 
+  const dismissToast = () => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+    setToastCopied(false);
+  };
+
   const showToast = (res: ActionResult) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToastCopied(false);
     setToast({ ok: res.ok, msg: res.message });
-    window.setTimeout(() => setToast(null), 3500);
+    const durationMs = res.ok ? 4000 : 30000;
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+      setToastCopied(false);
+    }, durationMs);
+  };
+
+  const handleCopyToast = async () => {
+    if (!toast) return;
+    try {
+      await navigator.clipboard.writeText(toast.msg);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = toast.msg;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } catch {
+        // ignore clipboard fallback failure
+      }
+      document.body.removeChild(ta);
+    }
+    setToastCopied(true);
+    window.setTimeout(() => setToastCopied(false), 2000);
+  };
+
+  const renderToast = () => {
+    if (!toast) return null;
+    return (
+      <div
+        className={`glass-modal safe-toast-bottom fixed right-4 z-50 flex max-w-[min(92vw,32rem)] items-start gap-2.5 rounded-xl px-4 py-2.5 text-xs font-medium md:right-5 ${
+          toast.ok
+            ? 'border-emerald-500/40 text-emerald-700 shadow-[0_0_20px_rgba(16,185,129,0.25)] dark:text-emerald-300'
+            : 'border-[#FF2A85]/45 text-[#FF2A85] shadow-[0_0_20px_rgba(255,42,133,0.28)]'
+        }`}
+      >
+        <div className="min-w-0 flex-1 select-text break-words leading-relaxed">{toast.msg}</div>
+        <div className="flex shrink-0 items-center gap-1 pt-0.5">
+          {!toast.ok && (
+            <button
+              type="button"
+              onClick={() => void handleCopyToast()}
+              title="Copy error message"
+              className="btn-glass inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-ng-primary hover:bg-white/15"
+            >
+              {toastCopied ? (
+                <>
+                  <Check className="h-3 w-3 text-emerald-400" /> Copied
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3" /> Copy
+                </>
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={dismissToast}
+            aria-label="Dismiss notification"
+            className="rounded-lg p-1 text-ng-muted transition hover:bg-white/10 hover:text-ng-primary"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    );
   };
 
   const handleSignOut = async () => {
@@ -1146,17 +1234,7 @@ export function App() {
           )}
         </main>
 
-        {toast && (
-          <div
-            className={`glass-modal safe-toast-bottom fixed right-4 z-50 rounded-xl px-4 py-2.5 text-xs font-medium md:right-5 ${
-              toast.ok
-                ? 'border-emerald-500/40 text-emerald-700 shadow-[0_0_20px_rgba(16,185,129,0.25)] dark:text-emerald-300'
-                : 'border-[#FF2A85]/45 text-[#FF2A85] shadow-[0_0_20px_rgba(255,42,133,0.28)]'
-            }`}
-          >
-            {toast.msg}
-          </div>
-        )}
+        {renderToast()}
       </div>
     );
   }
@@ -1963,17 +2041,7 @@ export function App() {
       )}
 
       {/* Glassmorphic Toast Notification */}
-      {toast && (
-        <div
-          className={`glass-modal safe-toast-bottom fixed right-4 z-50 rounded-xl px-4 py-2.5 text-xs font-medium md:right-5 ${
-            toast.ok
-              ? 'border-emerald-500/40 text-emerald-700 shadow-[0_0_20px_rgba(16,185,129,0.25)] dark:text-emerald-300'
-              : 'border-[#FF2A85]/45 text-[#FF2A85] shadow-[0_0_20px_rgba(255,42,133,0.28)]'
-          }`}
-        >
-          {toast.msg}
-        </div>
-      )}
+      {renderToast()}
 
       <PairingModal
         key={editingServer?.id ?? (pairingOpen ? 'new' : 'closed')}

@@ -868,6 +868,7 @@ class DockerModule(AgentModule):
         new_port_bindings: dict[str, Any] | None = None,
         new_exposed_ports: list[str] | None = None,
         new_binds: list[str] | None = None,
+        force_start: bool | None = None,
     ) -> Any:
         """Atomically recreate a container preserving full HostConfig & all networks with rollback."""
         attrs = container.attrs or {}
@@ -876,7 +877,7 @@ class DockerModule(AgentModule):
         net_settings = attrs.get("NetworkSettings") or {}
         cname = container.name
         image = cfg.get("Image")
-        was_running = container.status == "running"
+        was_running = force_start if force_start is not None else (container.status == "running")
         networks = list((net_settings.get("Networks") or {}).keys())
         effective_net_mode = new_network_mode if new_network_mode is not None else hc.get("NetworkMode")
         effective_env = new_env if new_env is not None else (cfg.get("Env") or [])
@@ -1094,6 +1095,7 @@ class DockerModule(AgentModule):
                 compose_net_mode: str | None = None
                 clear_compose_net_mode = False
                 gluetun_ports_added: list[str] = []
+                pre_stop_was_running: bool | None = None
 
                 if isinstance(raw_vpn, bool):
                     if cname.lower() == "gluetun":
@@ -1134,14 +1136,26 @@ class DockerModule(AgentModule):
                             prefix = f"{bip}:" if bip and bip != "0.0.0.0" else ""
                             carry_compose.append(f"{prefix}{hp}:{cp_str}{suffix}")
                         if carry_pb:
-                            gluetun, gluetun_ports_added, _ = self._ensure_gluetun_ports(
-                                client,
-                                gluetun,
-                                port_bindings=carry_pb,
-                                exposed_ports=carry_ep,
-                                compose_ports=carry_compose,
-                                save_to_compose=True,
-                            )
+                            # Stop the target container first so its host ports are released before Gluetun binds them
+                            pre_stop_was_running = container.status == "running"
+                            if pre_stop_was_running:
+                                container.stop(timeout=10)
+                            try:
+                                gluetun, gluetun_ports_added, _ = self._ensure_gluetun_ports(
+                                    client,
+                                    gluetun,
+                                    port_bindings=carry_pb,
+                                    exposed_ports=carry_ep,
+                                    compose_ports=carry_compose,
+                                    save_to_compose=True,
+                                )
+                            except Exception:
+                                if pre_stop_was_running:
+                                    try:
+                                        container.start()
+                                    except Exception:
+                                        pass
+                                raise
                         new_net_mode = f"container:{gluetun.id}"
                         compose_net_mode = "service:gluetun"
                         new_pb = None
@@ -1172,6 +1186,7 @@ class DockerModule(AgentModule):
                     new_binds=new_binds,
                     new_port_bindings=new_pb,
                     new_exposed_ports=new_ep,
+                    force_start=pre_stop_was_running,
                 )
                 try:
                     self._sync_compose_service(

@@ -261,6 +261,8 @@ class TestDockerDeploy(unittest.TestCase):
 
         self.assertTrue(res.ok, res.message)
         self.assertIn("5030/tcp", res.message)
+        self.assertGreaterEqual(slskd_old.stop.call_count, 1)
+        slskd_new.start.assert_called_once()
         gluetun_create = client.api.create_container.call_args_list[0].kwargs
         self.assertIn("5030/tcp", gluetun_create["ports"])
         self.assertIn("5030/tcp", gluetun_create["host_config"]["PortBindings"])

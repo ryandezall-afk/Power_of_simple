@@ -224,6 +224,42 @@ def _resolve_service_target(service_id: str, settings: Settings) -> tuple[str | 
 _KAVITA_JWT_CACHE: dict[tuple[str, str], tuple[str, float]] = {}
 _KAVITA_JWT_TTL_SECONDS = 900.0
 
+_QBIT_SID_CACHE: dict[tuple[str, str], tuple[str, float]] = {}
+_QBIT_SID_TTL_SECONDS = 900.0
+
+
+async def _resolve_qbittorrent_sid(
+    base_url: str,
+    username: str,
+    password: str,
+    *,
+    force_refresh: bool = False,
+) -> str | None:
+    """Authenticate with qBittorrent WebUI and cache its SID session cookie."""
+    clean_base = base_url.rstrip("/")
+    cache_key = (clean_base, username)
+    now = time.monotonic()
+    if not force_refresh:
+        cached = _QBIT_SID_CACHE.get(cache_key)
+        if cached and cached[1] > now:
+            return cached[0]
+
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.post(
+                f"{clean_base}/api/v2/auth/login",
+                data={"username": username, "password": password},
+                headers={"Referer": f"{clean_base}/", "Origin": clean_base},
+            )
+            if resp.status_code == 200 and resp.text.strip() == "Ok.":
+                sid_cookie = resp.cookies.get("SID")
+                if sid_cookie:
+                    _QBIT_SID_CACHE[cache_key] = (sid_cookie, now + _QBIT_SID_TTL_SECONDS)
+                    return sid_cookie
+    except Exception:
+        pass
+    return None
+
 
 async def _resolve_kavita_jwt(base_url: str, api_key: str) -> str:
     """Exchange a Kavita API key for a Bearer JWT, caching briefly to avoid per-page auth."""
@@ -336,6 +372,16 @@ async def _prepare_companion_request(
         headers.update(extra_headers)
     cookies: dict[str, str] = {}
 
+    if sid == "qbittorrent":
+        headers.setdefault("Referer", f"{base_url}/")
+        headers.setdefault("Origin", base_url)
+        qbit_user = getattr(settings, "qbittorrent_username", None)
+        qbit_pass = getattr(settings, "qbittorrent_password", None)
+        if qbit_user and qbit_pass:
+            sid_cookie = await _resolve_qbittorrent_sid(base_url, str(qbit_user), str(qbit_pass))
+            if sid_cookie:
+                cookies["SID"] = sid_cookie
+
     if api_key:
         style = meta["auth_style"]
         if style == "x-api-key":
@@ -386,6 +432,20 @@ async def proxy_companion_request(
 
     async with httpx.AsyncClient(timeout=25.0, follow_redirects=False) as client:
         resp = await client.request(upper_method, target_url, **request_kwargs)
+        if sid == "qbittorrent" and resp.status_code == 403:
+            qbit_user = getattr(settings, "qbittorrent_username", None)
+            qbit_pass = getattr(settings, "qbittorrent_password", None)
+            if qbit_user and qbit_pass:
+                base_url, _, _ = _resolve_service_target(sid, settings)
+                if base_url:
+                    fresh_sid = await _resolve_qbittorrent_sid(
+                        base_url, str(qbit_user), str(qbit_pass), force_refresh=True
+                    )
+                    if fresh_sid:
+                        retry_cookies = dict(cookies)
+                        retry_cookies["SID"] = fresh_sid
+                        request_kwargs["cookies"] = retry_cookies
+                        resp = await client.request(upper_method, target_url, **request_kwargs)
 
     resp_ct = resp.headers.get("content-type", "")
     lower_ct = resp_ct.lower()

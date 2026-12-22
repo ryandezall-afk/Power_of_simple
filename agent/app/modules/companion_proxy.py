@@ -203,15 +203,11 @@ def _resolve_service_target(service_id: str, settings: Settings) -> tuple[str | 
                 break
 
     detected_url = _detect_companion_container_url(service_id)
-    if detected_url:
-        # If the container is running behind gluetun, a stale custom_services.yaml URL
-        # pointing to http://<service_id>:<port> will fail to resolve; prefer http://gluetun:<port>.
-        if not base_url or (
-            not explicit_url
-            and detected_url.startswith("http://gluetun:")
-            and _is_internal_service_host(str(base_url), service_id)
-        ):
-            base_url = detected_url
+    if detected_url and not explicit_url:
+        # When the companion container is running locally, prefer its live Docker-internal URL
+        # (routing via http://gluetun:<port> when VPN-routed) over any LAN or stale URL in
+        # custom_services.yaml, unless explicitly overridden via POS_<SERVICE>_URL.
+        base_url = detected_url
 
     if not base_url and service_id in KNOWN_ENDPOINTS:
         ep = KNOWN_ENDPOINTS[service_id]
@@ -395,7 +391,7 @@ async def proxy_companion_request(
     lower_ct = resp_ct.lower()
     parsed_data: Any
     is_binary = False
-    if "application/json" in lower_ct:
+    if "application/json" in lower_ct or "+json" in lower_ct:
         try:
             parsed_data = resp.json()
         except Exception:

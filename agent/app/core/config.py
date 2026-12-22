@@ -15,8 +15,6 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from app.core.bootstrap import bootstrap_config
 
 
-DEFAULT_SUPABASE_URL = "https://uxbazomlsrvzqohlfylz.supabase.co"
-
 DEFAULT_CORS_ORIGINS: list[str] = [
     "http://localhost",
     "https://localhost",
@@ -99,10 +97,11 @@ class Settings(BaseSettings):
     downloads_dir: str | None = "/downloads"
 
     # Supabase Ecosystem Auth (JWKS via SUPABASE_URL preferred; HS256 SUPABASE_JWT_SECRET optional fallback)
-    supabase_url: str | None = DEFAULT_SUPABASE_URL
+    supabase_url: str | None = None
     supabase_jwt_secret: str | None = None
     # Optional admin override; leave blank to use automatic First-Run Server Claiming (data/server_owner.json)
     allowed_owner_user_ids: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    allow_unclaimed: bool = True
     owner_state_path: str = Field(default_factory=_default_owner_state_path)
     # When Supabase auth is configured, legacy API-key / local-session fallback is
     # disabled by default unless explicitly enabled via ENABLE_LEGACY_AUTH=true.
@@ -240,6 +239,13 @@ def get_settings() -> Settings:
     unprefixed_owner_path = os.getenv("OWNER_STATE_PATH", "").strip()
     if unprefixed_owner_path and "POS_OWNER_STATE_PATH" not in os.environ:
         cfg.owner_state_path = unprefixed_owner_path
+
+    if "POS_ALLOW_UNCLAIMED" not in os.environ:
+        raw_allow_unclaimed = os.getenv("ALLOW_UNCLAIMED", "").strip().lower()
+        if raw_allow_unclaimed in {"1", "true", "yes", "on"}:
+            cfg.allow_unclaimed = True
+        elif raw_allow_unclaimed in {"0", "false", "no", "off"}:
+            cfg.allow_unclaimed = False
 
     if cfg.enable_legacy_auth is None:
         raw_legacy = os.getenv("ENABLE_LEGACY_AUTH", "").strip().lower()

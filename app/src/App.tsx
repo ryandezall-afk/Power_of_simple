@@ -689,6 +689,7 @@ export function App() {
     }
     const manager = new LiveConnectionManager({
       url: () => client.eventsWebSocketUrl(),
+      getAuthToken: () => client.eventsWebSocketAuthToken(),
       staleHiddenMs: 60_000,
       onStatusChange: (connected) => setWsConnected(connected),
       onRefreshNeeded: () => setRetryNonce((n) => n + 1),

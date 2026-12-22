@@ -106,8 +106,9 @@ describe('api.ts auth, error, and offline handling', () => {
     assert.equal(requestedUrls[0], 'https://proxy.example.com:8443/pos/api/health');
     assert.equal(
       httpsClient.eventsWebSocketUrl(),
-      'wss://proxy.example.com:8443/pos/api/events?token=key_abc'
+      'wss://proxy.example.com:8443/pos/api/events'
     );
+    assert.equal(httpsClient.eventsWebSocketAuthToken(), 'key_abc');
 
     const httpClient = new AgentClient({
       url: normalizeAgentUrl('192.168.1.25'),
@@ -115,8 +116,9 @@ describe('api.ts auth, error, and offline handling', () => {
     });
     assert.equal(
       httpClient.eventsWebSocketUrl(),
-      'ws://192.168.1.25:8420/api/events?token=key_local'
+      'ws://192.168.1.25:8420/api/events'
     );
+    assert.equal(httpClient.eventsWebSocketAuthToken(), 'key_local');
   });
 
   it('hits clean timeout on stalled fetch or stalled response body and on 504/524 gateway timeouts', async () => {

@@ -6,11 +6,13 @@ export interface WebSocketLike {
   onclose: ((ev: unknown) => void) | null;
   onerror: ((ev: unknown) => void) | null;
   onmessage: ((ev: { data: unknown }) => void) | null;
+  send?(data: string): void;
   close(code?: number, reason?: string): void;
 }
 
 export interface LiveConnectionOptions {
   url: string | (() => string);
+  getAuthToken?: () => string | null;
   onMessage: (data: unknown) => void;
   onStatusChange: (connected: boolean) => void;
   onRefreshNeeded?: (reason: RefreshReason) => void;
@@ -170,6 +172,14 @@ export class LiveConnectionManager {
       if (this.handshakeTimer !== null) {
         globalThis.clearTimeout(this.handshakeTimer);
         this.handshakeTimer = null;
+      }
+      const authToken = this.opts.getAuthToken?.();
+      if (authToken && typeof socket.send === 'function') {
+        try {
+          socket.send(JSON.stringify({ type: 'auth', token: authToken }));
+        } catch {
+          // ignore send errors on closing socket
+        }
       }
       const wasReconnect = (this.hasOpenedOnce || this.attempt > 0) && !this.skipNextOpenRefresh;
       this.hasOpenedOnce = true;

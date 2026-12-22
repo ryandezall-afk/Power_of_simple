@@ -338,6 +338,11 @@ async def auth_claim_server(
     identity: dict[str, Any] = Depends(require_supabase_identity),
     cfg: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
+    if not cfg.allow_unclaimed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="First-run claiming is disabled (ALLOW_UNCLAIMED=false). Set ALLOWED_OWNER_USER_IDS instead.",
+        )
     owner_store = get_owner_store(cfg)
     try:
         state = owner_store.claim(
@@ -1021,21 +1026,36 @@ async def dispatch_action(
 
 
 @app.websocket("/api/events")
-async def websocket_events(ws: WebSocket, token: str | None = Query(default=None)) -> None:
+async def websocket_events(ws: WebSocket) -> None:
     client_ip = ws.client.host if ws.client else "unknown"
     auth_header = ws.headers.get("authorization") or ""
     bearer_token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else None
-    candidates = [
+    header_candidates = [
         ws.cookies.get("pos_session"),
         ws.headers.get("x-session-token"),
         ws.headers.get("x-api-key"),
         bearer_token,
-        token,
     ]
-    if not authenticate_websocket(client_ip, candidates, settings):
-        await ws.close(code=status.WS_1008_POLICY_VIOLATION)
-        return
-    await event_bus.connect(ws)
+    authed = any(header_candidates) and authenticate_websocket(client_ip, header_candidates, settings)
+    if not authed:
+        # Support first-frame authentication so browser WebSockets never put tokens in query strings
+        await ws.accept()
+        try:
+            raw_first = await asyncio.wait_for(ws.receive_text(), timeout=5.0)
+            frame = json.loads(raw_first)
+            frame_token = (
+                str(frame.get("token") or "").strip()
+                if isinstance(frame, dict) and frame.get("type") == "auth"
+                else None
+            )
+        except Exception:
+            frame_token = None
+        if not frame_token or not authenticate_websocket(client_ip, [frame_token], settings):
+            await ws.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+        await event_bus.register(ws)
+    else:
+        await event_bus.connect(ws)
     try:
         await ws.send_json({"type": "connected", "data": {"server_name": settings.server_name}})
         while True:

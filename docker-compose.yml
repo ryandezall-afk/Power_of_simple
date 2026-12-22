@@ -1,0 +1,25 @@
+services:
+  pos-agent:
+    image: ghcr.io/ryandezall-afk/power-of-simple-agent:latest
+    # Or build locally:
+    # build: ./agent
+    container_name: power-of-simple-agent
+    restart: unless-stopped
+    ports:
+      - "${POS_PORT:-8420}:8420"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./data/config:/config
+      - ${POS_MEDIA_HOST_DIR:-./data/media}:/media
+      - ${POS_DOWNLOADS_HOST_DIR:-./data/downloads}:/downloads
+    env_file:
+      - .env
+    environment:
+      - TZ=${TZ:-UTC}
+      - POS_SERVER_NAME=${POS_SERVER_NAME:-My Home Server}
+      - POS_HOST=0.0.0.0
+      - POS_PORT=8420
+      - SUPABASE_URL=${SUPABASE_URL:-}
+      - ALLOW_UNCLAIMED=${ALLOW_UNCLAIMED:-true}
+      - ALLOWED_OWNER_USER_IDS=${ALLOWED_OWNER_USER_IDS:-}
+      - ENABLE_LEGACY_AUTH=${ENABLE_LEGACY_AUTH:-false}

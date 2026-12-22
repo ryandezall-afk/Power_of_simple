@@ -712,7 +712,10 @@ export class AgentClient {
 
   eventsWebSocketUrl(): string {
     const wsBase = this.baseUrl.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
-    const token = getCachedEcosystemAccessToken() || this.apiKey;
-    return `${wsBase}/api/events?token=${encodeURIComponent(token)}`;
+    return `${wsBase}/api/events`;
+  }
+
+  eventsWebSocketAuthToken(): string {
+    return getCachedEcosystemAccessToken() || this.apiKey;
   }
 }

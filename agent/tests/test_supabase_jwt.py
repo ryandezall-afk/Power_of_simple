@@ -78,7 +78,13 @@ def test_jwks_es256_verification_and_in_memory_cache(monkeypatch: pytest.MonkeyP
 
     owner_id = "11111111-2222-3333-4444-555555555555"
     token = jwt.encode(
-        {"sub": owner_id, "email": "owner@example.com", "exp": int(time.time()) + 3600},
+        {
+            "sub": owner_id,
+            "email": "owner@example.com",
+            "aud": "authenticated",
+            "iss": "https://demo.supabase.co/auth/v1",
+            "exp": int(time.time()) + 3600,
+        },
         priv,
         algorithm="ES256",
         headers={"kid": "sb-es256-1"},
@@ -102,7 +108,13 @@ def test_jwks_rs256_verification(monkeypatch: pytest.MonkeyPatch) -> None:
 
     uid = "22222222-3333-4444-5555-666666666666"
     token = jwt.encode(
-        {"sub": uid, "email": "rsa@example.com", "exp": int(time.time()) + 3600},
+        {
+            "sub": uid,
+            "email": "rsa@example.com",
+            "aud": "authenticated",
+            "iss": "https://rsa.supabase.co/auth/v1",
+            "exp": int(time.time()) + 3600,
+        },
         priv,
         algorithm="RS256",
         headers={"kid": "sb-rs256-1"},
@@ -207,7 +219,13 @@ def test_first_run_server_claim_and_allowed_users_flow(
 
     def make_tok(uid: str, email: str) -> str:
         return jwt.encode(
-            {"sub": uid, "email": email, "exp": int(time.time()) + 3600},
+            {
+                "sub": uid,
+                "email": email,
+                "aud": "authenticated",
+                "iss": "https://claim.supabase.co/auth/v1",
+                "exp": int(time.time()) + 3600,
+            },
             priv,
             algorithm="ES256",
             headers={"kid": "claim-flow-key"},
@@ -328,7 +346,7 @@ def test_first_run_server_claim_and_allowed_users_flow(
         assert status_body["access_denied"] is True
         assert "not authorized" in str(status_body.get("detail") or "").lower()
 
-        # 10. /api/storage/raw accepts ?token=<supabase_jwt> for media previews
+        # 10. /api/storage/raw rejects raw ?token=<supabase_jwt> and accepts short-lived stream_token
         media_dir = tmp_path / "media"
         media_dir.mkdir(exist_ok=True)
         sample = media_dir / "cover.txt"
@@ -338,9 +356,22 @@ def test_first_run_server_claim_and_allowed_users_flow(
         orig_roots = list(agent_main.settings.storage_roots)
         try:
             agent_main.settings.storage_roots = [str(media_dir)]
-            raw_ok = client.get(
+            raw_rejected = client.get(
                 "/api/storage/raw",
                 params={"path": str(sample), "token": owner_tok},
+            )
+            assert raw_rejected.status_code == 401
+
+            st_resp = client.post(
+                "/api/companion/stream-token",
+                headers={"Authorization": f"Bearer {owner_tok}"},
+            )
+            assert st_resp.status_code == 200
+            stream_token = st_resp.json()["stream_token"]
+
+            raw_ok = client.get(
+                "/api/storage/raw",
+                params={"path": str(sample), "stream_token": stream_token},
             )
             assert raw_ok.status_code == 200
             assert raw_ok.text == "hello-media"
@@ -372,13 +403,23 @@ def test_jwks_key_rotation_forces_refresh_on_unknown_kid(monkeypatch: pytest.Mon
     monkeypatch.setattr("app.core.supabase_jwt.httpx.get", fake_get)
 
     tok1 = jwt.encode(
-        {"sub": "user-rot", "exp": int(time.time()) + 3600},
+        {
+            "sub": "user-rot",
+            "aud": "authenticated",
+            "iss": "https://rot.supabase.co/auth/v1",
+            "exp": int(time.time()) + 3600,
+        },
         priv1,
         algorithm="ES256",
         headers={"kid": "rot-key-1"},
     )
     tok2 = jwt.encode(
-        {"sub": "user-rot", "exp": int(time.time()) + 3600},
+        {
+            "sub": "user-rot",
+            "aud": "authenticated",
+            "iss": "https://rot.supabase.co/auth/v1",
+            "exp": int(time.time()) + 3600,
+        },
         priv2,
         algorithm="ES256",
         headers={"kid": "rot-key-2"},
@@ -388,6 +429,43 @@ def test_jwks_key_rotation_forces_refresh_on_unknown_kid(monkeypatch: pytest.Mon
     assert fetch_count == 1
     assert verify_supabase_token(tok2, supabase_url="https://rot.supabase.co")["id"] == "user-rot"
     assert fetch_count == 2
+
+
+def test_jwks_rejects_wrong_audience_or_issuer(monkeypatch: pytest.MonkeyPatch) -> None:
+    clear_jwks_cache()
+    priv, pub_jwk = _make_ec_keypair("sb-aud-iss")
+    monkeypatch.setattr(
+        "app.core.supabase_jwt.httpx.get",
+        lambda *_args, **_kwargs: _FakeHttpxResponse({"keys": [pub_jwk]}),
+    )
+
+    bad_aud = jwt.encode(
+        {
+            "sub": "user-1",
+            "aud": "anon",
+            "iss": "https://demo.supabase.co/auth/v1",
+            "exp": int(time.time()) + 3600,
+        },
+        priv,
+        algorithm="ES256",
+        headers={"kid": "sb-aud-iss"},
+    )
+    with pytest.raises(SupabaseJwtError):
+        verify_supabase_token(bad_aud, supabase_url="https://demo.supabase.co")
+
+    bad_iss = jwt.encode(
+        {
+            "sub": "user-1",
+            "aud": "authenticated",
+            "iss": "https://evil.supabase.co/auth/v1",
+            "exp": int(time.time()) + 3600,
+        },
+        priv,
+        algorithm="ES256",
+        headers={"kid": "sb-aud-iss"},
+    )
+    with pytest.raises(SupabaseJwtError):
+        verify_supabase_token(bad_iss, supabase_url="https://demo.supabase.co")
 
 
 def test_unprefixed_supabase_url_overrides_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

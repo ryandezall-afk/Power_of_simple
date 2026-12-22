@@ -322,13 +322,12 @@ async def require_companion_media_auth(
                 return stream_user
         q_token = request.query_params.get("token")
         if q_token:
+            # Only accept short-lived HMAC stream_tokens (or legacy API key if enabled);
+            # raw Supabase JWTs are no longer accepted in query strings to prevent log leakage.
             stream_user = verify_companion_stream_token(q_token, settings)
             if stream_user:
                 return stream_user
-            sb_user, _err, _code = _try_verify_supabase_token(q_token, settings)
-            if sb_user:
-                return sb_user
-            if is_legacy_auth_enabled(settings) and verify_token(q_token, settings):
+            if is_legacy_auth_enabled(settings) and hmac.compare_digest(q_token, settings.api_key):
                 return {"id": "query-token", "role": "user", "is_owner": False}
 
     return await require_auth(request, bearer=bearer, x_api_key=x_api_key, settings=settings)

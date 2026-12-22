@@ -123,14 +123,17 @@ def _verify_via_jwks(
     if jwk_dict is None:
         raise SupabaseJwtError(f"No matching public key found in JWKS for kid={kid!r}.")
 
+    expected_issuer = f"{supabase_url.rstrip('/')}/auth/v1"
     try:
         public_key = _public_key_from_jwk(jwk_dict, alg)
         payload = jwt.decode(
             token,
             key=public_key,
             algorithms=[alg],
+            audience="authenticated",
+            issuer=expected_issuer,
             leeway=leeway_seconds,
-            options={"verify_aud": False},
+            options={"verify_aud": True, "verify_iss": True},
         )
     except jwt.ExpiredSignatureError as exc:
         raise SupabaseJwtError("JWT has expired.") from exc

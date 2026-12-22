@@ -32,38 +32,39 @@ import {
   type UserServer,
 } from '@pos/ecosystem-core';
 
-import { createPersistentEcosystemStorage } from './secureStorage';
+import {
+  createPersistentEcosystemStorage,
+  getCustomSupabaseConfig,
+  setCustomSupabaseConfig,
+  type CustomSupabaseConfig,
+} from './secureStorage';
 
-// Supabase client config injected via VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY
-// (from .env.local in local dev or GitHub Secrets in CI)
 let cachedAccessToken: string | null = null;
-let tokenSubscriptionInitialized = false;
+let unsubscribeAuthListener: (() => void) | null = null;
 
-function ensureEcosystemInitialized(forceReinit = false): void {
-  if (forceReinit || !isEcosystemConfigured()) {
-    const envUrl = import.meta.env.VITE_SUPABASE_URL?.trim();
-    const envKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim();
-    if (!envUrl || !envKey) {
-      return;
-    }
-    initEcosystem({
-      supabaseUrl: envUrl,
-      supabaseAnonKey: envKey,
-      storage: createPersistentEcosystemStorage(),
-    });
+function resolveActiveSupabaseCredentials(): { supabaseUrl: string; supabaseAnonKey: string } {
+  const custom = getCustomSupabaseConfig();
+  if (custom.useCustomServer && custom.customSupabaseUrl && custom.customSupabaseAnonKey) {
+    return {
+      supabaseUrl: custom.customSupabaseUrl.replace(/\/+$/, ''),
+      supabaseAnonKey: custom.customSupabaseAnonKey,
+    };
   }
+  return {
+    supabaseUrl: import.meta.env.VITE_SUPABASE_URL?.trim() || '',
+    supabaseAnonKey: import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() || '',
+  };
 }
 
-export function initPowerOfSimpleEcosystem(): void {
-  if (tokenSubscriptionInitialized) return;
-  tokenSubscriptionInitialized = true;
-
-  // Initialize once after initSecureStorage() has hydrated native Keystore/Keychain values
-  ensureEcosystemInitialized(false);
+function attachTokenSubscription(): void {
+  if (unsubscribeAuthListener) {
+    unsubscribeAuthListener();
+    unsubscribeAuthListener = null;
+  }
   if (!isEcosystemConfigured()) {
+    cachedAccessToken = null;
     return;
   }
-
   void getSession()
     .then((session) => {
       cachedAccessToken = session?.access_token ?? null;
@@ -72,8 +73,47 @@ export function initPowerOfSimpleEcosystem(): void {
       cachedAccessToken = null;
     });
 
-  onAuthStateChange((_event, session) => {
+  unsubscribeAuthListener = onAuthStateChange((_event, session) => {
     cachedAccessToken = session?.access_token ?? null;
+  });
+}
+
+function ensureEcosystemInitialized(forceReinit = false): void {
+  if (forceReinit || !isEcosystemConfigured()) {
+    const { supabaseUrl, supabaseAnonKey } = resolveActiveSupabaseCredentials();
+    if (!supabaseUrl || !supabaseAnonKey) {
+      return;
+    }
+    initEcosystem({
+      supabaseUrl,
+      supabaseAnonKey,
+      storage: createPersistentEcosystemStorage(),
+    });
+  }
+}
+
+export function initPowerOfSimpleEcosystem(): void {
+  ensureEcosystemInitialized(false);
+  attachTokenSubscription();
+}
+
+export async function applyCustomSupabaseConfig(config: CustomSupabaseConfig): Promise<void> {
+  try {
+    await signOut();
+  } catch {
+    // ignore sign-out errors when switching servers
+  }
+  cachedAccessToken = null;
+  setCustomSupabaseConfig(config);
+  ensureEcosystemInitialized(true);
+  attachTokenSubscription();
+}
+
+export async function resetToOfficialCloud(): Promise<void> {
+  const current = getCustomSupabaseConfig();
+  await applyCustomSupabaseConfig({
+    ...current,
+    useCustomServer: false,
   });
 }
 
@@ -91,6 +131,7 @@ export {
   getAccessToken,
   getConnectionDetails,
   getConnectionState,
+  getCustomSupabaseConfig,
   getLinkedServers,
   getPrimaryServer,
   getProfile,
@@ -112,6 +153,7 @@ export {
 };
 
 export type {
+  CustomSupabaseConfig,
   EcosystemConnectionDetails,
   EcosystemConnectionState,
   EcosystemProfile,

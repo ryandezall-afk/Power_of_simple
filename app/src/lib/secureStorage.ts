@@ -5,6 +5,13 @@ import type { ServerProfile } from '../types';
 export const SERVERS_STORAGE_KEY = 'pos.servers.v1';
 export const SESSION_TOKENS_STORAGE_KEY = 'pos.sessionTokens.v1';
 export const LAST_SERVER_URL_STORAGE_KEY = 'pos.lastServerUrl.v1';
+export const CUSTOM_SUPABASE_STORAGE_KEY = 'pos.customSupabase.v1';
+
+export interface CustomSupabaseConfig {
+  useCustomServer: boolean;
+  customSupabaseUrl: string;
+  customSupabaseAnonKey: string;
+}
 const NATIVE_SECRETS_KEY = 'pos.credentials.v1';
 const NATIVE_CHUNK_SIZE = 1800; // Safely under Windows Credential Manager's 2560-byte limit
 const INIT_TIMEOUT_MS = 2000;
@@ -25,6 +32,7 @@ export interface SecretStorePayload {
   apiKeys: Record<string, string>;
   sessionTokens: Record<string, string>;
   supabaseAuth?: Record<string, string>;
+  customSupabase?: CustomSupabaseConfig;
   lastServerUrl?: string;
 }
 
@@ -372,6 +380,48 @@ export function setCachedLastServerUrl(url: string | null): void {
       } else {
         localStorage.removeItem(LAST_SERVER_URL_STORAGE_KEY);
       }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  if (nativeStoreAvailable) {
+    queuePersistNative();
+  }
+}
+
+export function getCustomSupabaseConfig(): CustomSupabaseConfig {
+  if (memoryStore.customSupabase) {
+    return memoryStore.customSupabase;
+  }
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(CUSTOM_SUPABASE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<CustomSupabaseConfig>;
+        return {
+          useCustomServer: Boolean(parsed.useCustomServer),
+          customSupabaseUrl: typeof parsed.customSupabaseUrl === 'string' ? parsed.customSupabaseUrl.trim() : '',
+          customSupabaseAnonKey:
+            typeof parsed.customSupabaseAnonKey === 'string' ? parsed.customSupabaseAnonKey.trim() : '',
+        };
+      }
+    } catch {
+      // ignore parse errors
+    }
+  }
+  return { useCustomServer: false, customSupabaseUrl: '', customSupabaseAnonKey: '' };
+}
+
+export function setCustomSupabaseConfig(config: CustomSupabaseConfig): void {
+  const clean: CustomSupabaseConfig = {
+    useCustomServer: Boolean(config.useCustomServer),
+    customSupabaseUrl: config.customSupabaseUrl.trim(),
+    customSupabaseAnonKey: config.customSupabaseAnonKey.trim(),
+  };
+  memoryStore = { ...memoryStore, customSupabase: clean };
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(CUSTOM_SUPABASE_STORAGE_KEY, JSON.stringify(clean));
     } catch {
       // ignore storage errors
     }

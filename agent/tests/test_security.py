@@ -83,10 +83,12 @@ class TestSecurityAudit(unittest.TestCase):
 
     def test_websocket_requires_valid_token(self) -> None:
         with self.assertRaises(WebSocketDisconnect):
-            with self.client.websocket_connect("/api/events?token=invalid-token"):
-                pass
+            with self.client.websocket_connect("/api/events") as ws:
+                ws.send_json({"type": "auth", "token": "invalid-token"})
+                ws.receive_json()
 
-        with self.client.websocket_connect("/api/events?token=test-strong-api-key") as ws:
+        with self.client.websocket_connect("/api/events") as ws:
+            ws.send_json({"type": "auth", "token": "test-strong-api-key"})
             msg = ws.receive_json()
             self.assertEqual(msg["type"], "connected")
 

@@ -13,6 +13,7 @@
     "tauri:linux": "tauri build --bundles deb,appimage"
   },
   "dependencies": {
+    "@pos/ecosystem-core": "github:ryandezall-afk/ecosystem-core",
     "@supabase/supabase-js": "^2.120.0",
     "@tauri-apps/api": "^2.1.0",
     "@tauri-apps/plugin-opener": "^2.7.3",

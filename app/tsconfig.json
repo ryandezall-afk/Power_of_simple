@@ -17,7 +17,10 @@
     "noFallthroughCasesInSwitch": true,
     "baseUrl": ".",
     "paths": {
-      "@pos/ecosystem-core": ["./src/lib/ecosystem-core/index.ts"]
+      "@pos/ecosystem-core": [
+        "../../ecosystem-core/src/index.ts",
+        "./node_modules/@pos/ecosystem-core/dist/index.d.ts"
+      ]
     }
   },
   "include": ["src"]

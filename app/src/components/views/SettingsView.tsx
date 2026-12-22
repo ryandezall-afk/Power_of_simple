@@ -32,8 +32,11 @@ import {
 import { AgentClient, isUnreachableError } from '../../lib/api';
 import { buildSupportDiagnostics } from '../../lib/diagnostics';
 import {
+  applyCustomSupabaseConfig,
   createQrSignInSession,
+  getCustomSupabaseConfig,
   isEcosystemConfigured,
+  resetToOfficialCloud,
   signIn as ecosystemSignIn,
   signOut as ecosystemSignOut,
   signUp as ecosystemSignUp,
@@ -156,7 +159,13 @@ export function SettingsView({
   const [showEcoPassword, setShowEcoPassword] = useState(false);
   const [ecoRegister, setEcoRegister] = useState(false);
   const [ecoBusy, setEcoBusy] = useState(false);
-  const ecosystemConfigured = isEcosystemConfigured();
+  const [ecosystemConfigured, setEcosystemConfigured] = useState(() => isEcosystemConfigured());
+
+  // Custom self-hosted Supabase backend override state
+  const [useCustomCloud, setUseCustomCloud] = useState(() => getCustomSupabaseConfig().useCustomServer);
+  const [customCloudUrl, setCustomCloudUrl] = useState(() => getCustomSupabaseConfig().customSupabaseUrl);
+  const [customCloudAnonKey, setCustomCloudAnonKey] = useState(() => getCustomSupabaseConfig().customSupabaseAnonKey);
+  const [customCloudBusy, setCustomCloudBusy] = useState(false);
 
   const isServerOwner = Boolean(authUser?.is_owner || authUser?.role === 'admin');
 
@@ -858,6 +867,137 @@ export function SettingsView({
                     </div>
                   </form>
                 )}
+
+                <div className="mt-3 rounded-xl border border-ng-subtle bg-ng-surface-alt/50 p-3.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-ng-primary">Use Custom Server (Self-Hosted Auth)</p>
+                      <p className="text-[11px] text-ng-muted">
+                        Point this app to your own Supabase instance instead of Official Cloud.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={useCustomCloud}
+                      disabled={customCloudBusy}
+                      onClick={async () => {
+                        const next = !useCustomCloud;
+                        setUseCustomCloud(next);
+                        if (!next) {
+                          setCustomCloudBusy(true);
+                          try {
+                            await resetToOfficialCloud();
+                            setEcosystemConfigured(isEcosystemConfigured());
+                            onEcosystemSessionChange?.(null);
+                            onActionResult({
+                              ok: true,
+                              module: 'auth',
+                              action: 'custom_cloud_reset',
+                              message: 'Switched back to Official Cloud. Sign in again to continue.',
+                              data: {},
+                            });
+                          } finally {
+                            setCustomCloudBusy(false);
+                          }
+                        }
+                      }}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition ${
+                        useCustomCloud ? 'bg-cyan-500' : 'bg-slate-600/60'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white transition ${
+                          useCustomCloud ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {useCustomCloud && (
+                    <div className="mt-3 space-y-2.5 border-t border-ng-subtle pt-3">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-ng-secondary">
+                          Custom Supabase URL
+                        </label>
+                        <input
+                          type="url"
+                          value={customCloudUrl}
+                          onChange={(e) => setCustomCloudUrl(e.target.value)}
+                          placeholder="https://supabase.yourdomain.com"
+                          className="glass-input w-full rounded-lg px-2.5 py-1.5 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-ng-secondary">
+                          Custom Supabase Anon / Publishable Key
+                        </label>
+                        <input
+                          type="password"
+                          value={customCloudAnonKey}
+                          onChange={(e) => setCustomCloudAnonKey(e.target.value)}
+                          placeholder="eyJ... or sb_publishable_..."
+                          className="glass-input w-full rounded-lg px-2.5 py-1.5 font-mono text-xs"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={customCloudBusy}
+                          onClick={async () => {
+                            setCustomCloudBusy(true);
+                            try {
+                              setUseCustomCloud(false);
+                              await resetToOfficialCloud();
+                              setEcosystemConfigured(isEcosystemConfigured());
+                              onEcosystemSessionChange?.(null);
+                              onActionResult({
+                                ok: true,
+                                module: 'auth',
+                                action: 'custom_cloud_reset',
+                                message: 'Reset to Official Cloud.',
+                                data: {},
+                              });
+                            } finally {
+                              setCustomCloudBusy(false);
+                            }
+                          }}
+                          className="rounded-lg border border-ng-subtle px-2.5 py-1.5 text-[11px] font-medium text-ng-secondary hover:text-ng-primary disabled:opacity-50"
+                        >
+                          Reset to Official Cloud
+                        </button>
+                        <button
+                          type="button"
+                          disabled={customCloudBusy || !customCloudUrl.trim() || !customCloudAnonKey.trim()}
+                          onClick={async () => {
+                            setCustomCloudBusy(true);
+                            try {
+                              await applyCustomSupabaseConfig({
+                                useCustomServer: true,
+                                customSupabaseUrl: customCloudUrl.trim(),
+                                customSupabaseAnonKey: customCloudAnonKey.trim(),
+                              });
+                              setEcosystemConfigured(isEcosystemConfigured());
+                              onEcosystemSessionChange?.(null);
+                              onActionResult({
+                                ok: true,
+                                module: 'auth',
+                                action: 'custom_cloud_apply',
+                                message: 'Switched to custom Supabase server. Sign in to connect.',
+                                data: {},
+                              });
+                            } finally {
+                              setCustomCloudBusy(false);
+                            }
+                          }}
+                          className="btn-neon rounded-lg px-3 py-1.5 text-[11px] font-semibold disabled:opacity-50"
+                        >
+                          {customCloudBusy ? 'Applying...' : 'Save & Switch Server'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {client && authUser?.role === 'admin' && (

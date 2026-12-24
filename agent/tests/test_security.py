@@ -162,12 +162,40 @@ class TestSecurityAudit(unittest.TestCase):
             "https://tauri.localhost",
             "capacitor://localhost",
             "https://my-home-server.tail1234.ts.net",
+            "http://my-home-server.tail1234.ts.net:8420",
+            "http://192.168.1.50:8420",
+            "http://10.0.0.5:8420",
+            "http://172.16.0.10:8420",
+            "http://100.80.12.34:8420",
+            "http://thinkpad.local:8420",
         ):
             ok_resp = self.client.get("/health", headers={"Origin": origin})
             self.assertEqual(ok_resp.headers.get("access-control-allow-origin"), origin, f"Expected CORS allow for {origin}")
 
         disallowed = self.client.get("/health", headers={"Origin": "https://evil.example.com"})
         self.assertIsNone(disallowed.headers.get("access-control-allow-origin"))
+
+        pna_allowed = self.client.options(
+            "/api/health",
+            headers={
+                "Origin": "http://tauri.localhost",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Private-Network": "true",
+            },
+        )
+        self.assertEqual(pna_allowed.headers.get("access-control-allow-origin"), "http://tauri.localhost")
+        self.assertEqual(pna_allowed.headers.get("access-control-allow-private-network"), "true")
+
+        pna_disallowed = self.client.options(
+            "/api/health",
+            headers={
+                "Origin": "https://evil.example.com",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Private-Network": "true",
+            },
+        )
+        self.assertIsNone(pna_disallowed.headers.get("access-control-allow-origin"))
+        self.assertIsNone(pna_disallowed.headers.get("access-control-allow-private-network"))
 
     def test_move_download_without_destination_does_not_crash(self) -> None:
         sample = self.downloads_dir / "unmatched-sample.bin"

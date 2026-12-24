@@ -260,4 +260,40 @@ describe('api.ts auth, error, and offline handling', () => {
     assert.deepEqual(events, []);
     unsub();
   });
+
+  it('uses same-origin credentials and enriches raw Failed to fetch errors with server context', async () => {
+    const seenCredentials: Array<RequestCredentials | undefined> = [];
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seenCredentials.push(init?.credentials);
+      return new Response(JSON.stringify({ ok: true, server_name: 'Home', version: '1.0.35' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const client = new AgentClient({ url: 'http://192.168.1.50:8420', apiKey: 'k' });
+    await client.health();
+    assert.deepEqual(seenCredentials, ['same-origin']);
+
+    globalThis.fetch = (async () => {
+      throw new TypeError('Failed to fetch');
+    }) as typeof fetch;
+
+    await assert.rejects(
+      () => client.health(),
+      (err: unknown) =>
+        err instanceof AgentUnreachableError &&
+        err.message.includes('Mixed Content') &&
+        err.message.includes('http://192.168.1.50:8420')
+    );
+
+    const httpsClient = new AgentClient({ url: 'https://mybox.tail1234.ts.net', apiKey: 'k' });
+    await assert.rejects(
+      () => httpsClient.health(),
+      (err: unknown) =>
+        err instanceof AgentUnreachableError &&
+        err.message.includes('https://mybox.tail1234.ts.net') &&
+        err.message.includes('Failed to fetch')
+    );
+  });
 });

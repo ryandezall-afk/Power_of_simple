@@ -123,6 +123,39 @@ async function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promi
   });
 }
 
+function describeNetworkError(input: RequestInfo | URL, err: unknown): string {
+  const rawMessage = err instanceof Error && err.message ? err.message : 'Server unreachable';
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return 'Device appears offline — check your network connection and try again.';
+  }
+  const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+  let targetOrigin = urlStr;
+  let targetProtocol = '';
+  let targetHost = '';
+  try {
+    const parsed = new URL(urlStr);
+    targetOrigin = parsed.origin;
+    targetProtocol = parsed.protocol;
+    targetHost = parsed.hostname;
+  } catch {
+    // keep raw urlStr
+  }
+  if (
+    typeof window !== 'undefined' &&
+    window.location?.protocol === 'https:' &&
+    targetProtocol === 'http:' &&
+    targetHost !== 'localhost' &&
+    targetHost !== '127.0.0.1'
+  ) {
+    return `Blocked by browser Mixed Content policy: cannot connect to HTTP server (${targetOrigin}) from an HTTPS page. Use your server's HTTPS URL instead.`;
+  }
+  const lower = rawMessage.toLowerCase();
+  if (lower === 'failed to fetch' || lower === 'load failed' || lower.includes('networkerror')) {
+    return `Unable to reach server at ${targetOrigin} (${rawMessage}). Verify pos-agent is running, reachable on your network/Tailscale, and up to date.`;
+  }
+  return rawMessage;
+}
+
 async function fetchWithTimeout(
   input: RequestInfo | URL,
   init?: RequestInit,
@@ -161,7 +194,7 @@ async function fetchWithTimeout(
       throw new AgentUnreachableError('Connection timed out while reaching server.', true);
     }
     if (err instanceof TypeError || (err instanceof Error && isUnreachableError(err))) {
-      throw new AgentUnreachableError(err instanceof Error ? err.message : 'Server unreachable', false);
+      throw new AgentUnreachableError(describeNetworkError(input, err), false);
     }
     throw err;
   } finally {
@@ -250,7 +283,7 @@ export class AgentClient {
         `${this.baseUrl}${path}`,
         {
           ...fetchInit,
-          credentials: 'include',
+          credentials: 'same-origin',
           headers,
         },
         timeoutMs ?? DEFAULT_TIMEOUT_MS,

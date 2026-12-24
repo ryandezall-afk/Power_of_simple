@@ -252,9 +252,47 @@ _has_wildcard_cors = "*" in _raw_cors
 _explicit_cors_origins = [o for o in _raw_cors if o != "*"]
 _cors_wildcard_only = _has_wildcard_cors and not _explicit_cors_origins
 _DEFAULT_CORS_ORIGIN_REGEX = (
-    r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
-    r"|^https://[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net(:\d+)?$"
+    r"^https?://(localhost|127\.0\.0\.1|\[::1\]|tauri\.localhost)(:\d+)?$"
+    r"|^tauri://localhost$"
+    r"|^capacitor://localhost$"
+    r"|^https?://[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net(:\d+)?$"
+    r"|^https?://[a-z0-9-]+(\.[a-z0-9-]+)*\.local(:\d+)?$"
+    r"|^https?://192\.168\.\d{1,3}\.\d{1,3}(:\d+)?$"
+    r"|^https?://10\.\d{1,3}\.\d{1,3}\.\d{1,3}(:\d+)?$"
+    r"|^https?://172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}(:\d+)?$"
+    r"|^https?://100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(:\d+)?$"
 )
+
+
+class _PrivateNetworkAccessMiddleware:
+    """Adds Access-Control-Allow-Private-Network for CORS-approved origins (Chromium/WebView2 PNA)."""
+
+    def __init__(self, asgi_app: Any) -> None:
+        self.asgi_app = asgi_app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.asgi_app(scope, receive, send)
+            return
+
+        req_headers = {k.lower(): v for k, v in scope.get("headers", [])}
+        wants_pna = req_headers.get(b"access-control-request-private-network", b"").lower() == b"true"
+        if not wants_pna:
+            await self.asgi_app(scope, receive, send)
+            return
+
+        async def send_with_pna(message: dict[str, Any]) -> None:
+            if message.get("type") == "http.response.start":
+                headers = list(message.get("headers", []))
+                has_acao = any(k.lower() == b"access-control-allow-origin" for k, _ in headers)
+                has_pna = any(k.lower() == b"access-control-allow-private-network" for k, _ in headers)
+                if has_acao and not has_pna:
+                    headers.append((b"access-control-allow-private-network", b"true"))
+                    message = {**message, "headers": headers}
+            await send(message)
+
+        await self.asgi_app(scope, receive, send_with_pna)
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -265,6 +303,8 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition"],
 )
+# Registered after CORSMiddleware so it wraps preflight OPTIONS responses on the way out.
+app.add_middleware(_PrivateNetworkAccessMiddleware)
 
 
 def _is_https_request(request: Request) -> bool:

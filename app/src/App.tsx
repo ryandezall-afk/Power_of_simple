@@ -190,6 +190,7 @@ export function App() {
   const unreachableTimerRef = useRef<number | null>(null);
   const [retryingConnection, setRetryingConnection] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
+  const [dataRefreshKey, setDataRefreshKey] = useState(0);
   const [wsConnected, setWsConnected] = useState(false);
   const [liveDownloads, setLiveDownloads] = useState<DownloadItem[] | null>(null);
   const [liveSystem, setLiveSystem] = useState<{
@@ -198,6 +199,13 @@ export function App() {
   } | null>(null);
   const [liveEvents, setLiveEvents] = useState<ActivityEvent[]>([]);
   const [activeTab, setActiveTab] = useState<string>(() => initialWarm?.activeTab ?? 'overview');
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const [mountedTabs, setMountedTabs] = useState<string[]>(() => [initialWarm?.activeTab ?? 'overview']);
+  const scrollByTabRef = useRef<Record<string, number>>({});
+  const prevTabRef = useRef<string>(activeTab);
+  const prevWsClientRef = useRef<AgentClient | null>(null);
+  const lastAuthUserIdRef = useRef<string | null>(null);
   const [toast, setToast] = useState<{ ok: boolean; msg: string } | null>(null);
   const [toastCopied, setToastCopied] = useState(false);
   const toastTimerRef = useRef<number | null>(null);
@@ -298,6 +306,7 @@ export function App() {
         const session = await getSession().catch(() => null);
         if (cancelled) return;
         setCachedEcosystemAccessToken(session?.access_token ?? null);
+        lastAuthUserIdRef.current = session?.user?.id ?? null;
         setEcosystemSession(session);
         setAuthCallbackState('idle');
         if (session) {
@@ -329,10 +338,23 @@ export function App() {
       }
     })();
 
-    const unsubscribe = onAuthStateChange((_event, session) => {
+    const unsubscribe = onAuthStateChange((event, session) => {
       setCachedEcosystemAccessToken(session?.access_token ?? null);
+      const nextUserId = session?.user?.id ?? null;
+      const prevUserId = lastAuthUserIdRef.current;
+      lastAuthUserIdRef.current = nextUserId;
       setEcosystemSession(session);
-      setRetryNonce((n) => n + 1);
+      // Do NOT trigger a full connection/capabilities reset on routine JWT token refreshes
+      // or duplicate INITIAL_SESSION events for the same signed-in user.
+      if (event === 'TOKEN_REFRESHED' && nextUserId && nextUserId === prevUserId) {
+        return;
+      }
+      if (event === 'INITIAL_SESSION' && nextUserId === prevUserId) {
+        return;
+      }
+      if (nextUserId !== prevUserId) {
+        setRetryNonce((n) => n + 1);
+      }
     });
 
     return () => {
@@ -390,8 +412,19 @@ export function App() {
             activeServerId: activeId,
             lastServerUrl: loadLastServerUrl(),
           });
-          setServers(resolved.servers);
-          if (resolved.activeServerId) {
+          const serversChanged =
+            resolved.servers.length !== servers.length ||
+            resolved.servers.some(
+              (s, idx) =>
+                s.id !== servers[idx]?.id ||
+                s.url !== servers[idx]?.url ||
+                s.name !== servers[idx]?.name ||
+                s.apiKey !== servers[idx]?.apiKey
+            );
+          if (serversChanged) {
+            setServers(resolved.servers);
+          }
+          if (resolved.activeServerId && resolved.activeServerId !== activeId) {
             setActiveId(resolved.activeServerId);
           }
           if (resolved.activeServer) {
@@ -442,10 +475,15 @@ export function App() {
 
   const isDemo = activeServer?.url === 'demo://local';
 
+  const activeServerUrl = activeServer?.url ?? null;
+  const activeServerApiKey = activeServer?.apiKey ?? '';
+
   const client = useMemo(() => {
-    if (!activeServer) return null;
-    return isDemo ? (new DemoAgentClient() as unknown as AgentClient) : new AgentClient(activeServer);
-  }, [activeServer, isDemo]);
+    if (!activeServerUrl) return null;
+    return isDemo
+      ? (new DemoAgentClient() as unknown as AgentClient)
+      : new AgentClient({ url: activeServerUrl, apiKey: activeServerApiKey });
+  }, [activeServerUrl, activeServerApiKey, isDemo]);
 
   useEffect(() => {
     saveServers(servers);
@@ -636,7 +674,16 @@ export function App() {
         if (cacheKey) patchWarmState(cacheKey, { caps: res });
         setServerUnreachable(false);
         const enabled = res.modules.filter((m) => m.enabled && m.configured);
-        if (activeTab !== 'overview' && activeTab !== 'settings' && enabled.length > 0 && !enabled.some((m) => m.id === activeTab)) {
+        const validTabIds = new Set<string>(['overview', 'settings']);
+        if (enabled.some((m) => m.id === 'docker' || m.id === 'custom')) {
+          validTabIds.add('apps');
+        }
+        for (const m of enabled) {
+          if (m.id !== 'docker' && m.id !== 'custom') {
+            validTabIds.add(m.id);
+          }
+        }
+        if (enabled.length > 0 && !validTabIds.has(activeTabRef.current)) {
           setActiveTab('overview');
         }
       })
@@ -671,14 +718,36 @@ export function App() {
   }, [client, retryNonce]);
 
   useEffect(() => {
+    setMountedTabs((prev) => (prev.includes(activeTab) ? prev : [...prev, activeTab]));
+    const prevTab = prevTabRef.current;
+    if (prevTab !== activeTab) {
+      scrollByTabRef.current[prevTab] = window.scrollY || document.documentElement.scrollTop || 0;
+      prevTabRef.current = activeTab;
+      const targetY = scrollByTabRef.current[activeTab] ?? 0;
+      window.requestAnimationFrame(() => {
+        window.scrollTo({ top: targetY, behavior: 'auto' });
+      });
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    setMountedTabs([activeTabRef.current]);
+    scrollByTabRef.current = {};
+  }, [client]);
+
+  useEffect(() => {
     if (!client || isDemo || !('getBaseUrl' in client)) return;
     patchWarmState(client.getBaseUrl(), { activeTab, settingsSection });
   }, [client, isDemo, activeTab, settingsSection]);
 
   useEffect(() => {
-    setLiveDownloads(null);
-    setLiveSystem(null);
-    setLiveEvents([]);
+    const switchedClient = prevWsClientRef.current !== client;
+    prevWsClientRef.current = client;
+    if (switchedClient) {
+      setLiveDownloads(null);
+      setLiveSystem(null);
+      setLiveEvents([]);
+    }
     if (!client || isDemo) {
       setWsConnected(isDemo);
       return;
@@ -692,7 +761,7 @@ export function App() {
       getAuthToken: () => client.eventsWebSocketAuthToken(),
       staleHiddenMs: 60_000,
       onStatusChange: (connected) => setWsConnected(connected),
-      onRefreshNeeded: () => setRetryNonce((n) => n + 1),
+      onRefreshNeeded: () => setDataRefreshKey((n) => n + 1),
       onMessage: (raw) => {
         if (!raw || typeof raw !== 'object') return;
         const msg = raw as Record<string, unknown>;
@@ -716,7 +785,7 @@ export function App() {
     return () => {
       manager.stop();
     };
-  }, [client, isDemo, authState?.authenticated, ecosystemSession?.access_token]);
+  }, [client, isDemo, authState?.authenticated]);
 
   const dismissToast = () => {
     if (toastTimerRef.current !== null) {
@@ -1966,38 +2035,61 @@ export function App() {
             </div>
           ) : client && caps ? (
             <>
-              {activeTab === 'overview' && (
-                <DashboardView
-                  client={client}
-                  serverName={activeServer.name}
-                  liveSystem={liveSystem}
-                  liveEvents={liveEvents}
-                  onNavigate={setActiveTab}
-                  availableModules={visibleModules.map((m) => m.id)}
-                  refreshKey={retryNonce}
-                />
+              {(mountedTabs.includes('overview') || activeTab === 'overview') && (
+                <div className={activeTab === 'overview' ? undefined : 'hidden'}>
+                  <DashboardView
+                    client={client}
+                    serverName={activeServer.name}
+                    liveSystem={liveSystem}
+                    liveEvents={liveEvents}
+                    onNavigate={setActiveTab}
+                    availableModules={visibleModules.map((m) => m.id)}
+                    refreshKey={retryNonce + dataRefreshKey}
+                    isActive={activeTab === 'overview'}
+                  />
+                </div>
               )}
-              {activeTab === 'apps' && (
-                <AppsView
-                  client={client}
-                  serverUrl={activeServer?.url}
-                  onActionResult={showToast}
-                  refreshKey={retryNonce}
-                />
+              {(mountedTabs.includes('apps') || activeTab === 'apps') && (
+                <div className={activeTab === 'apps' ? undefined : 'hidden'}>
+                  <AppsView
+                    client={client}
+                    serverUrl={activeServer?.url}
+                    onActionResult={showToast}
+                    refreshKey={retryNonce + dataRefreshKey}
+                    isActive={activeTab === 'apps'}
+                  />
+                </div>
               )}
-              {activeTab === 'storage' && (
-                <StorageView client={client} onActionResult={showToast} refreshKey={retryNonce} />
+              {(mountedTabs.includes('storage') || activeTab === 'storage') && (
+                <div className={activeTab === 'storage' ? undefined : 'hidden'}>
+                  <StorageView
+                    client={client}
+                    onActionResult={showToast}
+                    refreshKey={retryNonce + dataRefreshKey}
+                    isActive={activeTab === 'storage'}
+                  />
+                </div>
               )}
-              {activeTab === 'downloads' && (
-                <DownloadsView
-                  client={client}
-                  liveDownloads={liveDownloads}
-                  onActionResult={showToast}
-                  refreshKey={retryNonce}
-                />
+              {(mountedTabs.includes('downloads') || activeTab === 'downloads') && (
+                <div className={activeTab === 'downloads' ? undefined : 'hidden'}>
+                  <DownloadsView
+                    client={client}
+                    liveDownloads={liveDownloads}
+                    onActionResult={showToast}
+                    refreshKey={retryNonce + dataRefreshKey}
+                    isActive={activeTab === 'downloads'}
+                  />
+                </div>
               )}
-              {activeTab === 'diagnostics' && (
-                <SecurityView client={client} onActionResult={showToast} refreshKey={retryNonce} />
+              {(mountedTabs.includes('diagnostics') || activeTab === 'diagnostics') && (
+                <div className={activeTab === 'diagnostics' ? undefined : 'hidden'}>
+                  <SecurityView
+                    client={client}
+                    onActionResult={showToast}
+                    refreshKey={retryNonce + dataRefreshKey}
+                    isActive={activeTab === 'diagnostics'}
+                  />
+                </div>
               )}
             </>
           ) : (

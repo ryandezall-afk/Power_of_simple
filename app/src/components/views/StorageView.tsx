@@ -37,6 +37,7 @@ interface StorageViewProps {
   client: AgentClient;
   onActionResult: (res: ActionResult) => void;
   refreshKey?: number;
+  isActive?: boolean;
 }
 
 const FAVORITES_KEY = 'pos.storage.favorites.v1';
@@ -57,7 +58,7 @@ function loadFavorites(): FavoriteFolder[] {
   }
 }
 
-export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageViewProps) {
+export function StorageView({ client, onActionResult, refreshKey = 0, isActive = true }: StorageViewProps) {
   const cacheKey = 'getBaseUrl' in client && typeof client.getBaseUrl === 'function' ? client.getBaseUrl() : null;
   const initialWarm = loadWarmState(cacheKey);
   const [drives, setDrives] = useState<DriveInfo[]>(() => initialWarm?.drives ?? []);
@@ -92,7 +93,7 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
   const [selectedDupPaths, setSelectedDupPaths] = useState<string[]>([]);
 
   useEscapeKey(
-    Boolean(renameTarget || deleteTarget || cleanupModalOpen || preview || confirmDeletePath || newFolderOpen),
+    isActive && Boolean(renameTarget || deleteTarget || cleanupModalOpen || preview || confirmDeletePath || newFolderOpen),
     () => {
       if (confirmDeletePath) setConfirmDeletePath(null);
       else if (deleteTarget) setDeleteTarget(null);
@@ -103,7 +104,7 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
     }
   );
   useBackHandler(
-    Boolean(fileList?.parent),
+    isActive && Boolean(fileList?.parent),
     () => {
       if (fileList?.parent) {
         loadAll(fileList.parent);
@@ -183,9 +184,9 @@ export function StorageView({ client, onActionResult, refreshKey = 0 }: StorageV
 
   useEffect(() => {
     if (refreshKey > 0) {
-      cacheRef.current.clear();
-      loadAll(fileList?.path);
+      loadAll(fileList?.path, Boolean(fileList));
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshKey]);
 
   const browse = async (path: string) => {

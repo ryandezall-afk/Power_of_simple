@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Box,
   CheckCircle2,
@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { AgentClient } from '../../lib/api';
 import { formatBytes } from '../../lib/format';
+import { getSessionCache, setSessionCache } from '../../lib/viewCache';
 import type { BreakdownCategory, MetricsBreakdownResponse, MetricsWindow } from '../../types';
 import { BackButton } from '../ui/BackButton';
 
@@ -38,17 +39,28 @@ export function ResourceBreakdownView({
   initialCategory,
   onBack,
 }: ResourceBreakdownViewProps) {
+  const cacheKey = 'getBaseUrl' in client && typeof client.getBaseUrl === 'function' ? client.getBaseUrl() : null;
   const [category, setCategory] = useState<BreakdownCategory>(initialCategory);
   const [windowFilter, setWindowFilter] = useState<MetricsWindow>('live');
-  const [data, setData] = useState<MetricsBreakdownResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState<MetricsBreakdownResponse | null>(
+    () => getSessionCache<MetricsBreakdownResponse>(cacheKey, `breakdown:${windowFilter}`) ?? null
+  );
+  const hasDataRef = useRef(data !== null);
+  hasDataRef.current = data !== null;
+  const [loading, setLoading] = useState(() => !hasDataRef.current);
   const [error, setError] = useState<string | null>(null);
 
   const loadBreakdown = async (win: MetricsWindow) => {
-    setLoading(true);
+    const cached = getSessionCache<MetricsBreakdownResponse>(cacheKey, `breakdown:${win}`);
+    if (cached) {
+      setData(cached);
+    }
+    setLoading(!cached && !hasDataRef.current);
     setError(null);
     try {
-      setData(await client.metricsBreakdown(win));
+      const next = await client.metricsBreakdown(win);
+      setData(next);
+      if (cacheKey) setSessionCache(cacheKey, `breakdown:${win}`, next);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load resource breakdown');
     } finally {

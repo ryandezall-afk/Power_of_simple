@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   ExternalLink,
@@ -21,6 +21,13 @@ import {
 import type { AgentClient } from '../../lib/api';
 import { applyStorageRootsToVolumes, useStoragePaths } from '../../lib/storagePaths';
 import { useBackHandler, useEscapeKey } from '../../lib/useEscapeKey';
+import {
+  getSessionCache,
+  getSessionCacheEntry,
+  loadWarmState,
+  patchWarmState,
+  setSessionCache,
+} from '../../lib/viewCache';
 import type { ActionResult, ContainerInfo, CustomService } from '../../types';
 import { AppIcon } from '../ui/AppIcon';
 import { ConfirmModal } from '../ui/ConfirmModal';
@@ -33,6 +40,7 @@ interface AppsViewProps {
   serverUrl?: string;
   onActionResult: (res: ActionResult) => void;
   refreshKey?: number;
+  isActive?: boolean;
 }
 
 interface ToolPreset {
@@ -61,6 +69,7 @@ const TOOL_PRESETS: ToolPreset[] = [
   { id: 'flaresolverr', name: 'FlareSolverr', category: 'Indexers', description: 'Cloudflare proxy', port: 8191, internal_url: 'http://flaresolverr:8191' },
   { id: 'shelfmark', name: 'Shelfmark', category: 'Media', description: 'Book & audiobook downloader', port: 8084, internal_url: 'http://shelfmark:8084' },
   { id: 'slskd', name: 'Soulseek (slskd)', category: 'Downloads', description: 'Soulseek P2P music & book client', port: 5030, internal_url: 'http://slskd:5030' },
+  { id: 'technitium', name: 'Technitium DNS', category: 'Networking', description: 'Authoritative & recursive DNS server with ad-blocking', port: 5380, internal_url: 'http://localhost:5380' },
 ];
 
 interface UnifiedApp {
@@ -71,12 +80,26 @@ interface UnifiedApp {
   preset?: ToolPreset;
 }
 
-export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: AppsViewProps) {
-  const [containers, setContainers] = useState<ContainerInfo[]>([]);
-  const [services, setServices] = useState<CustomService[]>([]);
-  const [httpsByPort, setHttpsByPort] = useState<Record<string, string>>({});
-  const [loading, setLoading] = useState(true);
+export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0, isActive = true }: AppsViewProps) {
+  const cacheKey = 'getBaseUrl' in client && typeof client.getBaseUrl === 'function' ? client.getBaseUrl() : null;
+  const readCachedContainers = () =>
+    getSessionCache<ContainerInfo[]>(cacheKey, 'containers') ?? loadWarmState(cacheKey)?.containers ?? [];
+  const readCachedServices = () =>
+    getSessionCache<CustomService[]>(cacheKey, 'customServices') ?? loadWarmState(cacheKey)?.customServices ?? [];
+  const readCachedHttpsByPort = () =>
+    getSessionCache<Record<string, string>>(cacheKey, 'httpsByPort') ?? loadWarmState(cacheKey)?.httpsByPort ?? {};
+
+  const [containers, setContainers] = useState<ContainerInfo[]>(() => readCachedContainers());
+  const [services, setServices] = useState<CustomService[]>(() => readCachedServices());
+  const [httpsByPort, setHttpsByPort] = useState<Record<string, string>>(() => readCachedHttpsByPort());
+  const hasDataRef = useRef(containers.length > 0 || services.length > 0);
+  hasDataRef.current = containers.length > 0 || services.length > 0;
+  const [loading, setLoading] = useState(() => !hasDataRef.current);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const lastFetchedAtRef = useRef<number>(
+    getSessionCacheEntry<ContainerInfo[]>(cacheKey, 'containers')?.updatedAt ?? 0
+  );
+  const inFlightRef = useRef(false);
   const [search, setSearch] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [savingTool, setSavingTool] = useState(false);
@@ -152,18 +175,60 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
     }
   }, [serverUrl]);
 
-  const loadAll = async () => {
-    setLoading(true);
-    setLoadError(null);
+  const loadAll = async (background = false) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    if (!background || !hasDataRef.current) {
+      setLoading(true);
+    }
+    if (!hasDataRef.current) {
+      setLoadError(null);
+    }
+    // Fetch Tailscale HTTPS route map asynchronously without blocking container/service render
+    void client
+      .securityOverview()
+      .then((sec) => {
+        const map: Record<string, string> = {};
+        for (const r of sec?.tailscale?.serve?.routes ?? []) {
+          const localPort = r.target.split(':').pop() || '';
+          if (localPort && r.url) {
+            map[localPort] = r.url;
+          }
+        }
+        setHttpsByPort(map);
+        if (cacheKey) {
+          setSessionCache(cacheKey, 'httpsByPort', map);
+          patchWarmState(cacheKey, { httpsByPort: map });
+        }
+      })
+      .catch(() => {
+        // Non-critical for displaying apps/containers
+      });
+
     try {
-      const [cRes, sRes, sec] = await Promise.all([
+      const [cRes, sRes] = await Promise.all([
         client.containers(true).then((v) => ({ ok: true as const, v })).catch((e) => ({ ok: false as const, e })),
         client.customServices().then((v) => ({ ok: true as const, v })).catch((e) => ({ ok: false as const, e })),
-        client.securityOverview().catch(() => null),
       ]);
-      if (cRes.ok) setContainers(cRes.v);
-      if (sRes.ok) setServices(sRes.v);
-      if (!cRes.ok && !sRes.ok) {
+      const now = Date.now();
+      if (cRes.ok) {
+        setContainers(cRes.v);
+        if (cacheKey) {
+          setSessionCache(cacheKey, 'containers', cRes.v, now);
+          patchWarmState(cacheKey, { containers: cRes.v });
+        }
+      }
+      if (sRes.ok) {
+        setServices(sRes.v);
+        if (cacheKey) {
+          setSessionCache(cacheKey, 'customServices', sRes.v, now);
+          patchWarmState(cacheKey, { customServices: sRes.v });
+        }
+      }
+      if (cRes.ok || sRes.ok) {
+        setLoadError(null);
+        lastFetchedAtRef.current = now;
+      } else {
         const msg =
           cRes.e instanceof Error
             ? cRes.e.message
@@ -172,15 +237,8 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
               : 'Unable to load apps & containers.';
         setLoadError(msg);
       }
-      const map: Record<string, string> = {};
-      for (const r of sec?.tailscale?.serve?.routes ?? []) {
-        const localPort = r.target.split(':').pop() || '';
-        if (localPort && r.url) {
-          map[localPort] = r.url;
-        }
-      }
-      setHttpsByPort(map);
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
   };
@@ -237,13 +295,13 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
     return portStr ? `http://${serverHost}:${portStr}` : '';
   };
 
-  useBackHandler(Boolean(selectedServiceId), () => setSelectedServiceId(null), {
+  useBackHandler(isActive && Boolean(selectedServiceId), () => setSelectedServiceId(null), {
     escape: false,
     isOverlay: false,
   });
 
   useEscapeKey(
-    Boolean(settingsContainer || logsModal || deployOpen || toolModalOpen),
+    isActive && Boolean(settingsContainer || logsModal || deployOpen || toolModalOpen),
     () => {
       if (logsModal) setLogsModal(null);
       else if (settingsContainer) setSettingsContainer(null);
@@ -253,8 +311,21 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
   );
 
   useEffect(() => {
-    loadAll();
+    const cachedC = readCachedContainers();
+    const cachedS = readCachedServices();
+    if (cachedC.length > 0) setContainers((prev) => (prev.length > 0 ? prev : cachedC));
+    if (cachedS.length > 0) setServices((prev) => (prev.length > 0 ? prev : cachedS));
+    void loadAll(cachedC.length > 0 || cachedS.length > 0 || hasDataRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, refreshKey]);
+
+  useEffect(() => {
+    if (!isActive) return;
+    if (Date.now() - lastFetchedAtRef.current > 10_000) {
+      void loadAll(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isActive]);
 
   const unifiedApps = useMemo<UnifiedApp[]>(() => {
     const map = new Map<string, UnifiedApp>();
@@ -1196,6 +1267,16 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
       volumes: '/data/configs/wg-easy:/etc/wireguard',
       env: 'TZ=America/Edmonton',
     },
+    {
+      label: 'Technitium DNS Server',
+      name: 'technitium',
+      image: 'technitium/dns-server:latest',
+      hostPort: '5380',
+      containerPort: '5380',
+      extraPorts: '53:53/tcp\n53:53/udp',
+      volumes: '/home/serverfloor/server/configs/technitium:/etc/dns',
+      env: 'DNS_SERVER_RECURSION=AllowOnlyForPrivateNetworks\nTZ=America/Edmonton',
+    },
   ];
 
   const installedContainerNames = useMemo(
@@ -1588,7 +1669,17 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
   };
 
   const selectedService = selectedServiceId
-    ? services.find((s) => s.id === selectedServiceId) ?? null
+    ? services.find((s) => s.id === selectedServiceId) ??
+      (selectedServiceId === 'technitium'
+        ? {
+            id: 'technitium',
+            name: 'Technitium DNS',
+            category: 'Networking',
+            description: 'Authoritative & recursive DNS server with ad-blocking',
+            url: resolveExternalUrl(undefined, 5380, containers.find((c) => c.name.toLowerCase() === 'technitium')),
+            internal_url: 'http://localhost:5380',
+          }
+        : null)
     : null;
   const selectedContainer = selectedServiceId
     ? containers.find((c) => c.name.toLowerCase() === selectedServiceId.toLowerCase())
@@ -1640,6 +1731,12 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
             />
           </div>
           <button
+            onClick={() => setSelectedServiceId('technitium')}
+            className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-[#8B5CF6] dark:text-[#00F0FF]" /> Technitium DNS
+          </button>
+          <button
             onClick={() => setDeployOpen(true)}
             className="btn-neon-emerald inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold"
           >
@@ -1652,7 +1749,7 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
             <Plus className="h-3.5 w-3.5" /> Add Service
           </button>
           <button
-            onClick={loadAll}
+            onClick={() => void loadAll(false)}
             disabled={loading}
             className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold"
           >

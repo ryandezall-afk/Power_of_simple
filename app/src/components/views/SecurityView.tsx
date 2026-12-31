@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Check,
@@ -21,6 +21,13 @@ import {
 } from 'lucide-react';
 import type { AgentClient } from '../../lib/api';
 import { useBackHandler } from '../../lib/useEscapeKey';
+import {
+  getSessionCache,
+  getSessionCacheEntry,
+  loadWarmState,
+  patchWarmState,
+  setSessionCache,
+} from '../../lib/viewCache';
 import type { ActionResult, SecurityOverviewResponse } from '../../types';
 import { AppIcon } from '../ui/AppIcon';
 import { BackButton } from '../ui/BackButton';
@@ -29,19 +36,30 @@ interface SecurityViewProps {
   client: AgentClient;
   onActionResult: (res: ActionResult) => void;
   refreshKey?: number;
+  isActive?: boolean;
 }
 
 type SecurityPage = 'overview' | 'protonvpn' | 'tailscale' | 'ports' | 'checks';
 
-export function SecurityView({ client, onActionResult, refreshKey = 0 }: SecurityViewProps) {
+export function SecurityView({ client, onActionResult, refreshKey = 0, isActive = true }: SecurityViewProps) {
+  const cacheKey = 'getBaseUrl' in client && typeof client.getBaseUrl === 'function' ? client.getBaseUrl() : null;
+  const readCachedSecurity = () =>
+    getSessionCache<SecurityOverviewResponse>(cacheKey, 'securityOverview') ??
+    loadWarmState(cacheKey)?.securityOverview ??
+    null;
   const [page, setPage] = useState<SecurityPage>('overview');
-  useBackHandler(page !== 'overview', () => setPage('overview'), {
+  useBackHandler(isActive && page !== 'overview', () => setPage('overview'), {
     escape: false,
     isOverlay: false,
   });
-  const [data, setData] = useState<SecurityOverviewResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState<SecurityOverviewResponse | null>(() => readCachedSecurity());
+  const hasDataRef = useRef(data !== null);
+  hasDataRef.current = data !== null;
+  const [loading, setLoading] = useState(() => !hasDataRef.current);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const lastFetchedAtRef = useRef<number>(
+    getSessionCacheEntry<SecurityOverviewResponse>(cacheKey, 'securityOverview')?.updatedAt ?? 0
+  );
   const [busy, setBusy] = useState(false);
 
   const [protonForm, setProtonForm] = useState<Record<string, string>>({});
@@ -75,12 +93,18 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
   const [aclCopied, setAclCopied] = useState(false);
   const [tsApiKeyInput, setTsApiKeyInput] = useState('');
 
-  const load = async () => {
-    setLoading(true);
-    setLoadError(null);
+  const load = async (background = false) => {
+    if (!background || !hasDataRef.current) setLoading(true);
+    if (!hasDataRef.current) setLoadError(null);
     try {
       const res = await client.securityOverview();
       setData(res);
+      setLoadError(null);
+      lastFetchedAtRef.current = Date.now();
+      if (cacheKey) {
+        setSessionCache(cacheKey, 'securityOverview', res, lastFetchedAtRef.current);
+        patchWarmState(cacheKey, { securityOverview: res });
+      }
       setProtonForm(res.protonvpn.settings || {});
       if (res.tailscale.prefs) {
         const p = res.tailscale.prefs;
@@ -125,8 +149,17 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
   };
 
   useEffect(() => {
-    load();
+    void load(hasDataRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, refreshKey]);
+
+  useEffect(() => {
+    if (!isActive) return;
+    if (Date.now() - lastFetchedAtRef.current > 15_000) {
+      void load(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isActive]);
 
   useEffect(() => {
     if (page === 'protonvpn' && data?.protonvpn.found) {
@@ -563,7 +596,7 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
             </div>
           </div>
           <button
-            onClick={load}
+            onClick={() => void load(false)}
             disabled={loading}
             className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
           >
@@ -1205,7 +1238,7 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
             </div>
           </div>
           <button
-            onClick={load}
+            onClick={() => void load(false)}
             disabled={loading}
             className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
           >
@@ -1258,7 +1291,7 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
           </p>
         </div>
         <button
-          onClick={load}
+          onClick={() => void load(false)}
           disabled={loading}
           className="btn-neon inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50"
         >
@@ -1396,7 +1429,7 @@ export function SecurityView({ client, onActionResult, refreshKey = 0 }: Securit
           </p>
           <button
             type="button"
-            onClick={load}
+            onClick={() => void load(false)}
             className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
           >
             <RefreshCw className="h-3.5 w-3.5 text-[#8B5CF6] dark:text-[#00F0FF]" /> Retry

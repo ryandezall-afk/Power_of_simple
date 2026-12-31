@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -17,7 +17,13 @@ import {
 import type { AgentClient } from '../../lib/api';
 import { formatBytes } from '../../lib/format';
 import { useBackHandler } from '../../lib/useEscapeKey';
-import { loadWarmState, patchWarmState } from '../../lib/viewCache';
+import {
+  getSessionCache,
+  getSessionCacheEntry,
+  loadWarmState,
+  patchWarmState,
+  setSessionCache,
+} from '../../lib/viewCache';
 import type { ActivityEvent, BreakdownCategory, OverviewResponse } from '../../types';
 import { ResourceBreakdownView } from './ResourceBreakdownView';
 
@@ -32,6 +38,7 @@ interface DashboardViewProps {
   onNavigate?: (tabId: string) => void;
   availableModules?: string[];
   refreshKey?: number;
+  isActive?: boolean;
 }
 
 function RadialGauge({ percent, gradientId }: { percent: number; gradientId: string }) {
@@ -90,41 +97,69 @@ export function DashboardView({
   onNavigate,
   availableModules = [],
   refreshKey = 0,
+  isActive = true,
 }: DashboardViewProps) {
   const cacheKey = 'getBaseUrl' in client && typeof client.getBaseUrl === 'function' ? client.getBaseUrl() : null;
-  const [overview, setOverview] = useState<OverviewResponse | null>(() => loadWarmState(cacheKey)?.overview ?? null);
-  const [loading, setLoading] = useState(() => !loadWarmState(cacheKey)?.overview);
+  const readCachedOverview = () =>
+    getSessionCache<OverviewResponse>(cacheKey, 'overview') ?? loadWarmState(cacheKey)?.overview ?? null;
+  const [overview, setOverview] = useState<OverviewResponse | null>(() => readCachedOverview());
+  const overviewRef = useRef<OverviewResponse | null>(overview);
+  overviewRef.current = overview;
+  const [loading, setLoading] = useState(() => !readCachedOverview());
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [breakdownCategory, setBreakdownCategory] = useState<BreakdownCategory | null>(null);
-  useBackHandler(Boolean(breakdownCategory), () => setBreakdownCategory(null), {
+  const lastFetchedAtRef = useRef<number>(getSessionCacheEntry<OverviewResponse>(cacheKey, 'overview')?.updatedAt ?? 0);
+  const inFlightRef = useRef(false);
+  useBackHandler(isActive && Boolean(breakdownCategory), () => setBreakdownCategory(null), {
     escape: false,
     isOverlay: false,
   });
 
   const fetchOverview = async (background = false) => {
-    if (!background) setLoading(true);
-    setError(null);
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    const hasExisting = overviewRef.current !== null;
+    if (!background && !hasExisting) setLoading(true);
+    setRefreshing(true);
+    if (!hasExisting) setError(null);
     try {
       const next = await client.overview();
       setOverview(next);
-      if (cacheKey) patchWarmState(cacheKey, { overview: next });
+      setError(null);
+      lastFetchedAtRef.current = Date.now();
+      if (cacheKey) {
+        setSessionCache(cacheKey, 'overview', next, lastFetchedAtRef.current);
+        patchWarmState(cacheKey, { overview: next });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load server telemetry');
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
   useEffect(() => {
-    const warm = loadWarmState(cacheKey)?.overview ?? null;
-    if (warm) {
-      setOverview((prev) => prev ?? warm);
+    const cached = readCachedOverview();
+    if (cached) {
+      setOverview((prev) => prev ?? cached);
       setLoading(false);
-      fetchOverview(true);
+      void fetchOverview(true);
     } else {
-      fetchOverview(false);
+      void fetchOverview(false);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, refreshKey]);
+
+  useEffect(() => {
+    if (!isActive) return;
+    if (Date.now() - lastFetchedAtRef.current > 8_000) {
+      void fetchOverview(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isActive]);
 
   const cpu = liveSystem?.cpu ?? overview?.cpu;
   const memory = liveSystem?.memory ?? overview?.memory;
@@ -220,10 +255,10 @@ export function DashboardView({
 
         <button
           onClick={() => void fetchOverview(false)}
-          disabled={loading}
+          disabled={refreshing}
           className="btn-glass inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
         >
-          <RefreshCw className={`h-3.5 w-3.5 text-[#8B5CF6] dark:text-[#00F0FF] ${loading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`h-3.5 w-3.5 text-[#8B5CF6] dark:text-[#00F0FF] ${refreshing ? 'animate-spin' : ''}`} />
           Refresh
         </button>
       </div>

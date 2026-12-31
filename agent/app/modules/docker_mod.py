@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import threading
 from typing import Any
 
 import docker
@@ -17,6 +18,7 @@ import yaml
 
 from app.core.config import create_docker_client
 from app.core.models import ActionResult, CapabilityItem, ContainerInfo
+from app.core.ttl_cache import TTLCache
 from app.modules.base import AgentModule
 
 HOST_SERVER_DIR = Path("/host_server")
@@ -190,6 +192,20 @@ class DockerModule(AgentModule):
     name = "Containers"
     description = "Monitor container stats, logs, and control Start/Stop/Restart."
 
+    _STATS_CACHE_TTL_SEC = 8.0
+    _META_CACHE_TTL_SEC = 5.0
+    _MAX_STALE_SEC = 60.0
+    _PER_CONTAINER_STATS_TIMEOUT_SEC = 3.5
+
+    def __init__(self, settings: Any) -> None:
+        super().__init__(settings)
+        self._cache = TTLCache()
+        self._refresh_lock = threading.Lock()
+        self._refreshing_keys: set[str] = set()
+
+    def invalidate_cache(self) -> None:
+        self._cache.clear()
+
     def _client(self) -> docker.DockerClient | None:
         client = create_docker_client(self.settings, timeout=5)
         if not client:
@@ -204,7 +220,18 @@ class DockerModule(AgentModule):
                 pass
             return None
 
-    async def capability(self) -> CapabilityItem:
+    def _capability_sync(self) -> CapabilityItem:
+        cached_meta = self._cache.get_fresh("containers:meta", 15.0)
+        if cached_meta is not None:
+            running = sum(1 for c in cached_meta if c.state == "running")
+            return CapabilityItem(
+                id=self.id,
+                name=self.name,
+                description=self.description,
+                enabled=True,
+                configured=True,
+                details={"total": len(cached_meta), "running": running},
+            )
         client = self._client()
         if not client:
             return CapabilityItem(
@@ -229,7 +256,47 @@ class DockerModule(AgentModule):
         finally:
             client.close()
 
-    def list_containers(self, include_stats: bool = True) -> list[ContainerInfo]:
+    async def capability(self) -> CapabilityItem:
+        return await asyncio.to_thread(self._capability_sync)
+
+    def _trigger_background_refresh(self, include_stats: bool) -> None:
+        cache_key = "containers:stats" if include_stats else "containers:meta"
+        with self._refresh_lock:
+            if cache_key in self._refreshing_keys:
+                return
+            self._refreshing_keys.add(cache_key)
+
+        def _worker() -> None:
+            try:
+                self._fetch_containers_uncached(include_stats=include_stats)
+            except Exception:
+                pass
+            finally:
+                with self._refresh_lock:
+                    self._refreshing_keys.discard(cache_key)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def list_containers(self, include_stats: bool = True, *, force_refresh: bool = False) -> list[ContainerInfo]:
+        cache_key = "containers:stats" if include_stats else "containers:meta"
+        ttl = self._STATS_CACHE_TTL_SEC if include_stats else self._META_CACHE_TTL_SEC
+        if not force_refresh:
+            cached, is_fresh = self._cache.get(cache_key, ttl, max_stale_seconds=self._MAX_STALE_SEC)
+            if cached is not None:
+                if not is_fresh:
+                    self._trigger_background_refresh(include_stats=include_stats)
+                return cached
+            if not include_stats:
+                stats_cached, stats_fresh = self._cache.get(
+                    "containers:stats", self._STATS_CACHE_TTL_SEC, max_stale_seconds=self._MAX_STALE_SEC
+                )
+                if stats_cached is not None:
+                    if not stats_fresh:
+                        self._trigger_background_refresh(include_stats=True)
+                    return stats_cached
+        return self._fetch_containers_uncached(include_stats=include_stats)
+
+    def _fetch_containers_uncached(self, include_stats: bool = True) -> list[ContainerInfo]:
         client = self._client()
         if not client:
             return []
@@ -261,8 +328,15 @@ class DockerModule(AgentModule):
 
             stats_results: list[tuple[float | None, float | None, float | None]]
             if include_stats and containers:
-                with ThreadPoolExecutor(max_workers=min(16, len(containers))) as pool:
-                    stats_results = list(pool.map(_fetch_stats, containers))
+                pool = ThreadPoolExecutor(max_workers=min(16, len(containers)))
+                futures = [pool.submit(_fetch_stats, c) for c in containers]
+                stats_results = []
+                for fut in futures:
+                    try:
+                        stats_results.append(fut.result(timeout=self._PER_CONTAINER_STATS_TIMEOUT_SEC))
+                    except (FuturesTimeoutError, Exception):
+                        stats_results.append((None, None, None))
+                pool.shutdown(wait=False, cancel_futures=True)
             else:
                 stats_results = [(None, None, None)] * len(containers)
 
@@ -289,7 +363,15 @@ class DockerModule(AgentModule):
                     for m in (attrs.get("Mounts") or [])
                 ]
 
-                image_tags = c.image.tags if c.image and c.image.tags else [attrs.get("Config", {}).get("Image", "unknown")]
+                cfg_image = str((attrs.get("Config") or {}).get("Image") or "").strip()
+                if cfg_image:
+                    image_name = cfg_image
+                else:
+                    try:
+                        image_tags = c.image.tags if c.image and c.image.tags else ["unknown"]
+                        image_name = image_tags[0]
+                    except Exception:
+                        image_name = "unknown"
                 host_cfg = attrs.get("HostConfig") or {}
                 nano_cpus = host_cfg.get("NanoCpus") or 0
                 cpu_quota = host_cfg.get("CpuQuota") or 0
@@ -331,7 +413,7 @@ class DockerModule(AgentModule):
                     ContainerInfo(
                         id=c.short_id,
                         name=c.name,
-                        image=image_tags[0],
+                        image=image_name,
                         state=c.status,
                         status=state_obj.get("Status", c.status),
                         uptime=_format_uptime(started_at) if c.status == "running" else None,
@@ -354,6 +436,9 @@ class DockerModule(AgentModule):
                     )
                 )
             result.sort(key=lambda item: (item.state != "running", item.name.lower()))
+            if include_stats:
+                self._cache.set("containers:stats", result)
+            self._cache.set("containers:meta", result)
             return result
         finally:
             client.close()

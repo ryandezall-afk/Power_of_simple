@@ -12,6 +12,7 @@ import httpx
 
 from app.core.config import Settings, create_docker_client, load_custom_services, save_custom_services
 from app.core.models import ActionResult, CapabilityItem, DiagnosticCheck
+from app.core.ttl_cache import TTLCache
 from app.modules.base import AgentModule
 from app.modules.connections_mod import KNOWN_ENDPOINTS, _infer_target_id, _test_endpoint
 
@@ -23,9 +24,18 @@ class DiagnosticsModule(AgentModule):
     name = "VPN & Security"
     description = "ProtonVPN (Gluetun), Tailscale, exposed ports audit, and service health checks."
 
+    _CHECKS_CACHE_TTL_SEC = 15.0
+    _SECURITY_CACHE_TTL_SEC = 15.0
+    _MAX_STALE_SEC = 90.0
+
     def __init__(self, settings: Settings, db: Any = None) -> None:
         super().__init__(settings)
         self.db = db
+        self._cache = TTLCache()
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+
+    def invalidate_cache(self) -> None:
+        self._cache.clear()
 
     async def capability(self) -> CapabilityItem:
         targets = self._collect_targets()
@@ -202,9 +212,11 @@ class DiagnosticsModule(AgentModule):
         try:
             transport = httpx.AsyncHTTPTransport(uds=str(sock_path))
             async with httpx.AsyncClient(transport=transport, base_url="http://local-tailscaled.sock", timeout=4.0) as client:
-                st_r = await client.get("/localapi/v0/status")
-                pr_r = await client.get("/localapi/v0/prefs")
-                sc_r = await client.get("/localapi/v0/serve-config")
+                st_r, pr_r, sc_r = await asyncio.gather(
+                    client.get("/localapi/v0/status"),
+                    client.get("/localapi/v0/prefs"),
+                    client.get("/localapi/v0/serve-config"),
+                )
                 st = st_r.json() if st_r.status_code == 200 else {}
                 pr = pr_r.json() if pr_r.status_code == 200 else {}
                 sc = (sc_r.json() or {}) if sc_r.status_code == 200 else {}
@@ -430,129 +442,149 @@ class DiagnosticsModule(AgentModule):
         except Exception as exc:
             return {"available": False, "reason": f"Tailscale socket error: {exc}"}
 
-    async def run_checks(self) -> list[DiagnosticCheck]:
-        checks: list[DiagnosticCheck] = []
-        async with httpx.AsyncClient(timeout=4.0) as client:
-            if self.settings.gluetun_url:
-                base = self.settings.gluetun_url.rstrip("/")
-                gluetun_headers = (
-                    {"X-API-Key": self.settings.gluetun_api_key.strip()}
-                    if (self.settings.gluetun_api_key or "").strip()
-                    else {}
-                )
-                start = time.perf_counter()
-                try:
-                    resp = await client.get(f"{base}/v1/publicip/ip", headers=gluetun_headers)
-                    ms = round((time.perf_counter() - start) * 1000, 1)
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        ip = data.get("public_ip", "unknown")
-                        loc = ", ".join(p for p in [data.get("city", ""), data.get("country", "")] if p)
-                        checks.append(
-                            DiagnosticCheck(
-                                id="gluetun-vpn",
-                                name="ProtonVPN (Gluetun)",
-                                kind="vpn",
-                                ok=True,
-                                latency_ms=ms,
-                                detail=f"VPN IP: {ip}" + (f" ({loc})" if loc else ""),
-                                meta=data,
-                            )
-                        )
-                    elif resp.status_code == 401:
-                        fallback = await asyncio.to_thread(self._gluetun_ip_via_docker)
-                        ms = round((time.perf_counter() - start) * 1000, 1)
-                        if fallback:
-                            ip = fallback.get("public_ip", "unknown")
-                            loc = ", ".join(p for p in [fallback.get("city", ""), fallback.get("country", "")] if p)
-                            checks.append(
-                                DiagnosticCheck(
-                                    id="gluetun-vpn",
-                                    name="ProtonVPN (Gluetun)",
-                                    kind="vpn",
-                                    ok=True,
-                                    latency_ms=ms,
-                                    detail=f"VPN IP: {ip}" + (f" ({loc})" if loc else ""),
-                                    meta=fallback,
-                                )
-                            )
-                        else:
-                            checks.append(
-                                DiagnosticCheck(
-                                    id="gluetun-vpn",
-                                    name="ProtonVPN (Gluetun)",
-                                    kind="vpn",
-                                    ok=False,
-                                    latency_ms=ms,
-                                    detail='Gluetun control server requires auth (HTTP 401) — set POS_GLUETUN_API_KEY or configure HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"none"} on Gluetun',
-                                )
-                            )
-                    else:
-                        checks.append(
-                            DiagnosticCheck(
-                                id="gluetun-vpn",
-                                name="ProtonVPN (Gluetun)",
-                                kind="vpn",
-                                ok=False,
-                                latency_ms=ms,
-                                detail=f"Gluetun returned HTTP {resp.status_code}",
-                            )
-                        )
-                except Exception as exc:
-                    ms = round((time.perf_counter() - start) * 1000, 1)
-                    checks.append(
-                        DiagnosticCheck(
-                            id="gluetun-vpn",
-                            name="ProtonVPN (Gluetun)",
-                            kind="vpn",
-                            ok=False,
-                            latency_ms=ms,
-                            detail=f"Gluetun unreachable: {exc}",
-                        )
-                    )
+    def _spawn_bg_refresh(self, coro: Any) -> None:
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
 
+    async def _run_single_target_check(self, idx: int, name: str, target: str) -> DiagnosticCheck | None:
+        if target.startswith(("http://", "https://")):
+            start = time.perf_counter()
+            parsed_t = urlparse(target)
+            tid = _infer_target_id(name, target, parsed_t.port or 0)
+            known_tid = tid if tid in KNOWN_ENDPOINTS else None
+            api_key: str | None = None
+            if known_tid == "sonarr" and self.settings.sonarr_api_key:
+                api_key = self.settings.sonarr_api_key
+            elif known_tid == "radarr" and self.settings.radarr_api_key:
+                api_key = self.settings.radarr_api_key
+            try:
+                res = await asyncio.wait_for(
+                    _test_endpoint(target, api_key=api_key, target_id=known_tid),
+                    timeout=3.5,
+                )
+            except asyncio.TimeoutError:
+                res = {"ok": False, "detail": "Timed out", "status_code": None}
+            except Exception as exc:
+                res = {"ok": False, "detail": str(exc), "status_code": None}
+            ms = round((time.perf_counter() - start) * 1000, 1)
+            return DiagnosticCheck(
+                id=f"target-{idx}",
+                name=name,
+                kind="http",
+                ok=bool(res.get("ok")),
+                latency_ms=ms,
+                detail=f"{res.get('detail', 'Unknown')} ({target})",
+                meta={"status_code": res.get("status_code"), "target_id": known_tid or tid},
+            )
+        if ":" in target:
+            parsed = urlparse(f"tcp://{target}")
+            host = parsed.hostname or target.split(":")[0]
+            port = parsed.port or 80
+            ok, ms, detail = await self._check_tcp(host, port, timeout=2.5)
+            return DiagnosticCheck(
+                id=f"target-{idx}",
+                name=name,
+                kind="port",
+                ok=ok,
+                latency_ms=ms,
+                detail=detail,
+            )
+        return None
+
+    async def _run_gluetun_check(self, client: httpx.AsyncClient) -> DiagnosticCheck:
+        base = self.settings.gluetun_url.rstrip("/")
+        gluetun_headers = (
+            {"X-API-Key": self.settings.gluetun_api_key.strip()}
+            if (self.settings.gluetun_api_key or "").strip()
+            else {}
+        )
+        start = time.perf_counter()
+        try:
+            resp = await client.get(f"{base}/v1/publicip/ip", headers=gluetun_headers)
+            ms = round((time.perf_counter() - start) * 1000, 1)
+            if resp.status_code == 200:
+                data = resp.json()
+                ip = data.get("public_ip", "unknown")
+                loc = ", ".join(p for p in [data.get("city", ""), data.get("country", "")] if p)
+                return DiagnosticCheck(
+                    id="gluetun-vpn",
+                    name="ProtonVPN (Gluetun)",
+                    kind="vpn",
+                    ok=True,
+                    latency_ms=ms,
+                    detail=f"VPN IP: {ip}" + (f" ({loc})" if loc else ""),
+                    meta=data,
+                )
+            if resp.status_code == 401:
+                try:
+                    fallback = await asyncio.wait_for(asyncio.to_thread(self._gluetun_ip_via_docker), timeout=3.5)
+                except asyncio.TimeoutError:
+                    fallback = None
+                ms = round((time.perf_counter() - start) * 1000, 1)
+                if fallback:
+                    ip = fallback.get("public_ip", "unknown")
+                    loc = ", ".join(p for p in [fallback.get("city", ""), fallback.get("country", "")] if p)
+                    return DiagnosticCheck(
+                        id="gluetun-vpn",
+                        name="ProtonVPN (Gluetun)",
+                        kind="vpn",
+                        ok=True,
+                        latency_ms=ms,
+                        detail=f"VPN IP: {ip}" + (f" ({loc})" if loc else ""),
+                        meta=fallback,
+                    )
+                return DiagnosticCheck(
+                    id="gluetun-vpn",
+                    name="ProtonVPN (Gluetun)",
+                    kind="vpn",
+                    ok=False,
+                    latency_ms=ms,
+                    detail='Gluetun control server requires auth (HTTP 401) — set POS_GLUETUN_API_KEY or configure HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"none"} on Gluetun',
+                )
+            return DiagnosticCheck(
+                id="gluetun-vpn",
+                name="ProtonVPN (Gluetun)",
+                kind="vpn",
+                ok=False,
+                latency_ms=ms,
+                detail=f"Gluetun returned HTTP {resp.status_code}",
+            )
+        except Exception as exc:
+            ms = round((time.perf_counter() - start) * 1000, 1)
+            return DiagnosticCheck(
+                id="gluetun-vpn",
+                name="ProtonVPN (Gluetun)",
+                kind="vpn",
+                ok=False,
+                latency_ms=ms,
+                detail=f"Gluetun unreachable: {exc}",
+            )
+
+    async def _run_checks_uncached(self) -> list[DiagnosticCheck]:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            tasks: list[Any] = []
+            if self.settings.gluetun_url:
+                tasks.append(self._run_gluetun_check(client))
             for idx, (name, target) in enumerate(self._collect_targets()):
-                if target.startswith(("http://", "https://")):
-                    start = time.perf_counter()
-                    parsed_t = urlparse(target)
-                    tid = _infer_target_id(name, target, parsed_t.port or 0)
-                    known_tid = tid if tid in KNOWN_ENDPOINTS else None
-                    api_key: str | None = None
-                    if known_tid == "sonarr" and self.settings.sonarr_api_key:
-                        api_key = self.settings.sonarr_api_key
-                    elif known_tid == "radarr" and self.settings.radarr_api_key:
-                        api_key = self.settings.radarr_api_key
-                    res = await _test_endpoint(target, api_key=api_key, target_id=known_tid)
-                    ms = round((time.perf_counter() - start) * 1000, 1)
-                    checks.append(
-                        DiagnosticCheck(
-                            id=f"target-{idx}",
-                            name=name,
-                            kind="http",
-                            ok=bool(res.get("ok")),
-                            latency_ms=ms,
-                            detail=f"{res.get('detail', 'Unknown')} ({target})",
-                            meta={"status_code": res.get("status_code"), "target_id": known_tid or tid},
-                        )
-                    )
-                elif ":" in target:
-                    parsed = urlparse(f"tcp://{target}")
-                    host = parsed.hostname or target.split(":")[0]
-                    port = parsed.port or 80
-                    ok, ms, detail = await self._check_tcp(host, port)
-                    checks.append(
-                        DiagnosticCheck(
-                            id=f"target-{idx}",
-                            name=name,
-                            kind="port",
-                            ok=ok,
-                            latency_ms=ms,
-                            detail=detail,
-                        )
-                    )
+                tasks.append(self._run_single_target_check(idx, name, target))
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+        checks = [r for r in results if isinstance(r, DiagnosticCheck)]
+        self._cache.set("checks", checks)
         return checks
 
-    async def security_overview(self) -> dict[str, Any]:
+    async def run_checks(self, *, force_refresh: bool = False) -> list[DiagnosticCheck]:
+        if not force_refresh:
+            cached, is_fresh = self._cache.get(
+                "checks", self._CHECKS_CACHE_TTL_SEC, max_stale_seconds=self._MAX_STALE_SEC
+            )
+            if cached is not None:
+                if not is_fresh:
+                    self._spawn_bg_refresh(self._run_checks_uncached())
+                return cached
+        return await self._run_checks_uncached()
+
+    async def _security_overview_uncached(self) -> dict[str, Any]:
         docker_sec = await asyncio.to_thread(self._inspect_protonvpn_and_ports)
         tailscale, checks = await asyncio.gather(
             self._inspect_tailscale(docker_sec["exposed_ports"]),
@@ -567,7 +599,7 @@ class DiagnosticsModule(AgentModule):
             proton["city"] = (vpn_check.meta or {}).get("city")
             proton["country"] = (vpn_check.meta or {}).get("country")
 
-        return {
+        res = {
             "protonvpn": proton,
             "tailscale": tailscale,
             "agent_security": {
@@ -577,6 +609,19 @@ class DiagnosticsModule(AgentModule):
             "exposed_ports": docker_sec["exposed_ports"],
             "checks": [c.model_dump() for c in checks],
         }
+        self._cache.set("security_overview", res)
+        return res
+
+    async def security_overview(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        if not force_refresh:
+            cached, is_fresh = self._cache.get(
+                "security_overview", self._SECURITY_CACHE_TTL_SEC, max_stale_seconds=self._MAX_STALE_SEC
+            )
+            if cached is not None:
+                if not is_fresh:
+                    self._spawn_bg_refresh(self._security_overview_uncached())
+                return cached
+        return await self._security_overview_uncached()
 
     async def perform_action(self, action: str, payload: dict[str, Any]) -> ActionResult:
         if action == "run":

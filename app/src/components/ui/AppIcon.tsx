@@ -14,6 +14,8 @@ const SLUG_ALIASES: Record<string, string> = {
   'pi-hole': 'pi-hole',
   adguardhome: 'adguard-home',
   'adguard-home': 'adguard-home',
+  technitium: 'technitium',
+  'technitium-dns': 'technitium',
   'uptime-kuma': 'uptime-kuma',
   'paperless-ngx': 'paperless-ngx',
   'open-webui': 'open-webui',

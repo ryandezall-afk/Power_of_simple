@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownToLine,
@@ -17,6 +17,13 @@ import {
 import type { AgentClient } from '../../lib/api';
 import { formatBytes, formatEta, formatSpeed } from '../../lib/format';
 import { useEscapeKey } from '../../lib/useEscapeKey';
+import {
+  getSessionCache,
+  getSessionCacheEntry,
+  loadWarmState,
+  patchWarmState,
+  setSessionCache,
+} from '../../lib/viewCache';
 import type { ActionResult, DownloadItem, DownloadsQueueScanItem, DownloadsQueueScanResponse } from '../../types';
 import { ConfirmModal } from '../ui/ConfirmModal';
 
@@ -25,6 +32,7 @@ interface DownloadsViewProps {
   liveDownloads?: DownloadItem[] | null;
   onActionResult: (res: ActionResult) => void;
   refreshKey?: number;
+  isActive?: boolean;
 }
 
 type FilterMode = 'all' | 'downloading' | 'queued' | 'requested';
@@ -48,10 +56,18 @@ function formatRequestedTime(epochSec?: number | null): string {
   return `${rel} · ${exact}`;
 }
 
-export function DownloadsView({ client, liveDownloads, onActionResult, refreshKey = 0 }: DownloadsViewProps) {
-  const [items, setItems] = useState<DownloadItem[]>([]);
-  const [loading, setLoading] = useState(true);
+export function DownloadsView({ client, liveDownloads, onActionResult, refreshKey = 0, isActive = true }: DownloadsViewProps) {
+  const cacheKey = 'getBaseUrl' in client && typeof client.getBaseUrl === 'function' ? client.getBaseUrl() : null;
+  const readCachedDownloads = () =>
+    liveDownloads ?? getSessionCache<DownloadItem[]>(cacheKey, 'downloads') ?? loadWarmState(cacheKey)?.downloads ?? [];
+  const [items, setItems] = useState<DownloadItem[]>(() => readCachedDownloads());
+  const hasItemsRef = useRef(items.length > 0);
+  hasItemsRef.current = items.length > 0;
+  const [loading, setLoading] = useState(() => !hasItemsRef.current);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const lastFetchedAtRef = useRef<number>(
+    getSessionCacheEntry<DownloadItem[]>(cacheKey, 'downloads')?.updatedAt ?? 0
+  );
   const [busyId, setBusyId] = useState<string | null>(null);
   const [filter, setFilter] = useState<FilterMode>('all');
   const [confirmDelete, setConfirmDelete] = useState<DownloadItem | null>(null);
@@ -67,11 +83,18 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
   const [moveDestination, setMoveDestination] = useState('');
   const [moveMode, setMoveMode] = useState<'move' | 'copy'>('move');
 
-  const fetchDownloads = async () => {
-    setLoading(true);
-    setLoadError(null);
+  const fetchDownloads = async (background = false) => {
+    if (!background || !hasItemsRef.current) setLoading(true);
+    if (!hasItemsRef.current) setLoadError(null);
     try {
-      setItems(await client.downloads());
+      const next = await client.downloads();
+      setItems(next);
+      setLoadError(null);
+      lastFetchedAtRef.current = Date.now();
+      if (cacheKey) {
+        setSessionCache(cacheKey, 'downloads', next, lastFetchedAtRef.current);
+        patchWarmState(cacheKey, { downloads: next });
+      }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to load active downloads.');
     } finally {
@@ -80,17 +103,29 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
   };
 
   useEffect(() => {
-    void fetchDownloads();
+    void fetchDownloads(hasItemsRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, refreshKey]);
+
+  useEffect(() => {
+    if (!isActive) return;
+    if (Date.now() - lastFetchedAtRef.current > 10_000) {
+      void fetchDownloads(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isActive]);
 
   useEffect(() => {
     if (liveDownloads) {
       setItems(liveDownloads);
+      if (cacheKey) {
+        setSessionCache(cacheKey, 'downloads', liveDownloads);
+      }
     }
-  }, [liveDownloads]);
+  }, [liveDownloads, cacheKey]);
 
   useEscapeKey(
-    (cleanupOpen || Boolean(moveTarget) || Boolean(confirmDelete) || confirmCleanupAll || Boolean(confirmDeleteScanned) || confirmDeleteSelectedAttention) && busyId === null,
+    isActive && (cleanupOpen || Boolean(moveTarget) || Boolean(confirmDelete) || confirmCleanupAll || Boolean(confirmDeleteScanned) || confirmDeleteSelectedAttention) && busyId === null,
     () => {
       if (moveTarget) setMoveTarget(null);
       else if (confirmDeleteScanned) setConfirmDeleteScanned(null);
@@ -581,7 +616,7 @@ export function DownloadsView({ client, liveDownloads, onActionResult, refreshKe
           </button>
           <button
             type="button"
-            onClick={fetchDownloads}
+            onClick={() => void fetchDownloads(false)}
             disabled={loading}
             className="btn-glass inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
           >

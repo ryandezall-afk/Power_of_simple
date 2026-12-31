@@ -676,3 +676,175 @@ export interface MetricsBreakdownResponse {
   drives: DriveInfo[];
   checks: DiagnosticCheck[];
 }
+
+// ============================================================================
+// Technitium DNS Server Types
+// ============================================================================
+
+export interface TechnitiumApiEnvelope<T = Record<string, unknown>> {
+  ok: boolean;
+  status: string;
+  configured?: boolean;
+  online?: boolean;
+  error?: string | null;
+  http_status?: number | null;
+  response: T | null;
+  server?: string | null;
+  details?: Record<string, unknown>;
+}
+
+export interface TechnitiumConfig {
+  url: string;
+  token_configured: boolean;
+  token_preview: string | null;
+  default_node: string | null;
+}
+
+export interface TechnitiumPreflight {
+  ok: boolean;
+  port_53_in_use: boolean;
+  systemd_resolved_active: boolean;
+  resolv_stub_detected: boolean;
+  technitium_owns_53: boolean;
+  conflict: boolean;
+  listeners: Array<{ protocol: string; address: string; process: string }>;
+  warning: string | null;
+  remediation: string[];
+}
+
+export interface TechnitiumContainerStatus {
+  docker_available: boolean;
+  exists: boolean;
+  running: boolean;
+  state: string;
+  status?: string;
+  id?: string;
+  name: string;
+  image: string;
+  ports: string[];
+  error?: string;
+}
+
+export interface TechnitiumTailscaleInfo {
+  hostname: string;
+  tailscale_ip: string | null;
+  note: string;
+}
+
+export interface TechnitiumStatusResponse {
+  ok: boolean;
+  config: TechnitiumConfig;
+  container: TechnitiumContainerStatus;
+  preflight: TechnitiumPreflight;
+  tailscale: TechnitiumTailscaleInfo;
+  api: {
+    ok: boolean;
+    status: string;
+    online: boolean;
+    error?: string | null;
+    server?: string | null;
+  };
+}
+
+export interface TechnitiumStatsSummary {
+  totalQueries?: number;
+  totalNoError?: number;
+  totalServerFailure?: number;
+  totalNxDomain?: number;
+  totalRefused?: number;
+  totalAuthoritative?: number;
+  totalRecursive?: number;
+  totalCached?: number;
+  totalBlocked?: number;
+  totalDropped?: number;
+  totalClients?: number;
+  zones?: number;
+  cachedEntries?: number;
+  allowedZones?: number;
+  blockedZones?: number;
+  allowListZones?: number;
+  blockListZones?: number;
+}
+
+export interface TechnitiumZone {
+  name: string;
+  type: string;
+  internal?: boolean;
+  dnssecStatus?: string;
+  soaSerial?: number;
+  disabled?: boolean;
+  lastModified?: string;
+}
+
+export interface TechnitiumRecord {
+  disabled?: boolean;
+  name: string;
+  type: string;
+  ttl: number;
+  rData?: Record<string, unknown>;
+  dnssecStatus?: string;
+  comments?: string;
+}
+
+export interface TechnitiumQueryLogEntry {
+  rowNumber?: number;
+  timestamp: string;
+  clientIpAddress: string;
+  protocol: string;
+  responseType: string;
+  responseRtt?: number;
+  rcode: string;
+  qname: string;
+  qtype: string;
+  qclass?: string;
+  answer?: string;
+}
+
+export interface TechnitiumDnsApp {
+  name: string;
+  version?: string;
+  description?: string;
+  dnsApps?: Array<{
+    classPath: string;
+    description?: string;
+    isAppRecordRequestHandler?: boolean;
+    isRequestController?: boolean;
+    isAuthoritativeRequestHandler?: boolean;
+    isRequestBlockingHandler?: boolean;
+    isQueryLogger?: boolean;
+    isPostProcessor?: boolean;
+  }>;
+}
+
+export interface TechnitiumStoreApp {
+  name: string;
+  version?: string;
+  description?: string;
+  url?: string;
+  size?: string;
+  installed?: boolean;
+  installedVersion?: string;
+  updateAvailable?: boolean;
+}
+
+export interface TechnitiumDhcpScope {
+  name: string;
+  enabled: boolean;
+  startingAddress: string;
+  endingAddress: string;
+  subnetMask: string;
+  networkAddress?: string;
+  broadcastAddress?: string;
+  interfaceAddress?: string;
+}
+
+export interface TechnitiumDhcpLease {
+  scope: string;
+  type: string;
+  hardwareAddress: string;
+  clientIdentifier?: string;
+  address: string;
+  hostName?: string;
+  leaseObtained?: string;
+  leaseExpires?: string;
+}

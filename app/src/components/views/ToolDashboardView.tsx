@@ -41,6 +41,7 @@ import { BackButton } from '../ui/BackButton';
 import { ConfirmModal } from '../ui/ConfirmModal';
 import { ToolSettingsSuite } from '../tools/ToolSettingsSuite';
 import { ToolSystemSuite } from '../tools/ToolSystemSuite';
+import { TechnitiumPanel } from '../tools/TechnitiumPanel';
 
 interface ToolDashboardViewProps {
   client: AgentClient;
@@ -85,6 +86,10 @@ export function ToolDashboardView({
   onRefreshParent,
   onActionResult,
 }: ToolDashboardViewProps) {
+  const isTechnitium =
+    service.id.toLowerCase().includes('technitium') ||
+    (container?.name.toLowerCase().includes('technitium') ?? false) ||
+    (container?.image.toLowerCase().includes('technitium') ?? false);
   const [tab, setTab] = useState<DetailTab>('api');
   const [data, setData] = useState<ToolDashboardData | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -166,6 +171,10 @@ export function ToolDashboardView({
   }, [container]);
 
   const loadApiDashboard = async () => {
+    if (isTechnitium) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setApiError(null);
     try {
@@ -613,9 +622,9 @@ export function ToolDashboardView({
       {/* Sub-page Navigation Tabs */}
       <div className="glass-panel flex min-w-0 max-w-full flex-wrap gap-1.5 rounded-2xl p-1.5">
         {[
-          { id: 'api' as DetailTab, label: 'Overview', icon: Sparkles, show: true },
-          { id: 'settings' as DetailTab, label: 'App Settings', icon: Settings, show: true },
-          { id: 'connections' as DetailTab, label: 'Connections & API', icon: Link2, show: true },
+          { id: 'api' as DetailTab, label: isTechnitium ? 'Technitium DNS' : 'Overview', icon: Sparkles, show: true },
+          { id: 'settings' as DetailTab, label: 'App Settings', icon: Settings, show: !isTechnitium },
+          { id: 'connections' as DetailTab, label: 'Connections & API', icon: Link2, show: !isTechnitium },
           { id: 'container' as DetailTab, label: 'Container', icon: HardDrive, show: true },
           { id: 'logs' as DetailTab, label: 'Live Logs', icon: Terminal, show: Boolean(container) },
         ]
@@ -1202,7 +1211,13 @@ export function ToolDashboardView({
       )}
 
       {/* TAB 1: API & Controls */}
-      {tab === 'api' && (
+      {tab === 'api' && isTechnitium ? (
+        <TechnitiumPanel
+          client={client}
+          onActionResult={onActionResult}
+          onRefreshParent={onRefreshParent}
+        />
+      ) : tab === 'api' && (
         !data && loading ? (
           <div className="glass-panel rounded-2xl p-8 text-center text-sm text-ng-secondary">
             Loading {service.name}...

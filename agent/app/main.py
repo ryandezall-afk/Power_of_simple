@@ -40,6 +40,7 @@ from app.core.db import AgentDB
 from app.core.events import EventBus
 from app.core.metrics_history import MetricsHistory, WindowType
 from app.core.models import ActionRequest, ActionResult, CapabilitiesResponse
+from app.core.ttl_cache import TTLCache
 from app.modules.base import AgentModule
 from app.modules.connections_mod import (
     autowire_targets,
@@ -53,6 +54,8 @@ from app.modules.diagnostics_mod import DiagnosticsModule
 from app.modules.docker_mod import DockerModule
 from app.modules.downloads_mod import DownloadsModule
 from app.modules.storage_mod import StorageModule
+from app.modules.technitium_mod import TechnitiumService
+from app.modules.technitium_router import create_technitium_router
 
 settings = get_settings()
 agent_db = AgentDB(settings.db_path)
@@ -66,6 +69,7 @@ storage_mod = StorageModule(settings)
 downloads_mod = DownloadsModule(settings)
 diagnostics_mod = DiagnosticsModule(settings, db=agent_db)
 custom_mod = CustomServicesModule(settings)
+technitium_service = TechnitiumService(settings, db=agent_db)
 
 MODULES: dict[str, AgentModule] = {
     docker_mod.id: docker_mod,
@@ -76,8 +80,20 @@ MODULES: dict[str, AgentModule] = {
 }
 
 
-def _system_metrics() -> dict[str, Any]:
-    cpu_pct = round(psutil.cpu_percent(interval=0.25), 1)
+_api_cache = TTLCache()
+_cpu_primed = False
+
+
+def _system_metrics(*, non_blocking: bool = True) -> dict[str, Any]:
+    global _cpu_primed
+    cached = _api_cache.get_fresh("system_metrics", 3.0)
+    if cached is not None:
+        return cached
+    if non_blocking and _cpu_primed:
+        cpu_pct = round(psutil.cpu_percent(interval=None), 1)
+    else:
+        cpu_pct = round(psutil.cpu_percent(interval=0.15), 1)
+        _cpu_primed = True
     cores = psutil.cpu_count(logical=True) or 1
     try:
         l1, l5, l15 = os.getloadavg()
@@ -85,7 +101,7 @@ def _system_metrics() -> dict[str, Any]:
     except (AttributeError, OSError):
         load_avg = []
     vm = psutil.virtual_memory()
-    return {
+    res = {
         "cpu": {
             "percent": cpu_pct,
             "cores": cores,
@@ -98,6 +114,8 @@ def _system_metrics() -> dict[str, Any]:
             "percent": round(vm.percent, 1),
         },
     }
+    _api_cache.set("system_metrics", res)
+    return res
 
 
 def _top_host_processes(total_mem_bytes: int, cores: int) -> list[dict[str, Any]]:
@@ -199,6 +217,25 @@ async def _telemetry_loop() -> None:
         await asyncio.sleep(settings.ws_poll_interval)
 
 
+async def _cache_warmer_loop() -> None:
+    """Keep Docker container stats, drives, and diagnostic checks warm in the background
+    so Dashboard, Apps, and Containers endpoints return cached snapshots in <50ms."""
+    while True:
+        try:
+            await asyncio.gather(
+                asyncio.to_thread(_system_metrics),
+                asyncio.to_thread(docker_mod.list_containers, True, force_refresh=True),
+                asyncio.to_thread(storage_mod.get_drives, force_refresh=True),
+                diagnostics_mod.run_checks(force_refresh=True),
+                return_exceptions=True,
+            )
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            pass
+        await asyncio.sleep(10.0)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     persisted_ap = agent_db.get_kv("auto_pair")
@@ -229,12 +266,14 @@ async def lifespan(_: FastAPI):
     event_bus.record("agent.started", {"message": f"Agent '{settings.server_name}' started", "ok": True})
     task = asyncio.create_task(_telemetry_loop())
     sampler_task = asyncio.create_task(_history_sampler_loop())
+    warmer_task = asyncio.create_task(_cache_warmer_loop())
     try:
         yield
     finally:
         task.cancel()
         sampler_task.cancel()
-        for t in (task, sampler_task):
+        warmer_task.cancel()
+        for t in (task, sampler_task, warmer_task):
             try:
                 await t
             except asyncio.CancelledError:
@@ -305,6 +344,9 @@ app.add_middleware(
 )
 # Registered after CORSMiddleware so it wraps preflight OPTIONS responses on the way out.
 app.add_middleware(_PrivateNetworkAccessMiddleware)
+
+# Technitium DNS Server modular router
+app.include_router(create_technitium_router(technitium_service, event_bus=event_bus))
 
 
 def _is_https_request(request: Request) -> bool:
@@ -564,17 +606,28 @@ async def auth_delete_user(user_id: str, acting: dict[str, Any] = Depends(requir
 
 @app.get("/api/capabilities", response_model=CapabilitiesResponse, dependencies=[Depends(require_auth)])
 async def capabilities(cfg: Settings = Depends(get_settings)) -> CapabilitiesResponse:
-    items = [await mod.capability() for mod in MODULES.values()]
-    return CapabilitiesResponse(server_name=cfg.server_name, modules=items)
+    cached = _api_cache.get_fresh("capabilities", 10.0)
+    if cached is not None:
+        return cached
+    items = list(await asyncio.gather(*(mod.capability() for mod in MODULES.values())))
+    res = CapabilitiesResponse(server_name=cfg.server_name, modules=items)
+    _api_cache.set("capabilities", res)
+    return res
 
 
 @app.get("/api/overview", dependencies=[Depends(require_auth)])
 async def overview(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+    async def _safe_checks():
+        try:
+            return await asyncio.wait_for(diagnostics_mod.run_checks(), timeout=4.0)
+        except Exception:
+            return []
+
     sys_metrics, containers, drives, checks = await asyncio.gather(
         asyncio.to_thread(_system_metrics),
         asyncio.to_thread(docker_mod.list_containers, False),
         asyncio.to_thread(storage_mod.get_drives),
-        diagnostics_mod.run_checks(),
+        _safe_checks(),
     )
     running = sum(1 for c in containers if c.state == "running")
     healthy_containers = sum(1 for c in containers if c.state == "running" and c.healthy)
@@ -1061,6 +1114,14 @@ async def dispatch_action(
     if not mod:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown module: {module}")
     result = await mod.perform_action(action, body.payload)
+    if module == "docker":
+        docker_mod.invalidate_cache()
+        diagnostics_mod.invalidate_cache()
+        _api_cache.invalidate("capabilities")
+    elif module == "diagnostics":
+        diagnostics_mod.invalidate_cache()
+    elif module == "storage":
+        storage_mod.invalidate_cache()
     await event_bus.broadcast("module.action", result.model_dump())
     return result
 

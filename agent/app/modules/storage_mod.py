@@ -16,6 +16,7 @@ import psutil
 
 from app.core.config import create_docker_client
 from app.core.models import ActionResult, CapabilityItem, DriveInfo, FileEntry, FolderBreakdown
+from app.core.ttl_cache import TTLCache
 from app.modules.base import AgentModule
 from app.modules.docker_mod import DockerModule
 from app.modules.media_matcher import (
@@ -98,6 +99,15 @@ class StorageModule(AgentModule):
     name = "Storage & File Map"
     description = "Drive capacity, folder breakdown, file explorer, and container mounts."
 
+    _DRIVES_CACHE_TTL_SEC = 10.0
+
+    def __init__(self, settings: Any) -> None:
+        super().__init__(settings)
+        self._drives_cache = TTLCache()
+
+    def invalidate_cache(self) -> None:
+        self._drives_cache.clear()
+
     def _allowed_roots(self) -> list[Path]:
         roots: list[Path] = []
         raw_candidates = [
@@ -139,7 +149,11 @@ class StorageModule(AgentModule):
             details={"roots": roots},
         )
 
-    def get_drives(self) -> list[DriveInfo]:
+    def get_drives(self, *, force_refresh: bool = False) -> list[DriveInfo]:
+        if not force_refresh:
+            cached = self._drives_cache.get_fresh("drives", self._DRIVES_CACHE_TTL_SEC)
+            if cached is not None:
+                return cached
         seen_devices: set[str] = set()
         drives: list[DriveInfo] = []
         for part in psutil.disk_partitions(all=False):
@@ -161,6 +175,7 @@ class StorageModule(AgentModule):
                     percent=round(usage.percent, 1),
                 )
             )
+        self._drives_cache.set("drives", drives)
         return drives
 
     def get_folder_breakdown(self, docker_mod: DockerModule | None = None) -> list[FolderBreakdown]:

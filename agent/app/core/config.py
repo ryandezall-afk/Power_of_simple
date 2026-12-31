@@ -152,6 +152,11 @@ class Settings(BaseSettings):
     gluetun_api_key: str | None = None
     diagnostic_targets: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
+    # Technitium DNS Server (v15+ REST API)
+    technitium_url: str = "http://localhost:5380"
+    technitium_api_token: str | None = None
+    technitium_default_node: str | None = None
+
     # Custom services YAML path
     custom_services_path: str = "/config/custom_services.yaml"
 
@@ -253,6 +258,27 @@ def get_settings() -> Settings:
             cfg.enable_legacy_auth = True
         elif raw_legacy in {"0", "false", "no", "off"}:
             cfg.enable_legacy_auth = False
+
+    # Support unprefixed TECHNITIUM_* env vars in addition to POS_TECHNITIUM_*
+    if "POS_TECHNITIUM_URL" not in os.environ:
+        unprefixed_tech_url = os.getenv("TECHNITIUM_URL", "").strip()
+        if unprefixed_tech_url:
+            cfg.technitium_url = unprefixed_tech_url
+    cfg.technitium_url = (cfg.technitium_url or "http://localhost:5380").strip().rstrip("/") or "http://localhost:5380"
+
+    if not cfg.technitium_api_token:
+        unprefixed_tech_token = os.getenv("TECHNITIUM_API_TOKEN", "").strip()
+        if unprefixed_tech_token:
+            cfg.technitium_api_token = unprefixed_tech_token
+    if cfg.technitium_api_token is not None:
+        cfg.technitium_api_token = cfg.technitium_api_token.strip() or None
+
+    if not cfg.technitium_default_node:
+        unprefixed_tech_node = os.getenv("TECHNITIUM_DEFAULT_NODE", "").strip()
+        if unprefixed_tech_node:
+            cfg.technitium_default_node = unprefixed_tech_node
+    if cfg.technitium_default_node is not None:
+        cfg.technitium_default_node = cfg.technitium_default_node.strip() or None
 
     return cfg
 

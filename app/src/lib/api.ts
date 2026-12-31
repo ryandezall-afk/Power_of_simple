@@ -30,6 +30,10 @@ import type {
   SecurityOverviewResponse,
   ServerProfile,
   ServiceConnectionsResponse,
+  TechnitiumApiEnvelope,
+  TechnitiumConfig,
+  TechnitiumPreflight,
+  TechnitiumStatusResponse,
   ToolDashboardData,
   ToolSettingsResponse,
   ToolSystemResponse,
@@ -750,5 +754,484 @@ export class AgentClient {
 
   eventsWebSocketAuthToken(): string {
     return getCachedEcosystemAccessToken() || this.apiKey;
+  }
+
+  // ============================================================================
+  // Technitium DNS Server API
+  // ============================================================================
+
+  private technitiumQuery(params?: Record<string, string | number | boolean | undefined | null>): string {
+    if (!params) return '';
+    const sp = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== null && String(v) !== '') {
+        sp.set(k, String(v));
+      }
+    }
+    const qs = sp.toString();
+    return qs ? `?${qs}` : '';
+  }
+
+  technitiumStatus(node?: string): Promise<TechnitiumStatusResponse> {
+    return this.request(`/api/technitium/status${this.technitiumQuery({ node })}`);
+  }
+
+  technitiumPreflight(): Promise<TechnitiumPreflight> {
+    return this.request('/api/technitium/preflight');
+  }
+
+  technitiumGetConfig(): Promise<{ ok: boolean } & TechnitiumConfig> {
+    return this.request('/api/technitium/config');
+  }
+
+  technitiumUpdateConfig(payload: {
+    url?: string;
+    api_token?: string;
+    clear_token?: boolean;
+    default_node?: string;
+  }): Promise<{ ok: boolean } & TechnitiumConfig> {
+    return this.request('/api/technitium/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  technitiumLifecycle(
+    action: 'start' | 'stop' | 'restart' | 'deploy',
+    payload?: Record<string, unknown>
+  ): Promise<TechnitiumApiEnvelope<Record<string, unknown>> & { message?: string }> {
+    return this.request(`/api/technitium/lifecycle/${encodeURIComponent(action)}`, {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+      timeoutMs: LONG_OPERATION_TIMEOUT_MS,
+    });
+  }
+
+  technitiumStats(params?: {
+    type?: string;
+    utc?: boolean;
+    start?: string;
+    end?: string;
+    node?: string;
+  }): Promise<TechnitiumApiEnvelope<Record<string, unknown>>> {
+    return this.request(`/api/technitium/dashboard/stats${this.technitiumQuery(params)}`);
+  }
+
+  technitiumTopStats(params?: {
+    type?: string;
+    statsType?: string;
+    limit?: number;
+    node?: string;
+  }): Promise<TechnitiumApiEnvelope<Record<string, unknown>>> {
+    return this.request(`/api/technitium/dashboard/top${this.technitiumQuery(params)}`);
+  }
+
+  technitiumMetrics(type = 'LastDay', node?: string): Promise<TechnitiumApiEnvelope<Record<string, unknown>>> {
+    return this.request(`/api/technitium/dashboard/metrics${this.technitiumQuery({ type, node })}`);
+  }
+
+  technitiumToggleBlocking(enable: boolean, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/blocking/toggle${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify({ enable }),
+    });
+  }
+
+  technitiumPauseBlocking(minutes: number, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/blocking/pause${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify({ minutes }),
+    });
+  }
+
+  technitiumForceUpdateBlockLists(node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/blocking/force-update${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      timeoutMs: 35_000,
+    });
+  }
+
+  technitiumUpdateBlockingLists(
+    payload: Record<string, unknown>,
+    node?: string
+  ): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/blocking/lists${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  technitiumListAllowed(domain = '', node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/allowed${this.technitiumQuery({ domain, node })}`);
+  }
+
+  technitiumAddAllowed(domain: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/allowed/add${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify({ domain }),
+    });
+  }
+
+  technitiumDeleteAllowed(domain: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/allowed/delete${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify({ domain }),
+    });
+  }
+
+  technitiumFlushAllowed(node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/allowed/flush${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+    });
+  }
+
+  technitiumListBlocked(domain = '', node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/blocked${this.technitiumQuery({ domain, node })}`);
+  }
+
+  technitiumAddBlocked(domain: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/blocked/add${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify({ domain }),
+    });
+  }
+
+  technitiumDeleteBlocked(domain: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/blocked/delete${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify({ domain }),
+    });
+  }
+
+  technitiumFlushBlocked(node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/blocked/flush${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+    });
+  }
+
+  technitiumListZones(node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/zones${this.technitiumQuery({ node })}`);
+  }
+
+  technitiumCreateZone(payload: Record<string, unknown>, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/zones${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  technitiumDeleteZone(zone: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/zones/${encodeURIComponent(zone)}${this.technitiumQuery({ node })}`, {
+      method: 'DELETE',
+    });
+  }
+
+  technitiumSetZoneEnabled(zone: string, enable: boolean, node?: string): Promise<TechnitiumApiEnvelope> {
+    const seg = enable ? 'enable' : 'disable';
+    return this.request(`/api/technitium/zones/${encodeURIComponent(zone)}/${seg}${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+    });
+  }
+
+  technitiumGetZoneRecords(zone: string, domain?: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(
+      `/api/technitium/zones/${encodeURIComponent(zone)}/records${this.technitiumQuery({ domain, listZone: true, node })}`
+    );
+  }
+
+  technitiumAddZoneRecord(
+    zone: string,
+    payload: Record<string, unknown>,
+    node?: string
+  ): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/zones/${encodeURIComponent(zone)}/records${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  technitiumUpdateZoneRecord(
+    zone: string,
+    payload: Record<string, unknown>,
+    node?: string
+  ): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/zones/${encodeURIComponent(zone)}/records${this.technitiumQuery({ node })}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  technitiumDeleteZoneRecord(
+    zone: string,
+    payload: Record<string, unknown>,
+    node?: string
+  ): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/zones/${encodeURIComponent(zone)}/records${this.technitiumQuery({ node })}`, {
+      method: 'DELETE',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  technitiumZoneDnssecProperties(zone: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(
+      `/api/technitium/zones/${encodeURIComponent(zone)}/dnssec/properties${this.technitiumQuery({ node })}`
+    );
+  }
+
+  technitiumZoneDnssecSign(
+    zone: string,
+    payload: Record<string, unknown> = {},
+    node?: string
+  ): Promise<TechnitiumApiEnvelope> {
+    return this.request(
+      `/api/technitium/zones/${encodeURIComponent(zone)}/dnssec/sign${this.technitiumQuery({ node })}`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    );
+  }
+
+  technitiumZoneDnssecUnsign(zone: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(
+      `/api/technitium/zones/${encodeURIComponent(zone)}/dnssec/unsign${this.technitiumQuery({ node })}`,
+      { method: 'POST' }
+    );
+  }
+
+  technitiumImportZone(zone: string, content: string, overwrite = false, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/zones/${encodeURIComponent(zone)}/import${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify({ content, overwrite }),
+    });
+  }
+
+  technitiumListCache(domain = '', node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/cache${this.technitiumQuery({ domain, node })}`);
+  }
+
+  technitiumDeleteCacheEntry(domain: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/cache/delete${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify({ domain }),
+    });
+  }
+
+  technitiumFlushCache(node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/cache/flush${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+    });
+  }
+
+  technitiumListLogFiles(node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/logs/files${this.technitiumQuery({ node })}`);
+  }
+
+  technitiumQueryLogs(
+    params?: Record<string, string | number | boolean | undefined | null>
+  ): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/logs/query${this.technitiumQuery(params)}`);
+  }
+
+  technitiumGetSettings(node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/settings${this.technitiumQuery({ node })}`);
+  }
+
+  technitiumSaveSettings(payload: Record<string, unknown>, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/settings${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async technitiumDownloadBlob(path: string): Promise<{ ok: boolean; blob?: Blob; filename?: string; error?: string }> {
+    const headers = new Headers();
+    const ecosystemToken = getCachedEcosystemAccessToken();
+    if (ecosystemToken) {
+      headers.set('Authorization', `Bearer ${ecosystemToken}`);
+    } else if (this.apiKey) {
+      headers.set('Authorization', `Bearer ${this.apiKey}`);
+    }
+    const sessionToken = readSessionToken(this.baseUrl);
+    if (sessionToken) {
+      headers.set('X-Session-Token', sessionToken);
+    }
+    const resp = await fetchWithTimeout(`${this.baseUrl}${path}`, { credentials: 'same-origin', headers }, 60_000);
+    const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+    if (ctype.includes('application/json')) {
+      const json = (await resp.json()) as { ok?: boolean; error?: string };
+      if (json.ok === false) {
+        return { ok: false, error: json.error || 'Download failed.' };
+      }
+    }
+    if (!resp.ok) {
+      return { ok: false, error: `HTTP ${resp.status}: ${resp.statusText}` };
+    }
+    const cd = resp.headers.get('content-disposition') || '';
+    const match = cd.match(/filename="?([^";]+)"?/i);
+    return { ok: true, blob: await resp.blob(), filename: match?.[1] };
+  }
+
+  async technitiumRestoreBackup(file: File, node?: string): Promise<TechnitiumApiEnvelope> {
+    const form = new FormData();
+    form.append('file', file);
+    const headers = new Headers();
+    const ecosystemToken = getCachedEcosystemAccessToken();
+    if (ecosystemToken) {
+      headers.set('Authorization', `Bearer ${ecosystemToken}`);
+    } else if (this.apiKey) {
+      headers.set('Authorization', `Bearer ${this.apiKey}`);
+    }
+    const sessionToken = readSessionToken(this.baseUrl);
+    if (sessionToken) {
+      headers.set('X-Session-Token', sessionToken);
+    }
+    const resp = await fetchWithTimeout(
+      `${this.baseUrl}/api/technitium/settings/restore${this.technitiumQuery({ node })}`,
+      { method: 'POST', credentials: 'same-origin', headers, body: form },
+      60_000
+    );
+    return (await resp.json()) as TechnitiumApiEnvelope;
+  }
+
+  technitiumListApps(node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/apps${this.technitiumQuery({ node })}`);
+  }
+
+  technitiumListStoreApps(node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/apps/store${this.technitiumQuery({ node })}`);
+  }
+
+  technitiumInstallApp(name: string, url: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/apps/install${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify({ name, url }),
+      timeoutMs: 60_000,
+    });
+  }
+
+  technitiumUpdateApp(name: string, url: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/apps/update${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify({ name, url }),
+      timeoutMs: 60_000,
+    });
+  }
+
+  technitiumUninstallApp(name: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/apps/uninstall${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    });
+  }
+
+  technitiumGetAppConfig(name: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/apps/config${this.technitiumQuery({ name, node })}`);
+  }
+
+  technitiumSaveAppConfig(name: string, config: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/apps/config${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify({ name, config }),
+    });
+  }
+
+  technitiumListLoggers(node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/apps/loggers${this.technitiumQuery({ node })}`);
+  }
+
+  technitiumListDhcpScopes(node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/dhcp/scopes${this.technitiumQuery({ node })}`);
+  }
+
+  technitiumSaveDhcpScope(payload: Record<string, unknown>, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/dhcp/scopes${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  technitiumSetDhcpScopeEnabled(name: string, enable: boolean, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(
+      `/api/technitium/dhcp/scopes/${encodeURIComponent(name)}/${enable ? 'enable' : 'disable'}${this.technitiumQuery({ node })}`,
+      { method: 'POST' }
+    );
+  }
+
+  technitiumDeleteDhcpScope(name: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/dhcp/scopes/${encodeURIComponent(name)}${this.technitiumQuery({ node })}`, {
+      method: 'DELETE',
+    });
+  }
+
+  technitiumListDhcpLeases(node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/dhcp/leases${this.technitiumQuery({ node })}`);
+  }
+
+  technitiumLeaseAction(
+    action: 'remove' | 'convert-to-reserved' | 'convert-to-dynamic',
+    payload: { scope: string; hardwareAddress?: string; clientIdentifier?: string },
+    node?: string
+  ): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/dhcp/leases/${action}${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  technitiumResolveDns(payload: {
+    server?: string;
+    domain: string;
+    type?: string;
+    protocol?: string;
+    dnssec?: boolean;
+    eDnsClientSubnet?: string;
+    node?: string;
+  }): Promise<TechnitiumApiEnvelope> {
+    const { node, ...rest } = payload;
+    return this.request(`/api/technitium/dns-client/resolve${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify(rest),
+    });
+  }
+
+  technitiumAdminUsers(node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/admin/users${this.technitiumQuery({ node })}`);
+  }
+
+  technitiumAdminCreateUser(payload: Record<string, unknown>, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/admin/users${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  technitiumAdminDeleteUser(username: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/admin/users/${encodeURIComponent(username)}${this.technitiumQuery({ node })}`, {
+      method: 'DELETE',
+    });
+  }
+
+  technitiumAdminSessions(node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/admin/sessions${this.technitiumQuery({ node })}`);
+  }
+
+  technitiumAdminDeleteSession(partialToken: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/admin/sessions/delete${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify({ partialToken }),
+    });
+  }
+
+  technitiumAdminCreateToken(user: string, tokenName: string, node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/admin/tokens/create${this.technitiumQuery({ node })}`, {
+      method: 'POST',
+      body: JSON.stringify({ user, tokenName }),
+    });
+  }
+
+  technitiumCheckUpdate(node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/user/check-update${this.technitiumQuery({ node })}`);
+  }
+
+  technitiumClusterState(node?: string): Promise<TechnitiumApiEnvelope> {
+    return this.request(`/api/technitium/admin/cluster${this.technitiumQuery({ node })}`);
   }
 }

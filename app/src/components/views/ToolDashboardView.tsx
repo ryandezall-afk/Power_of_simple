@@ -1290,6 +1290,145 @@ export function ToolDashboardView({
               </div>
             )}
 
+            {/* Live Sports Control Plane: M3U URLs, Jellyfin Wiring & /healthz Diagnostics */}
+            {data.adapter === 'live-sports' && data.live_sports && (() => {
+              const ls = data.live_sports;
+              const fallbackBase = browserUrl ? browserUrl.replace(/\/+$/, '') : '';
+              const resolvedPlaylistUrl = ls.playlist_url || (fallbackBase ? `${fallbackBase}/playlist.m3u` : '');
+              const resolvedStremioUrl = ls.stremio_manifest_url || (fallbackBase ? `${fallbackBase}/manifest.json` : '');
+              const hz = ls.healthz;
+              const dl = hz?.daddylive;
+              const sourceEntries = Object.entries(hz?.sources ?? {});
+
+              return (
+                <div className="space-y-4">
+                  {/* Playlist & Jellyfin M3U Wiring */}
+                  <div className="glass-panel space-y-3 rounded-2xl p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Link2 className="h-4 w-4 text-[#8B5CF6] dark:text-[#00F0FF]" />
+                        <h3 className="text-sm font-bold text-ng-primary">M3U Playlist &amp; Player Endpoints</h3>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="glass-well rounded-full px-2.5 py-0.5 font-mono text-ng-secondary">
+                          {ls.vpn_routed ? `VPN: ${ls.gluetun_name || 'Gluetun'}` : 'Direct'}
+                        </span>
+                        <span className="glass-well rounded-full px-2.5 py-0.5 font-mono text-ng-secondary">
+                          Port {ls.host_port}→{ls.container_port}
+                        </span>
+                        <span className="glass-well rounded-full px-2.5 py-0.5 font-mono text-ng-secondary">
+                          Scan {ls.check_interval}s
+                        </span>
+                      </div>
+                    </div>
+
+                    {[
+                      { key: 'ls-m3u', label: 'Jellyfin / IPTV M3U Playlist URL', value: resolvedPlaylistUrl },
+                      { key: 'ls-stremio', label: 'Stremio Addon Manifest URL', value: resolvedStremioUrl },
+                    ]
+                      .filter((row) => row.value)
+                      .map((row) => (
+                        <div key={row.key} className="glass-well flex flex-wrap items-center justify-between gap-2 rounded-xl p-3">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[11px] font-medium text-ng-muted">{row.label}</p>
+                            <p className="break-all font-mono text-xs text-ng-primary">{row.value}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => copyLink(row.key, row.value)}
+                            className="btn-glass inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold"
+                          >
+                            {copiedLink === row.key ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                            {copiedLink === row.key ? 'Copied' : 'Copy'}
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+
+                  {/* /healthz Diagnostics */}
+                  {hz && (
+                    <div className="glass-panel space-y-3 rounded-2xl p-5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <ShieldCheck className="h-4 w-4 text-[#8B5CF6] dark:text-[#00F0FF]" />
+                          <h3 className="text-sm font-bold text-ng-primary">Live /healthz Diagnostics</h3>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 font-semibold ${
+                              ls.daddylive_disabled_gracefully
+                                ? 'bg-slate-500/15 text-ng-secondary'
+                                : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                            }`}
+                          >
+                            DaddyLive: {ls.daddylive_disabled_gracefully ? 'Disabled (no DL_TURNSTILE_URL)' : (ls.daddylive_label || dl?.mode || 'Active')}
+                          </span>
+                          {typeof hz.last_scan_duration === 'number' && (
+                            <span className="glass-well rounded-full px-2.5 py-0.5 font-mono text-ng-secondary">
+                              Last scan: {hz.last_scan_duration}s
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {!ls.daddylive_disabled_gracefully && dl && (
+                        <div className="glass-well flex flex-wrap gap-x-4 gap-y-1 rounded-xl px-3.5 py-2.5 font-mono text-[11px] text-ng-secondary">
+                          <span>Tickets: <strong className="text-ng-primary">{dl.tickets ?? 0}</strong></span>
+                          <span>Starts/10m: <strong className="text-ng-primary">{dl.starts_in_window ?? 0}</strong></span>
+                          <span>Offline: <strong className="text-ng-primary">{dl.offline ?? 0}</strong></span>
+                          <span>Refusals: <strong className="text-ng-primary">{dl.redeem_refusals ?? 0}</strong></span>
+                          {(dl.cooldown_for ?? 0) > 0 && (
+                            <span className="text-amber-500">Cooldown: {dl.cooldown_for}s</span>
+                          )}
+                          {(dl.edge_rest_in ?? 0) > 0 && (
+                            <span className="text-amber-500">Edge rest: {dl.edge_rest_in}s</span>
+                          )}
+                        </div>
+                      )}
+
+                      {sourceEntries.length > 0 && (
+                        <div className="glass-well divide-y divide-ng overflow-hidden rounded-xl">
+                          {sourceEntries.map(([srcName, src]) => {
+                            const isGracefulDl = srcName === 'daddylive' && ls.daddylive_disabled_gracefully;
+                            const badgeText = isGracefulDl
+                              ? 'Disabled'
+                              : src.broken
+                                ? 'Degraded'
+                                : src.dead_reason
+                                  ? 'Unavailable'
+                                  : src.status || 'Healthy';
+                            const badgeCls = isGracefulDl
+                              ? 'bg-slate-500/15 text-ng-muted'
+                              : src.broken || src.dead_reason
+                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                                : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300';
+                            return (
+                              <div key={srcName} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
+                                <div className="min-w-0 flex-1">
+                                  <p className="font-mono font-semibold text-ng-primary">{srcName}</p>
+                                  <p className="truncate text-[11px] text-ng-muted">
+                                    {src.alive ?? 0}/{src.channels ?? 0} alive
+                                    {src.catalog_stale ? ' · catalog stale' : ''}
+                                    {src.retry_in ? ` · retry in ${src.retry_in}s` : ''}
+                                    {!isGracefulDl && (src.last_error || src.dead_reason)
+                                      ? ` · ${src.last_error || src.dead_reason}`
+                                      : ''}
+                                  </p>
+                                </div>
+                                <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badgeCls}`}>
+                                  {badgeText}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             {data.settings && data.settings.length > 0 && (
               <form
                 onSubmit={handleSaveSettings}

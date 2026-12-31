@@ -53,6 +53,7 @@ const TOOL_PRESETS: ToolPreset[] = [
   { id: 'prowlarr', name: 'Prowlarr', category: 'Indexers', description: 'Indexer manager', port: 9696, internal_url: 'http://prowlarr:9696' },
   { id: 'seerr', name: 'Seerr', category: 'Media', description: 'Media request manager', port: 5055, internal_url: 'http://seerr:5055' },
   { id: 'dispatcharr', name: 'Dispatcharr', category: 'Live TV', description: 'Live TV & IPTV hub', port: 9191, internal_url: 'http://dispatcharr:9191' },
+  { id: 'live-sports', name: 'Live Sports', category: 'Live TV', description: 'Multi-source live sports M3U & HLS proxy', port: 8765, internal_url: '' },
   { id: 'jellyball', name: 'Jellyball', category: 'Live TV', description: 'Live sports tuner', port: 8000, internal_url: 'http://gluetun:8000' },
   { id: 'portainer', name: 'Portainer', category: 'System', description: 'Docker web manager', port: 9000, internal_url: 'http://portainer:9000' },
   { id: 'homarr', name: 'Homarr', category: 'Dashboard', description: 'Service dashboard', port: 7575, internal_url: 'http://homarr:7575' },
@@ -447,6 +448,7 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
     devices?: string;
     command?: string;
     useGpu?: boolean;
+    routeViaVpn?: boolean;
   }
 
   const DEPLOY_TEMPLATES: DeployTemplate[] = [
@@ -532,6 +534,16 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
       env: 'TZ=America/Edmonton',
     },
     // Media & *arr Stack
+    {
+      label: 'Live Sports (M3U & HLS Proxy)',
+      name: 'live-sports',
+      image: 'ghcr.io/yowmamasita/live-sports:latest',
+      hostPort: '8765',
+      containerPort: '8765',
+      volumes: '/data/configs/live-sports:/data',
+      env: 'STATE_FILE=/data/state.json\nDL_STARTS_PER_WINDOW=4',
+      routeViaVpn: true,
+    },
     {
       label: 'Jellyfin (Media Server)',
       name: 'jellyfin',
@@ -1191,6 +1203,22 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
     [containers]
   );
 
+  const detectedGluetun = useMemo(
+    () =>
+      containers.find(
+        (c) =>
+          c.image.toLowerCase().includes('gluetun') ||
+          c.name.toLowerCase().includes('gluetun')
+      ) ?? null,
+    [containers]
+  );
+
+  const gluetunHasDeployPort = useMemo(() => {
+    const hp = depHostPort.trim();
+    if (!detectedGluetun || !hp || !/^\d+$/.test(hp)) return false;
+    return (detectedGluetun.ports ?? []).some((p) => p.startsWith(`${hp}->`) || p === hp);
+  }, [detectedGluetun, depHostPort]);
+
   const availableDeployTemplates = useMemo(
     () => {
       const notInstalled = DEPLOY_TEMPLATES.filter((t) => !installedContainerNames.has(t.name.toLowerCase()));
@@ -1222,13 +1250,20 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
     setDepHostPort(tpl.hostPort);
     setDepContainerPort(tpl.containerPort);
     setDepVolumesText(applyStorageRootsToVolumes(tpl.volumes, storagePaths));
-    setDepEnvText(tpl.env);
+    let resolvedEnv = tpl.env;
+    if (tpl.name === 'live-sports') {
+      const port = tpl.hostPort || '8765';
+      const dynamicBase = `BASE_URL=http://${serverHost}:${port}`;
+      resolvedEnv = resolvedEnv ? `${dynamicBase}\n${resolvedEnv}` : dynamicBase;
+    }
+    setDepEnvText(resolvedEnv);
     setDepExtraPortsText(tpl.extraPorts ?? '');
     setDepNetworkMode(tpl.networkMode ?? '');
     setDepCapAddText(tpl.capAdd ?? '');
     setDepDevicesText(tpl.devices ?? '');
     setDepCommand(tpl.command ?? '');
     setDepUseGpu(Boolean(tpl.useGpu));
+    setDepRouteVpn(Boolean(tpl.routeViaVpn));
     if (tpl.extraPorts || tpl.networkMode || tpl.capAdd || tpl.devices || tpl.command || tpl.useGpu) {
       setDepAdvancedOpen(true);
     }
@@ -1317,6 +1352,7 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
         ports,
         bind_localhost: depBindLocalhost,
         route_via_vpn: depRouteVpn,
+        base_url_host: serverHost,
         network_mode: depNetworkMode.trim() || null,
         cap_add: capAdd,
         devices,
@@ -2182,12 +2218,33 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="mb-1 block font-medium text-ng-secondary">
-                      Host Port {depRouteVpn ? '(auto-exposed on Gluetun)' : '(optional)'}
+                      Host Port {depRouteVpn ? `(auto-exposed on ${detectedGluetun?.name ?? 'Gluetun'})` : '(optional)'}
                     </label>
                     <input
                       type="number"
                       value={depHostPort}
-                      onChange={(e) => setDepHostPort(e.target.value)}
+                      onChange={(e) => {
+                        const nextPort = e.target.value;
+                        setDepHostPort(nextPort);
+                        if (
+                          (depName.trim().toLowerCase().includes('live-sports') ||
+                            depImage.trim().toLowerCase().includes('live-sports')) &&
+                          /^\d+$/.test(nextPort.trim())
+                        ) {
+                          setDepEnvText((prev) => {
+                            const lines = prev.split('\n');
+                            const idx = lines.findIndex((l) => l.trim().startsWith('BASE_URL='));
+                            if (idx >= 0) {
+                              const cur = lines[idx].trim().slice('BASE_URL='.length);
+                              if (cur.startsWith(`http://${serverHost}:`) || !cur) {
+                                lines[idx] = `BASE_URL=http://${serverHost}:${nextPort.trim()}`;
+                                return lines.join('\n');
+                              }
+                            }
+                            return prev;
+                          });
+                        }
+                      }}
                       placeholder="8222"
                       className="glass-input w-full rounded-xl px-3 py-2 font-mono"
                     />
@@ -2209,7 +2266,11 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
                 {[
                   { label: 'Tailscale-Only (127.0.0.1)', checked: depBindLocalhost, set: setDepBindLocalhost },
                   { label: 'Auto-Enable Tailscale HTTPS', checked: depAutoHttps, set: setDepAutoHttps },
-                  { label: 'Route through ProtonVPN (Gluetun)', checked: depRouteVpn, set: setDepRouteVpn },
+                  {
+                    label: `Route through ProtonVPN (${detectedGluetun ? detectedGluetun.name : 'Gluetun'})`,
+                    checked: depRouteVpn,
+                    set: setDepRouteVpn,
+                  },
                   { label: 'Save to docker-compose.yml', checked: depSaveCompose, set: setDepSaveCompose },
                 ].map((opt) => (
                   <button
@@ -2225,6 +2286,26 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0 }: 
                   </button>
                 ))}
               </div>
+
+              {depRouteVpn && (!detectedGluetun || detectedGluetun.state !== 'running') && (
+                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-[11px] text-amber-700 dark:text-amber-300">
+                  <span className="font-semibold">Gluetun not ready:</span>{' '}
+                  {!detectedGluetun
+                    ? 'No Gluetun VPN container is deployed yet. Deploy Gluetun first or toggle VPN routing off to deploy in Direct mode.'
+                    : `Detected VPN container "${detectedGluetun.name}" is currently ${detectedGluetun.state}. Start it first or switch to Direct mode.`}
+                </div>
+              )}
+
+              {depRouteVpn && detectedGluetun && detectedGluetun.state === 'running' && depHostPort.trim() && !gluetunHasDeployPort && (
+                <div className="rounded-xl border border-[#8B5CF6]/35 bg-[#8B5CF6]/10 px-3 py-2.5 text-[11px] text-ng-secondary">
+                  <span className="font-semibold text-ng-primary">Gluetun port wiring:</span>{' '}
+                  Port <code className="font-mono">{depHostPort.trim()}:{depContainerPort.trim() || depHostPort.trim()}</code> is not yet published on{' '}
+                  <code className="font-mono">{detectedGluetun.name}</code>. Deploying will move this port mapping onto{' '}
+                  <code className="font-mono">{detectedGluetun.name}</code> and write{' '}
+                  <code className="font-mono">network_mode: service:{detectedGluetun.name}</code> with{' '}
+                  <code className="font-mono">depends_on: service_healthy</code>.
+                </div>
+              )}
 
               <div>
                 <label className="mb-1 block font-medium text-ng-secondary">

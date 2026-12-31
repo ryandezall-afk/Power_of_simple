@@ -362,6 +362,78 @@ export interface ToolSystemResponse {
   actions: Array<{ id: string; label: string }>;
 }
 
+export interface LiveSportsHealthzSource {
+  channels?: number;
+  alive?: number;
+  listed?: number;
+  status?: string;
+  broken?: boolean;
+  dead_reason?: string | null;
+  zero_scans?: number;
+  last_error?: string | null;
+  catalog_stale?: boolean;
+  catalog_attempts?: number;
+  catalog_successes?: number;
+  catalog_failures?: number;
+  last_catalog_outcome?: string | null;
+  retry_in?: number;
+  last_alive_at?: number | null;
+}
+
+export interface LiveSportsHealthzData {
+  ok?: boolean;
+  alive?: number;
+  channels?: number;
+  uptime?: number;
+  last_scan_duration?: number;
+  degraded?: string[];
+  catalog?: {
+    restored?: boolean;
+    restored_at?: number | null;
+    refresh_due?: boolean;
+    sources?: number;
+  };
+  recovery?: Record<string, unknown>;
+  daddylive?: {
+    base?: string;
+    embed?: string;
+    scheme?: string;
+    cooldown_for?: number;
+    conn_failures?: number;
+    cached_embed_paths?: number;
+    dead_embed_hosts?: number;
+    scan_cursor?: number;
+    edge?: string;
+    disabled?: string | null;
+    tickets?: number;
+    solver_retry_in?: number;
+    redeem_refusals?: number;
+    edge_rest_in?: number;
+    mode?: string;
+    starts_in_window?: number;
+    offline?: number;
+  };
+  sources?: Record<string, LiveSportsHealthzSource>;
+}
+
+export interface LiveSportsDashboardInfo {
+  reachable: boolean;
+  http_status?: number | null;
+  internal_url?: string | null;
+  base_url: string;
+  playlist_url: string;
+  stremio_manifest_url: string;
+  vpn_routed: boolean;
+  gluetun_name?: string | null;
+  host_port: number;
+  container_port: number;
+  check_interval: number;
+  daddylive_label?: string;
+  daddylive_disabled_gracefully: boolean;
+  real_degraded?: string[];
+  healthz: LiveSportsHealthzData | null;
+}
+
 export interface ToolDashboardData {
   id: string;
   name: string;
@@ -378,6 +450,7 @@ export interface ToolDashboardData {
     actions: { id: string; label: string }[];
   }[];
   settings?: ToolSettingField[];
+  live_sports?: LiveSportsDashboardInfo;
 }
 
 export interface SecurityOverviewResponse {

@@ -23,6 +23,119 @@ HOST_SERVER_DIR = Path("/host_server")
 HOST_SERVER_REAL_PREFIX = os.environ.get("POS_HOST_SERVER_PATH", "/srv/server").rstrip("/")
 
 
+def is_gluetun_container(container: Any) -> bool:
+    """Return True if a Docker container is a Gluetun VPN container (by image or name)."""
+    name = str(getattr(container, "name", "") or "").lower()
+    attrs = getattr(container, "attrs", None) or {}
+    cfg_image = str((attrs.get("Config") or {}).get("Image") or "").lower()
+    tags = []
+    try:
+        tags = [str(t).lower() for t in (container.image.tags or [])]
+    except Exception:
+        tags = []
+    if "gluetun" in cfg_image or any("gluetun" in t for t in tags):
+        return True
+    return "gluetun" in name
+
+
+def find_gluetun_container(client: docker.DockerClient, containers: list[Any] | None = None) -> Any | None:
+    """Dynamically locate the deployed Gluetun VPN container without hardcoding its name."""
+    all_c = containers if containers is not None else client.containers.list(all=True)
+    matches = [c for c in all_c if is_gluetun_container(c)]
+    if not matches:
+        return None
+    # Prefer running containers, then exact name 'gluetun' if present
+    matches.sort(key=lambda c: (c.status != "running", str(c.name or "").lower() != "gluetun", str(c.name or "").lower()))
+    return matches[0]
+
+
+def get_compose_service_name(container: Any, compose_path: Path | None = None) -> str:
+    """Resolve the Docker Compose service name for a container dynamically."""
+    attrs = getattr(container, "attrs", None) or {}
+    labels = (attrs.get("Config") or {}).get("Labels") or {}
+    label_svc = str(labels.get("com.docker.compose.service") or "").strip()
+    if label_svc:
+        return label_svc
+    cpath = compose_path or (HOST_SERVER_DIR / "docker-compose.yml")
+    cname = str(getattr(container, "name", "") or "").strip()
+    if cpath.exists():
+        try:
+            parsed = yaml.safe_load(cpath.read_text(encoding="utf-8")) or {}
+            services = parsed.get("services") or {}
+            if isinstance(services, dict):
+                if cname in services:
+                    return cname
+                for svc_name, svc_def in services.items():
+                    if isinstance(svc_def, dict) and str(svc_def.get("container_name") or "").strip() == cname:
+                        return str(svc_name)
+                if is_gluetun_container(container):
+                    for svc_name, svc_def in services.items():
+                        if isinstance(svc_def, dict) and "gluetun" in str(svc_def.get("image") or "").lower():
+                            return str(svc_name)
+        except Exception:
+            pass
+    return cname
+
+
+def detect_container_port(container: Any, default_port: int | None = None) -> int | None:
+    """Detect a container's listening port from CLI --port, ExposedPorts, or PortBindings."""
+    attrs = getattr(container, "attrs", None) or {}
+    cfg = attrs.get("Config") or {}
+    cmd = cfg.get("Cmd") or []
+    if isinstance(cmd, list):
+        for idx, tok in enumerate(cmd):
+            t = str(tok)
+            if t == "--port" and idx + 1 < len(cmd) and str(cmd[idx + 1]).isdigit():
+                return int(cmd[idx + 1])
+            if t.startswith("--port=") and t.split("=", 1)[1].isdigit():
+                return int(t.split("=", 1)[1])
+    exposed = list((cfg.get("ExposedPorts") or {}).keys())
+    for ep in exposed:
+        num = str(ep).split("/", 1)[0]
+        if num.isdigit():
+            return int(num)
+    pb = ((attrs.get("HostConfig") or {}).get("PortBindings") or {})
+    for ep in pb.keys():
+        num = str(ep).split("/", 1)[0]
+        if num.isdigit():
+            return int(num)
+    return default_port
+
+
+def resolve_mapped_host_port(container: Any, container_port: int | None = None) -> int | None:
+    """Resolve the host port bound to container_port (or first bound port) on a container."""
+    attrs = getattr(container, "attrs", None) or {}
+    pb = (attrs.get("HostConfig") or {}).get("PortBindings") or {}
+    if container_port is not None:
+        for key in (f"{container_port}/tcp", f"{container_port}/udp"):
+            bindings = pb.get(key)
+            if isinstance(bindings, list) and bindings:
+                hp = str((bindings[0] or {}).get("HostPort") or "").strip()
+                if hp.isdigit():
+                    return int(hp)
+    for bindings in pb.values():
+        if isinstance(bindings, list) and bindings:
+            hp = str((bindings[0] or {}).get("HostPort") or "").strip()
+            if hp.isdigit():
+                return int(hp)
+    return None
+
+
+def _detect_host_lan_ip() -> str | None:
+    """Best-effort detection of a non-loopback LAN IP from the host/container route."""
+    import socket
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127.") and not ip.startswith("172."):
+                return ip
+    except Exception:
+        pass
+    return None
+
+
 def _calc_cpu_percent(stats: dict[str, Any]) -> float | None:
     """Return container CPU usage as a percentage of total host CPU capacity (0-100%)."""
     try:
@@ -123,8 +236,17 @@ class DockerModule(AgentModule):
         result: list[ContainerInfo] = []
         try:
             containers = client.containers.list(all=True)
-            gluetun_ids = {c.id for c in containers if c.name == "gluetun"}
-            gluetun_short_ids = {c.short_id for c in containers if c.name == "gluetun"}
+            gluetun_containers = [c for c in containers if is_gluetun_container(c)]
+            gluetun_refs: set[str] = set()
+            for gc in gluetun_containers:
+                gluetun_refs.add(f"container:{gc.id}")
+                gluetun_refs.add(f"container:{gc.short_id}")
+                gluetun_refs.add(f"container:{gc.name}")
+                gluetun_refs.add(f"service:{gc.name}")
+                svc_n = get_compose_service_name(gc)
+                if svc_n:
+                    gluetun_refs.add(f"service:{svc_n}")
+                    gluetun_refs.add(f"container:{svc_n}")
 
             def _fetch_stats(container: Any) -> tuple[float | None, float | None, float | None]:
                 if not include_stats or container.status != "running":
@@ -181,9 +303,8 @@ class DockerModule(AgentModule):
                 restart_pol = (host_cfg.get("RestartPolicy") or {}).get("Name") or None
                 net_mode = host_cfg.get("NetworkMode") or None
                 is_vpn_routed = bool(
-                    c.name == "gluetun"
-                    or net_mode == "service:gluetun"
-                    or (net_mode and any(net_mode == f"container:{gid}" for gid in gluetun_ids | gluetun_short_ids))
+                    is_gluetun_container(c)
+                    or (net_mode and net_mode in gluetun_refs)
                 )
                 env_list = (attrs.get("Config") or {}).get("Env") or []
                 restart_count = int(attrs.get("RestartCount") or 0)
@@ -278,8 +399,9 @@ class DockerModule(AgentModule):
         network_mode: str | None = None,
         cap_add: list[str] | None = None,
         devices: list[str] | None = None,
-        command: str | None = None,
+        command: str | list[str] | None = None,
         use_gpu: bool = False,
+        gluetun_service_name: str | None = None,
     ) -> bool:
         compose_path = HOST_SERVER_DIR / "docker-compose.yml"
         if not compose_path.exists():
@@ -296,7 +418,9 @@ class DockerModule(AgentModule):
             "restart": restart_policy or "unless-stopped",
         }
         if route_via_vpn:
-            svc_def["network_mode"] = "service:gluetun"
+            gt_svc = (gluetun_service_name or "").strip() or "gluetun"
+            svc_def["network_mode"] = f"service:{gt_svc}"
+            svc_def["depends_on"] = {gt_svc: {"condition": "service_healthy"}}
         elif network_mode:
             svc_def["network_mode"] = network_mode
         elif ports_list:
@@ -396,8 +520,17 @@ class DockerModule(AgentModule):
             attach_net: str | None = None
             gluetun_ports_added: list[str] = []
             gluetun_reattached: list[str] = []
+            gluetun_svc_name: str | None = None
             if route_via_vpn:
-                gluetun = client.containers.get("gluetun")
+                gluetun = find_gluetun_container(client)
+                if gluetun is None:
+                    return ActionResult(
+                        ok=False,
+                        module=self.id,
+                        action="create_container",
+                        message="No Gluetun VPN container found. Deploy Gluetun first before enabling VPN routing.",
+                    )
+                gluetun_svc_name = get_compose_service_name(gluetun)
                 if port_bindings:
                     gluetun, gluetun_ports_added, gluetun_reattached = self._ensure_gluetun_ports(
                         client,
@@ -406,6 +539,7 @@ class DockerModule(AgentModule):
                         exposed_ports=exposed_ports,
                         compose_ports=compose_ports,
                         save_to_compose=save_to_compose,
+                        gluetun_service_name=gluetun_svc_name,
                     )
                 network_mode = f"container:{gluetun.id}"
             elif raw_net_mode:
@@ -419,6 +553,26 @@ class DockerModule(AgentModule):
                         attach_net = nets[0]
                 except Exception:
                     attach_net = None
+
+            # Ensure live-sports always has an explicit BASE_URL (no trailing slash) so Docker's internal IP never leaks
+            is_live_sports = "live-sports" in name or "live-sports" in image.lower()
+            if is_live_sports:
+                has_base_url = any(e.startswith("BASE_URL=") and e.split("=", 1)[1].strip() for e in env)
+                if has_base_url:
+                    env = [
+                        f"BASE_URL={e.split('=', 1)[1].strip().rstrip('/')}" if e.startswith("BASE_URL=") else e
+                        for e in env
+                    ]
+                else:
+                    primary_hp = None
+                    if raw_ports and isinstance(raw_ports[0], dict):
+                        primary_hp = str(raw_ports[0].get("host_port") or raw_ports[0].get("container_port") or "").strip()
+                    primary_port = primary_hp if (primary_hp and primary_hp.isdigit()) else "8765"
+                    base_host = str(payload.get("base_url_host") or "").strip()
+                    if not base_host:
+                        base_host = _detect_host_lan_ip() or "localhost"
+                    env = [e for e in env if not e.startswith("BASE_URL=")]
+                    env.append(f"BASE_URL=http://{base_host}:{primary_port}")
 
             host_cfg_kwargs: dict[str, Any] = {
                 "binds": volumes or None,
@@ -480,6 +634,7 @@ class DockerModule(AgentModule):
                         devices=devices,
                         command=command,
                         use_gpu=use_gpu,
+                        gluetun_service_name=gluetun_svc_name,
                     )
                 except Exception as exc:
                     compose_saved = False
@@ -745,6 +900,10 @@ class DockerModule(AgentModule):
         env: list[str] | None = None,
         network_mode: str | None = None,
         clear_network_mode: bool = False,
+        depends_on: dict[str, Any] | None = None,
+        clear_depends_on: bool = False,
+        command: list[str] | str | None = None,
+        clear_command: bool = False,
     ) -> bool:
         compose_path = HOST_SERVER_DIR / "docker-compose.yml"
         if not compose_path.exists():
@@ -774,6 +933,20 @@ class DockerModule(AgentModule):
         elif clear_network_mode:
             if "network_mode" in target_svc:
                 target_svc.pop("network_mode", None)
+                changed = True
+        if depends_on is not None:
+            target_svc["depends_on"] = depends_on
+            changed = True
+        elif clear_depends_on:
+            if "depends_on" in target_svc:
+                target_svc.pop("depends_on", None)
+                changed = True
+        if command is not None:
+            target_svc["command"] = command
+            changed = True
+        elif clear_command:
+            if "command" in target_svc:
+                target_svc.pop("command", None)
                 changed = True
         if ports is not None and not (network_mode and network_mode.startswith(("service:", "container:"))):
             if ports:
@@ -812,8 +985,10 @@ class DockerModule(AgentModule):
         exposed_ports: list[str],
         compose_ports: list[str],
         save_to_compose: bool,
+        gluetun_service_name: str | None = None,
     ) -> tuple[Any, list[str], list[str]]:
         gluetun.reload()
+        gt_svc = (gluetun_service_name or "").strip() or get_compose_service_name(gluetun)
         attrs = gluetun.attrs or {}
         hc = attrs.get("HostConfig") or {}
         cfg = attrs.get("Config") or {}
@@ -822,9 +997,10 @@ class DockerModule(AgentModule):
 
         added_keys: list[str] = []
         for key, binding in port_bindings.items():
-            if key not in cur_pb:
-                bind_ip, host_port = binding
-                cur_pb[key] = [{"HostIp": str(bind_ip), "HostPort": str(host_port)}]
+            bind_ip, host_port = binding
+            desired = [{"HostIp": str(bind_ip), "HostPort": str(host_port)}]
+            if cur_pb.get(key) != desired:
+                cur_pb[key] = desired
                 added_keys.append(key)
             if key not in cur_ep:
                 cur_ep.append(key)
@@ -832,7 +1008,7 @@ class DockerModule(AgentModule):
         if not added_keys:
             if save_to_compose:
                 try:
-                    self._add_ports_to_compose_service("gluetun", compose_ports)
+                    self._add_ports_to_compose_service(gt_svc, compose_ports)
                 except Exception:
                     pass
             return gluetun, [], []
@@ -853,7 +1029,7 @@ class DockerModule(AgentModule):
                 pass
         if save_to_compose:
             try:
-                self._add_ports_to_compose_service("gluetun", compose_ports)
+                self._add_ports_to_compose_service(gt_svc, compose_ports)
             except Exception:
                 pass
         return new_gluetun, added_keys, reattached
@@ -868,6 +1044,8 @@ class DockerModule(AgentModule):
         new_port_bindings: dict[str, Any] | None = None,
         new_exposed_ports: list[str] | None = None,
         new_binds: list[str] | None = None,
+        new_command: list[str] | str | None = None,
+        clear_command: bool = False,
         force_start: bool | None = None,
     ) -> Any:
         """Atomically recreate a container preserving full HostConfig & all networks with rollback."""
@@ -921,7 +1099,7 @@ class DockerModule(AgentModule):
                 environment=effective_env,
                 ports=effective_exposed_ports or None,
                 volumes=list((cfg.get("Volumes") or {}).keys()) or None,
-                command=cfg.get("Cmd"),
+                command=(None if clear_command else (new_command if new_command is not None else cfg.get("Cmd"))),
                 entrypoint=cfg.get("Entrypoint"),
                 labels=cfg.get("Labels"),
                 host_config=recreate_hc,
@@ -1058,6 +1236,13 @@ class DockerModule(AgentModule):
                 raw_ports = payload.get("ports")
                 raw_env = payload.get("env")
                 raw_vpn = payload.get("route_via_vpn")
+                raw_command = payload.get("command")
+                clear_command_flag = bool(payload.get("clear_command", False))
+                new_command: list[str] | str | None = None
+                if isinstance(raw_command, list):
+                    new_command = [str(x) for x in raw_command if str(x).strip()]
+                elif isinstance(raw_command, str) and raw_command.strip():
+                    new_command = raw_command.strip()
 
                 new_binds: list[str] | None = None
                 if isinstance(raw_volumes, list):
@@ -1094,11 +1279,26 @@ class DockerModule(AgentModule):
                 new_net_mode: str | None = None
                 compose_net_mode: str | None = None
                 clear_compose_net_mode = False
+                compose_depends_on: dict[str, Any] | None = None
+                clear_compose_depends_on = False
                 gluetun_ports_added: list[str] = []
                 pre_stop_was_running: bool | None = None
 
+                cur_net_mode = str(((container.attrs or {}).get("HostConfig") or {}).get("NetworkMode") or "")
+                gluetun_c = find_gluetun_container(client)
+                currently_vpn = False
+                if gluetun_c is not None and not is_gluetun_container(container):
+                    gt_svc_cur = get_compose_service_name(gluetun_c)
+                    currently_vpn = cur_net_mode in (
+                        f"container:{gluetun_c.id}",
+                        f"container:{gluetun_c.short_id}",
+                        f"container:{gluetun_c.name}",
+                        f"service:{gluetun_c.name}",
+                        f"service:{gt_svc_cur}",
+                    )
+
                 if isinstance(raw_vpn, bool):
-                    if cname.lower() == "gluetun":
+                    if is_gluetun_container(container):
                         return ActionResult(
                             ok=False,
                             module=self.id,
@@ -1106,35 +1306,49 @@ class DockerModule(AgentModule):
                             message="Cannot route Gluetun through itself.",
                         )
                     if raw_vpn:
-                        try:
-                            gluetun = client.containers.get("gluetun")
-                        except NotFound:
+                        if gluetun_c is None:
                             return ActionResult(
                                 ok=False,
                                 module=self.id,
                                 action=action,
-                                message="Gluetun container not found. Deploy Gluetun first.",
+                                message="No Gluetun VPN container found. Deploy Gluetun first.",
                             )
-                        # Carry over existing container port bindings onto Gluetun so Web UIs remain reachable
-                        existing_pb = ((container.attrs or {}).get("HostConfig") or {}).get("PortBindings") or {}
+                        gluetun = gluetun_c
+                        gt_svc = get_compose_service_name(gluetun)
+                        # Carry over requested or existing container port bindings onto Gluetun so Web UIs remain reachable
                         carry_pb: dict[str, tuple[str, str]] = {}
                         carry_ep: list[str] = []
                         carry_compose: list[str] = []
-                        for pkey, bindings in existing_pb.items():
-                            if not bindings or not isinstance(bindings, list):
-                                continue
-                            first = bindings[0] or {}
-                            hp = str(first.get("HostPort") or "").strip()
-                            bip = str(first.get("HostIp") or "").strip()
-                            if not hp.isdigit():
-                                continue
-                            cp_str, _, proto_str = str(pkey).partition("/")
-                            proto_str = proto_str.lower() or "tcp"
-                            carry_pb[str(pkey)] = (bip, hp)
-                            carry_ep.append(str(pkey))
-                            suffix = "/udp" if proto_str == "udp" else ""
-                            prefix = f"{bip}:" if bip and bip != "0.0.0.0" else ""
-                            carry_compose.append(f"{prefix}{hp}:{cp_str}{suffix}")
+                        if new_pb:
+                            for pkey, bindings in new_pb.items():
+                                first = bindings[0] or {}
+                                hp = str(first.get("HostPort") or "").strip()
+                                bip = str(first.get("HostIp") or "").strip()
+                                if hp.isdigit():
+                                    cp_str, _, proto_str = str(pkey).partition("/")
+                                    proto_str = proto_str.lower() or "tcp"
+                                    carry_pb[str(pkey)] = (bip, hp)
+                                    carry_ep.append(str(pkey))
+                                    suffix = "/udp" if proto_str == "udp" else ""
+                                    prefix = f"{bip}:" if bip and bip != "0.0.0.0" else ""
+                                    carry_compose.append(f"{prefix}{hp}:{cp_str}{suffix}")
+                        else:
+                            existing_pb = ((container.attrs or {}).get("HostConfig") or {}).get("PortBindings") or {}
+                            for pkey, bindings in existing_pb.items():
+                                if not bindings or not isinstance(bindings, list):
+                                    continue
+                                first = bindings[0] or {}
+                                hp = str(first.get("HostPort") or "").strip()
+                                bip = str(first.get("HostIp") or "").strip()
+                                if not hp.isdigit():
+                                    continue
+                                cp_str, _, proto_str = str(pkey).partition("/")
+                                proto_str = proto_str.lower() or "tcp"
+                                carry_pb[str(pkey)] = (bip, hp)
+                                carry_ep.append(str(pkey))
+                                suffix = "/udp" if proto_str == "udp" else ""
+                                prefix = f"{bip}:" if bip and bip != "0.0.0.0" else ""
+                                carry_compose.append(f"{prefix}{hp}:{cp_str}{suffix}")
                         if carry_pb:
                             # Stop the target container first so its host ports are released before Gluetun binds them
                             pre_stop_was_running = container.status == "running"
@@ -1148,6 +1362,7 @@ class DockerModule(AgentModule):
                                     exposed_ports=carry_ep,
                                     compose_ports=carry_compose,
                                     save_to_compose=True,
+                                    gluetun_service_name=gt_svc,
                                 )
                             except Exception:
                                 if pre_stop_was_running:
@@ -1157,16 +1372,24 @@ class DockerModule(AgentModule):
                                         pass
                                 raise
                         new_net_mode = f"container:{gluetun.id}"
-                        compose_net_mode = "service:gluetun"
+                        compose_net_mode = f"service:{gt_svc}"
+                        compose_depends_on = {gt_svc: {"condition": "service_healthy"}}
                         new_pb = None
                         new_ep = None
                         compose_ports_sync = None
                     else:
                         # Restore container onto the default stack bridge network
                         stack_net = "bridge"
-                        for ref_name in ("gluetun", "power-of-simple-agent"):
+                        ref_candidates: list[Any] = []
+                        if gluetun_c is not None:
+                            ref_candidates.append(gluetun_c)
+                        for ref_name in ("power-of-simple-agent", "pos-agent"):
                             try:
-                                ref_c = client.containers.get(ref_name)
+                                ref_candidates.append(client.containers.get(ref_name))
+                            except Exception:
+                                continue
+                        for ref_c in ref_candidates:
+                            try:
                                 ref_nets = list(((ref_c.attrs or {}).get("NetworkSettings") or {}).get("Networks", {}).keys())
                                 non_default = [n for n in ref_nets if n not in ("bridge", "host", "none")]
                                 if non_default:
@@ -1176,6 +1399,39 @@ class DockerModule(AgentModule):
                                 continue
                         new_net_mode = stack_net
                         clear_compose_net_mode = True
+                        clear_compose_depends_on = True
+                elif currently_vpn and new_pb and gluetun_c is not None:
+                    # Container is already VPN-routed: move updated port bindings onto the Gluetun container
+                    gt_svc = get_compose_service_name(gluetun_c)
+                    carry_pb = {}
+                    carry_ep = []
+                    carry_compose = []
+                    for pkey, bindings in new_pb.items():
+                        first = bindings[0] or {}
+                        hp = str(first.get("HostPort") or "").strip()
+                        bip = str(first.get("HostIp") or "").strip()
+                        if hp.isdigit():
+                            cp_str, _, proto_str = str(pkey).partition("/")
+                            proto_str = proto_str.lower() or "tcp"
+                            carry_pb[str(pkey)] = (bip, hp)
+                            carry_ep.append(str(pkey))
+                            suffix = "/udp" if proto_str == "udp" else ""
+                            prefix = f"{bip}:" if bip and bip != "0.0.0.0" else ""
+                            carry_compose.append(f"{prefix}{hp}:{cp_str}{suffix}")
+                    if carry_pb:
+                        gluetun_c, gluetun_ports_added, _ = self._ensure_gluetun_ports(
+                            client,
+                            gluetun_c,
+                            port_bindings=carry_pb,
+                            exposed_ports=carry_ep,
+                            compose_ports=carry_compose,
+                            save_to_compose=True,
+                            gluetun_service_name=gt_svc,
+                        )
+                        new_net_mode = f"container:{gluetun_c.id}"
+                    new_pb = None
+                    new_ep = None
+                    compose_ports_sync = None
 
                 dependents = self._find_network_dependents(client, container)
                 new_c = self._recreate_container_with_overrides(
@@ -1186,6 +1442,8 @@ class DockerModule(AgentModule):
                     new_binds=new_binds,
                     new_port_bindings=new_pb,
                     new_exposed_ports=new_ep,
+                    new_command=new_command,
+                    clear_command=clear_command_flag,
                     force_start=pre_stop_was_running,
                 )
                 try:
@@ -1196,6 +1454,10 @@ class DockerModule(AgentModule):
                         env=new_env_list,
                         network_mode=compose_net_mode,
                         clear_network_mode=clear_compose_net_mode,
+                        depends_on=compose_depends_on,
+                        clear_depends_on=clear_compose_depends_on,
+                        command=new_command,
+                        clear_command=clear_command_flag,
                     )
                 except Exception:
                     pass

@@ -45,6 +45,7 @@ const SLUG_ALIASES: Record<string, string> = {
   sabnzbd: 'sabnzbd',
   beszel: 'beszel',
   dispatcharr: 'dispatcharr',
+  'live-sports': 'tvheadend',
   plex: 'plex',
   ollama: 'ollama',
   cloudflared: 'cloudflare',

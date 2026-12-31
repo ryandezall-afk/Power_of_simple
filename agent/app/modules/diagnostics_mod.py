@@ -109,10 +109,23 @@ class DiagnosticsModule(AgentModule):
 
         try:
             containers = client.containers.list(all=True)
-            gluetun_id = None
+            from app.modules.docker_mod import detect_container_port, get_compose_service_name, is_gluetun_container
+
+            gluetun_refs: set[str] = set()
+            gluetun_name: str | None = None
+            routed_port_owners: dict[str, str] = {}
             for c in containers:
-                if c.name == "gluetun":
+                if is_gluetun_container(c):
                     gluetun_id = c.id
+                    gluetun_name = c.name
+                    gt_svc = get_compose_service_name(c)
+                    gluetun_refs.update({
+                        f"container:{c.id}",
+                        f"container:{c.short_id}",
+                        f"container:{c.name}",
+                        f"service:{c.name}",
+                        f"service:{gt_svc}",
+                    })
                     attrs = c.attrs or {}
                     env_list = (attrs.get("Config") or {}).get("Env") or []
                     env_map: dict[str, str] = {}
@@ -140,23 +153,27 @@ class DiagnosticsModule(AgentModule):
                 attrs = c.attrs or {}
                 hc = attrs.get("HostConfig") or {}
                 nm = str(hc.get("NetworkMode") or "")
-                if nm == "service:gluetun" or (gluetun_id and nm == f"container:{gluetun_id}"):
+                if not is_gluetun_container(c) and nm in gluetun_refs:
                     proton["routed_containers"].append({"name": c.name, "state": c.status})
+                    c_port = detect_container_port(c)
+                    if c_port is not None:
+                        routed_port_owners[str(c_port)] = c.name
 
+            for c in containers:
+                attrs = c.attrs or {}
+                is_gt = is_gluetun_container(c)
                 ports_map = (attrs.get("NetworkSettings") or {}).get("Ports") or {}
                 for cport, bindings in ports_map.items():
                     if not bindings:
                         continue
+                    cport_num = str(cport).split("/", 1)[0]
                     for b in bindings:
                         host_ip = b.get("HostIp") or "0.0.0.0"
                         host_port = b.get("HostPort") or ""
                         if host_port:
                             label = c.name
-                            if c.name == "gluetun":
-                                if host_port == "8080":
-                                    label = "gluetun (qBittorrent)"
-                                elif host_port == "8000":
-                                    label = "gluetun (Jellyball)"
+                            if is_gt and cport_num in routed_port_owners:
+                                label = f"{c.name} ({routed_port_owners[cport_num]})"
                             exposed_ports.append(
                                 {
                                     "container": label,
@@ -164,7 +181,7 @@ class DiagnosticsModule(AgentModule):
                                     "host_ip": host_ip,
                                     "host_port": host_port,
                                     "container_port": cport,
-                                    "via_vpn": c.name == "gluetun",
+                                    "via_vpn": is_gt,
                                 }
                             )
             exposed_ports.sort(key=lambda x: (x["container"], int(x["host_port"]) if x["host_port"].isdigit() else 0))

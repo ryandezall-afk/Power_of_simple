@@ -113,6 +113,8 @@ def _resolve_adapter(svc: dict[str, Any]) -> str:
         return "qbittorrent"
     if "overseerr" in haystack or "jellyseerr" in haystack:
         return "seerr"
+    if "live-sports" in haystack or "live_sports" in haystack or "yowmamasita" in haystack:
+        return "live-sports"
     for candidate in (
         "jellyfin", "sonarr", "radarr", "prowlarr", "lidarr", "readarr",
         "bazarr", "sabnzbd", "qbittorrent", "deemix", "seerr", "homeassistant",
@@ -144,6 +146,8 @@ async def get_tool_dashboard(svc: dict[str, Any]) -> dict[str, Any]:
             return await _seerr_dashboard(svc, base, key)
         if adapter == "homeassistant":
             return await _ha_dashboard(svc, base, key)
+        if adapter == "live-sports":
+            return await _live_sports_dashboard(svc, base)
 
         return await _generic_dashboard(svc, base)
     except Exception as exc:
@@ -181,6 +185,8 @@ async def run_tool_adapter_action(
         return await _seerr_action(svc, base, key, action, payload)
     if adapter == "homeassistant":
         return await _ha_action(svc, base, key, action, payload)
+    if adapter == "live-sports":
+        return await _live_sports_action(svc, base, action, payload)
 
     return None
 
@@ -853,6 +859,425 @@ async def _ha_action(
             module="custom",
             action=action,
             message=f"Toggled {entity_id}." if r.status_code < 400 else f"HTTP {r.status_code}",
+        )
+
+
+# ---------------- LIVE SPORTS (yowmamasita/live-sports) ----------------
+def _resolve_live_sports_runtime(svc: dict[str, Any], fallback_base: str = "") -> dict[str, Any]:
+    """Dynamically inspect the deployed live-sports container and Gluetun state.
+
+    Zero hardcoded IPs, hostnames, ports, or Gluetun container names.
+    """
+    from app.core.config import create_docker_client, get_settings
+    from app.modules.docker_mod import (
+        detect_container_port,
+        find_gluetun_container,
+        get_compose_service_name,
+        resolve_mapped_host_port,
+    )
+
+    sid = str(svc.get("id") or "").strip().lower()
+    info: dict[str, Any] = {
+        "container_name": sid or "live-sports",
+        "container_found": False,
+        "vpn_routed": False,
+        "gluetun_name": None,
+        "gluetun_service_name": None,
+        "container_port": 8765,
+        "host_port": 8765,
+        "check_interval": 180,
+        "env": {},
+        "internal_candidates": [],
+        "base_url": "",
+    }
+
+    client = create_docker_client(get_settings(), timeout=4)
+    if client:
+        try:
+            all_c = client.containers.list(all=True)
+            target = None
+            for c in all_c:
+                if str(c.name or "").lower() == sid:
+                    target = c
+                    break
+            if target is None:
+                for c in all_c:
+                    img = str(((c.attrs or {}).get("Config") or {}).get("Image") or "").lower()
+                    if "live-sports" in str(c.name or "").lower() or "live-sports" in img:
+                        target = c
+                        break
+
+            gluetun = find_gluetun_container(client, all_c)
+            if gluetun is not None:
+                info["gluetun_name"] = gluetun.name
+                info["gluetun_service_name"] = get_compose_service_name(gluetun)
+
+            if target is not None:
+                info["container_found"] = True
+                info["container_name"] = target.name
+                attrs = target.attrs or {}
+                cfg = attrs.get("Config") or {}
+                hc = attrs.get("HostConfig") or {}
+                env_map: dict[str, str] = {}
+                for line in (cfg.get("Env") or []):
+                    if "=" in line:
+                        k, v = line.split("=", 1)
+                        env_map[k] = v
+                info["env"] = env_map
+
+                # Detect --check-interval from Cmd
+                cmd = cfg.get("Cmd") or []
+                if isinstance(cmd, list):
+                    for idx, tok in enumerate(cmd):
+                        t = str(tok)
+                        if t == "--check-interval" and idx + 1 < len(cmd) and str(cmd[idx + 1]).isdigit():
+                            info["check_interval"] = int(cmd[idx + 1])
+                        elif t.startswith("--check-interval=") and t.split("=", 1)[1].isdigit():
+                            info["check_interval"] = int(t.split("=", 1)[1])
+
+                c_port = detect_container_port(target, default_port=8765) or 8765
+                info["container_port"] = c_port
+
+                nm = str(hc.get("NetworkMode") or "")
+                vpn_routed = False
+                if gluetun is not None:
+                    gt_svc = info["gluetun_service_name"] or gluetun.name
+                    vpn_routed = nm in (
+                        f"container:{gluetun.id}",
+                        f"container:{gluetun.short_id}",
+                        f"container:{gluetun.name}",
+                        f"service:{gluetun.name}",
+                        f"service:{gt_svc}",
+                    )
+                info["vpn_routed"] = vpn_routed
+
+                if vpn_routed and gluetun is not None:
+                    hp = resolve_mapped_host_port(gluetun, c_port) or c_port
+                    info["host_port"] = hp
+                    info["internal_candidates"].append(f"http://{gluetun.name}:{c_port}")
+                    gt_svc = info["gluetun_service_name"]
+                    if gt_svc and gt_svc != gluetun.name:
+                        info["internal_candidates"].append(f"http://{gt_svc}:{c_port}")
+                    info["internal_candidates"].append(f"http://{_docker_gateway_ip()}:{hp}")
+                else:
+                    hp = resolve_mapped_host_port(target, c_port) or c_port
+                    info["host_port"] = hp
+                    info["internal_candidates"].append(f"http://{target.name}:{c_port}")
+                    info["internal_candidates"].append(f"http://{_docker_gateway_ip()}:{hp}")
+
+                env_base = str(env_map.get("BASE_URL") or "").strip().rstrip("/")
+                if env_base:
+                    info["base_url"] = env_base
+        except Exception:
+            pass
+        finally:
+            client.close()
+
+    if fallback_base:
+        fb = fallback_base.rstrip("/")
+        if fb not in info["internal_candidates"]:
+            info["internal_candidates"].append(fb)
+    if not info["base_url"]:
+        ext = str(svc.get("url") or "").strip().rstrip("/")
+        if ext:
+            info["base_url"] = ext
+    return info
+
+
+def _parse_m3u_channels(m3u_text: str) -> list[dict[str, str]]:
+    """Parse /playlist.m3u into read-only channel metadata without probing any streams."""
+    channels: list[dict[str, str]] = []
+    lines = [ln.strip() for ln in (m3u_text or "").splitlines() if ln.strip()]
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        if line.startswith("#EXTINF"):
+            attrs_part, _, display_name = line.partition(",")
+            name = display_name.strip() or "Unnamed Channel"
+            tvg_id = ""
+            group = "Uncategorized"
+            tvg_logo = ""
+            m_id = re.search(r'tvg-id="([^"]*)"', attrs_part)
+            if m_id:
+                tvg_id = m_id.group(1).strip()
+            m_grp = re.search(r'group-title="([^"]*)"', attrs_part)
+            if m_grp and m_grp.group(1).strip():
+                group = m_grp.group(1).strip()
+            m_logo = re.search(r'tvg-logo="([^"]*)"', attrs_part)
+            if m_logo:
+                tvg_logo = m_logo.group(1).strip()
+
+            stream_url = ""
+            j = idx + 1
+            while j < len(lines) and lines[j].startswith("#"):
+                j += 1
+            if j < len(lines):
+                stream_url = lines[j]
+                idx = j
+            rel_path = ""
+            if stream_url:
+                try:
+                    parsed = urlparse(stream_url)
+                    rel_path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+                except Exception:
+                    rel_path = ""
+            ch_id = tvg_id or rel_path.rsplit("/", 1)[-1] or f"ch-{len(channels)}"
+            channels.append(
+                {
+                    "id": ch_id,
+                    "name": name,
+                    "group": group,
+                    "tvg_logo": tvg_logo,
+                    "relative_path": rel_path,
+                }
+            )
+        idx += 1
+    return channels
+
+
+def _format_duration_short(seconds: int | float | None) -> str:
+    if seconds is None:
+        return "—"
+    secs = max(0, int(seconds))
+    days, rem = divmod(secs, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins, s = divmod(rem, 60)
+    if days > 0:
+        return f"{days}d {hours}h"
+    if hours > 0:
+        return f"{hours}h {mins}m"
+    if mins > 0:
+        return f"{mins}m {s}s"
+    return f"{s}s"
+
+
+async def _fetch_live_sports_endpoints(candidates: list[str]) -> tuple[str | None, dict[str, Any] | None, int | None, str]:
+    """Only poll /healthz and /playlist.m3u — NEVER probe /stream/* or DaddyLive channels."""
+    async with httpx.AsyncClient(timeout=6.0) as client:
+        for cand in candidates:
+            try:
+                hr = await client.get(f"{cand}/healthz")
+                # /healthz returns 200 when ok and 503 when degraded, both with valid JSON
+                if hr.status_code in (200, 503):
+                    try:
+                        healthz = hr.json()
+                    except Exception:
+                        healthz = None
+                    if isinstance(healthz, dict):
+                        m3u_text = ""
+                        try:
+                            pr = await client.get(f"{cand}/playlist.m3u")
+                            if pr.status_code == 200:
+                                m3u_text = pr.text
+                        except Exception:
+                            m3u_text = ""
+                        return cand, healthz, hr.status_code, m3u_text
+            except Exception:
+                continue
+    return None, None, None, ""
+
+
+async def _live_sports_dashboard(svc: dict[str, Any], base: str) -> dict[str, Any]:
+    rt = _resolve_live_sports_runtime(svc, base)
+    reachable_url, healthz, status_code, m3u_text = await _fetch_live_sports_endpoints(rt["internal_candidates"])
+
+    base_url = rt["base_url"]
+    playlist_url = f"{base_url}/playlist.m3u" if base_url else ""
+    stremio_url = f"{base_url}/manifest.json" if base_url else ""
+
+    if not healthz:
+        tried = ", ".join(rt["internal_candidates"]) or "(none)"
+        return {
+            "id": svc["id"],
+            "name": svc["name"],
+            "adapter": "live-sports",
+            "needs_api_key": False,
+            "message": f"Unable to reach Live Sports /healthz (tried: {tried}). Ensure the container is running and its port is mapped.",
+            "stats": [
+                {"label": "Status", "value": "Unreachable"},
+                {"label": "Routing", "value": f"VPN ({rt['gluetun_name']})" if rt["vpn_routed"] else "Direct"},
+            ],
+            "actions": [],
+            "items": [],
+            "settings": [],
+            "live_sports": {
+                "reachable": False,
+                "base_url": base_url,
+                "playlist_url": playlist_url,
+                "stremio_manifest_url": stremio_url,
+                "vpn_routed": rt["vpn_routed"],
+                "gluetun_name": rt["gluetun_name"],
+                "host_port": rt["host_port"],
+                "container_port": rt["container_port"],
+                "check_interval": rt["check_interval"],
+                "daddylive_disabled_gracefully": not bool(str(rt["env"].get("DL_TURNSTILE_URL") or "").strip()),
+                "healthz": None,
+            },
+        }
+
+    channels = _parse_m3u_channels(m3u_text)
+    dl = healthz.get("daddylive") if isinstance(healthz.get("daddylive"), dict) else {}
+    sources = healthz.get("sources") if isinstance(healthz.get("sources"), dict) else {}
+    degraded = healthz.get("degraded") if isinstance(healthz.get("degraded"), list) else []
+
+    dl_turnstile_set = bool(str(rt["env"].get("DL_TURNSTILE_URL") or "").strip())
+    dl_disabled_reason = str(dl.get("disabled") or "").strip()
+    dl_disabled_gracefully = (not dl_turnstile_set) or bool(dl_disabled_reason and "DL_TURNSTILE_URL" in dl_disabled_reason)
+
+    # Filter out daddylive from degraded if it is simply disabled due to no DL_TURNSTILE_URL
+    real_degraded = [s for s in degraded if not (s == "daddylive" and dl_disabled_gracefully)]
+    alive_count = int(healthz.get("alive") or 0)
+    total_channels = int(healthz.get("channels") or len(channels))
+    active_sources = sum(
+        1
+        for sname, sdata in sources.items()
+        if isinstance(sdata, dict)
+        and not sdata.get("dead_reason")
+        and not (sname == "daddylive" and dl_disabled_gracefully)
+    )
+
+    if dl_disabled_gracefully:
+        dl_label = "Disabled (optional)"
+    else:
+        dl_mode = str(dl.get("mode") or "off")
+        dl_tickets = int(dl.get("tickets") or 0)
+        dl_label = f"{dl_mode} ({dl_tickets} tickets)"
+
+    items = [
+        {
+            "id": ch["id"],
+            "title": ch["name"],
+            "subtitle": ch["group"],
+            "status": "Listed",
+            "actions": [],
+        }
+        for ch in channels
+    ]
+
+    msg = None
+    if real_degraded:
+        msg = f"Degraded source(s): {', '.join(real_degraded)}"
+    elif not base_url:
+        msg = "BASE_URL is not set on this container. Set BASE_URL in Settings so /playlist.m3u does not leak Docker's internal IP."
+
+    return {
+        "id": svc["id"],
+        "name": svc["name"],
+        "adapter": "live-sports",
+        "needs_api_key": False,
+        **({"message": msg} if msg else {}),
+        "stats": [
+            {"label": "Online Channels", "value": str(alive_count)},
+            {"label": "Total Listed", "value": str(len(channels) or total_channels)},
+            {"label": "Active Sources", "value": f"{active_sources}/{len(sources)}"},
+            {"label": "Uptime", "value": _format_duration_short(healthz.get("uptime"))},
+        ],
+        "actions": [
+            {"id": "register_jellyfin_tuner", "label": "Register M3U in Jellyfin"},
+        ],
+        "items": items,
+        "settings": [],
+        "live_sports": {
+            "reachable": True,
+            "http_status": status_code,
+            "internal_url": reachable_url,
+            "base_url": base_url,
+            "playlist_url": playlist_url,
+            "stremio_manifest_url": stremio_url,
+            "vpn_routed": rt["vpn_routed"],
+            "gluetun_name": rt["gluetun_name"],
+            "host_port": rt["host_port"],
+            "container_port": rt["container_port"],
+            "check_interval": rt["check_interval"],
+            "daddylive_label": dl_label,
+            "daddylive_disabled_gracefully": dl_disabled_gracefully,
+            "real_degraded": real_degraded,
+            "healthz": healthz,
+        },
+    }
+
+
+async def _live_sports_action(
+    svc: dict[str, Any], base: str, action: str, payload: dict[str, Any]
+) -> ActionResult | None:
+    if action != "register_jellyfin_tuner":
+        return None
+
+    from app.core.config import get_settings, load_custom_services
+
+    rt = _resolve_live_sports_runtime(svc, base)
+    playlist_url = str(payload.get("playlist_url") or "").strip()
+    if not playlist_url:
+        base_url = rt["base_url"]
+        if not base_url:
+            return ActionResult(
+                ok=False,
+                module="custom",
+                action=action,
+                message="BASE_URL is not configured on Live Sports yet. Set BASE_URL in Settings first.",
+            )
+        playlist_url = f"{base_url.rstrip('/')}/playlist.m3u"
+
+    # Dynamically locate Jellyfin service & API key
+    services = load_custom_services(get_settings().custom_services_path)
+    jf_svc = next((s for s in services if str(s.get("id", "")).lower() == "jellyfin"), {"id": "jellyfin", "name": "Jellyfin"})
+    jf_base = _base_url(jf_svc)
+    jf_key = _api_key(jf_svc)
+    if not jf_key:
+        return ActionResult(
+            ok=False,
+            module="custom",
+            action=action,
+            message="Jellyfin API key is not configured in Power of Simple. Add your Jellyfin API key first.",
+        )
+
+    headers = {"Authorization": f'MediaBrowser Token="{jf_key}"'}
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        # Check existing Live TV config to avoid duplicate M3U tuners
+        cfg_r = await client.get(f"{jf_base}/System/Configuration/livetv", headers=headers)
+        if cfg_r.status_code in (401, 403):
+            return ActionResult(
+                ok=False,
+                module="custom",
+                action=action,
+                message=f"Jellyfin rejected the API key (HTTP {cfg_r.status_code}).",
+            )
+        if cfg_r.status_code == 200:
+            existing_hosts = (cfg_r.json() or {}).get("TunerHosts") or []
+            for host in existing_hosts:
+                if str(host.get("Type") or "").lower() == "m3u" and str(host.get("Url") or "").strip() == playlist_url:
+                    return ActionResult(
+                        ok=True,
+                        module="custom",
+                        action=action,
+                        message=f"Live Sports M3U tuner ({playlist_url}) is already registered in Jellyfin.",
+                        data={"playlist_url": playlist_url, "already_registered": True},
+                    )
+
+        tuner_body = {
+            "Type": "m3u",
+            "Url": playlist_url,
+            "FriendlyName": svc.get("name") or "Live Sports",
+            "TunerCount": 0,
+            "AllowHWTranscoding": True,
+            "EnableStreamLooping": False,
+            "ImportFavoritesOnly": False,
+            "IgnoreDts": False,
+        }
+        post_r = await client.post(f"{jf_base}/LiveTv/TunerHosts", headers=headers, json=tuner_body)
+        if post_r.status_code < 400:
+            return ActionResult(
+                ok=True,
+                module="custom",
+                action=action,
+                message=f"Registered Live Sports M3U tuner in Jellyfin ({playlist_url}).",
+                data={"playlist_url": playlist_url, "registered": True},
+            )
+        return ActionResult(
+            ok=False,
+            module="custom",
+            action=action,
+            message=f"Jellyfin failed to register tuner (HTTP {post_r.status_code}): {post_r.text[:180]}",
         )
 
 

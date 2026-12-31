@@ -216,6 +216,8 @@ async def get_tool_settings(svc: dict[str, Any]) -> dict[str, Any]:
         res = await _tautulli_settings(base, key)
     elif adapter == "syncthing":
         res = await _syncthing_settings(base, key)
+    elif adapter == "live-sports":
+        res = await _live_sports_settings(svc, base)
     else:
         res = {"adapter": adapter, "service_id": sid, "sections": []}
 
@@ -271,6 +273,8 @@ async def save_tool_setting_section(
         return await _tautulli_save_section(base, key, section_id, values)
     if adapter == "syncthing":
         return await _syncthing_save_section(base, key, section_id, values)
+    if adapter == "live-sports":
+        return await _live_sports_save_section(svc, section_id, values)
 
     return {"ok": False, "message": f"Saving section '{section_id}' is not supported for {adapter}"}
 
@@ -358,6 +362,8 @@ async def get_tool_system(svc: dict[str, Any]) -> dict[str, Any]:
         return await _tautulli_system(sid, base, key)
     if adapter == "syncthing":
         return await _syncthing_system(sid, base, key)
+    if adapter == "live-sports":
+        return await _live_sports_system(svc, sid, base)
 
     return _docker_container_system(sid, adapter)
 
@@ -2953,6 +2959,263 @@ async def _flaresolverr_system(sid: str, base: str) -> dict[str, Any]:
     except Exception:
         pass
     return sys_data
+
+
+# ---------------- LIVE SPORTS SUITE ----------------
+
+
+async def _live_sports_settings(svc: dict[str, Any], base: str) -> dict[str, Any]:
+    from app.modules.tool_adapters import _resolve_live_sports_runtime
+
+    sid = str(svc.get("id") or "live-sports").lower()
+    rt = _resolve_live_sports_runtime(svc, base)
+    env = rt["env"]
+    gt_label = rt["gluetun_name"] or "Gluetun"
+
+    net_raw = {
+        "BASE_URL": str(env.get("BASE_URL") or "").strip().rstrip("/"),
+        "host_port": int(rt["host_port"]),
+        "container_port": int(rt["container_port"]),
+        "check_interval": int(rt["check_interval"]),
+        "route_via_vpn": bool(rt["vpn_routed"]),
+    }
+    net_sec = {
+        "id": "live_sports_network",
+        "label": "Server, Port & VPN",
+        "kind": "form",
+        "description": (
+            f"Container-level network settings for {rt['container_name']}. "
+            f"When VPN routing is enabled, port mapping is moved onto {gt_label} and Compose uses "
+            f"network_mode: service:{rt['gluetun_service_name'] or gt_label}."
+        ),
+        "fields": [
+            {
+                "key": "BASE_URL",
+                "label": "BASE_URL (no trailing slash)",
+                "type": "text",
+                "value": net_raw["BASE_URL"],
+                "help": "Explicit http://<host-or-tailscale>:<port> used inside /playlist.m3u so Docker's internal IP never leaks.",
+            },
+            {
+                "key": "host_port",
+                "label": f"Published Host Port (on {gt_label} if VPN enabled)",
+                "type": "number",
+                "value": net_raw["host_port"],
+                "help": "Port exposed to your LAN / Tailscale clients (default: 8765).",
+            },
+            {
+                "key": "container_port",
+                "label": "Container Listening Port (--port)",
+                "type": "number",
+                "value": net_raw["container_port"],
+                "help": "Internal port server.py binds to via --port (default: 8765).",
+            },
+            {
+                "key": "check_interval",
+                "label": "Health Check Interval (seconds, --check-interval)",
+                "type": "number",
+                "value": net_raw["check_interval"],
+                "help": "Seconds between ffprobe channel health scans (default: 180).",
+            },
+            {
+                "key": "route_via_vpn",
+                "label": (
+                    f"Route through ProtonVPN ({gt_label})"
+                    if rt["gluetun_name"]
+                    else "Route through ProtonVPN (Gluetun not detected)"
+                ),
+                "type": "boolean",
+                "value": net_raw["route_via_vpn"],
+                "help": (
+                    f"Uses network_mode: service:{rt['gluetun_service_name'] or gt_label} with depends_on: service_healthy."
+                    if rt["gluetun_name"]
+                    else "Deploy Gluetun first before enabling VPN routing."
+                ),
+            },
+        ],
+        "raw": net_raw,
+    }
+
+    dl_starts_raw = str(env.get("DL_STARTS_PER_WINDOW") or "4").strip()
+    dl_starts_num = int(dl_starts_raw) if dl_starts_raw.isdigit() else 4
+    sources_raw = {
+        "DL_TURNSTILE_URL": str(env.get("DL_TURNSTILE_URL") or "").strip(),
+        "DL_STARTS_PER_WINDOW": max(1, dl_starts_num),
+        "ALERT_WEBHOOK": str(env.get("ALERT_WEBHOOK") or "").strip(),
+        "STATE_FILE": str(env.get("STATE_FILE") or "/data/state.json").strip(),
+    }
+    sources_sec = {
+        "id": "live_sports_sources",
+        "label": "Sources, Rate Limits & Alerts",
+        "kind": "form",
+        "description": "Real environment variables supported by yowmamasita/live-sports. Leaving DL_TURNSTILE_URL blank gracefully disables DaddyLive while all other sources continue working.",
+        "fields": [
+            {
+                "key": "DL_TURNSTILE_URL",
+                "label": "DL_TURNSTILE_URL (Optional DaddyLive Solver)",
+                "type": "text",
+                "value": sources_raw["DL_TURNSTILE_URL"],
+                "help": "Leave blank to keep DaddyLive disabled without marking the container unhealthy.",
+            },
+            {
+                "key": "DL_STARTS_PER_WINDOW",
+                "label": "DL_STARTS_PER_WINDOW (per 10 min)",
+                "type": "number",
+                "value": sources_raw["DL_STARTS_PER_WINDOW"],
+                "help": "Max new DaddyLive channels started in a 10-minute window before returning 429 Retry-After (default: 4).",
+            },
+            {
+                "key": "ALERT_WEBHOOK",
+                "label": "ALERT_WEBHOOK (Optional)",
+                "type": "text",
+                "value": sources_raw["ALERT_WEBHOOK"],
+                "help": "Optional webhook URL that receives plain-text POST alerts when a source degrades.",
+            },
+            {
+                "key": "STATE_FILE",
+                "label": "STATE_FILE Path",
+                "type": "text",
+                "value": sources_raw["STATE_FILE"],
+                "help": "Persisted catalog & ticket state file inside the container (default: /data/state.json).",
+            },
+        ],
+        "raw": sources_raw,
+    }
+
+    return {
+        "adapter": "live-sports",
+        "service_id": sid,
+        "sections": [net_sec, sources_sec],
+    }
+
+
+async def _live_sports_save_section(
+    svc: dict[str, Any], section_id: str, values: dict[str, Any]
+) -> dict[str, Any]:
+    from app.modules.tool_adapters import _resolve_live_sports_runtime
+
+    sid = str(svc.get("id") or "live-sports").lower()
+    dm, c = _find_docker_container(sid)
+    if not c:
+        return {"ok": False, "message": f"Docker container for '{sid}' not found."}
+
+    rt = _resolve_live_sports_runtime(svc)
+    env_map = dict(rt["env"])
+
+    if section_id == "live_sports_network":
+        base_url = str(values.get("BASE_URL") or "").strip().rstrip("/")
+        if base_url:
+            env_map["BASE_URL"] = base_url
+        else:
+            env_map.pop("BASE_URL", None)
+
+        hp = int(values.get("host_port") or rt["host_port"] or 8765)
+        cp = int(values.get("container_port") or rt["container_port"] or 8765)
+        interval = max(30, int(values.get("check_interval") or rt["check_interval"] or 180))
+        route_via_vpn = bool(values.get("route_via_vpn", rt["vpn_routed"]))
+
+        if not (1 <= hp <= 65535) or not (1 <= cp <= 65535):
+            return {"ok": False, "message": "Ports must be between 1 and 65535."}
+
+        cmd_args: list[str] = []
+        if cp != 8765:
+            cmd_args.extend(["--port", str(cp)])
+        if interval != 180:
+            cmd_args.extend(["--check-interval", str(interval)])
+
+        payload: dict[str, Any] = {
+            "container_id": c.id,
+            "env": [f"{k}={v}" for k, v in env_map.items()],
+            "ports": [{"host_port": str(hp), "container_port": str(cp), "protocol": "tcp"}],
+            "route_via_vpn": route_via_vpn,
+        }
+        if cmd_args:
+            payload["command"] = cmd_args
+        else:
+            payload["clear_command"] = True
+
+        res = await dm.perform_action("update_config", payload)
+        return {"ok": res.ok, "message": res.message}
+
+    if section_id == "live_sports_sources":
+        for key in ("DL_TURNSTILE_URL", "ALERT_WEBHOOK"):
+            val = str(values.get(key) or "").strip()
+            if val:
+                env_map[key] = val
+            else:
+                env_map.pop(key, None)
+        dl_starts = max(1, int(values.get("DL_STARTS_PER_WINDOW") or 4))
+        env_map["DL_STARTS_PER_WINDOW"] = str(dl_starts)
+        state_file = str(values.get("STATE_FILE") or "/data/state.json").strip() or "/data/state.json"
+        env_map["STATE_FILE"] = state_file
+
+        res = await dm.perform_action(
+            "update_config",
+            {
+                "container_id": c.id,
+                "env": [f"{k}={v}" for k, v in env_map.items()],
+            },
+        )
+        return {"ok": res.ok, "message": res.message}
+
+    return {"ok": False, "message": f"Unsupported Live Sports settings section '{section_id}'."}
+
+
+async def _live_sports_system(svc: dict[str, Any], sid: str, base: str) -> dict[str, Any]:
+    from app.modules.tool_adapters import _fetch_live_sports_endpoints, _format_duration_short, _resolve_live_sports_runtime
+
+    base_sys = _docker_container_system(sid, "live-sports")
+    rt = _resolve_live_sports_runtime(svc, base)
+    reachable_url, healthz, status_code, _ = await _fetch_live_sports_endpoints(rt["internal_candidates"])
+
+    status_map = dict(base_sys.get("status") or {})
+    status_map["vpnRouted"] = f"Yes ({rt['gluetun_name']})" if rt["vpn_routed"] else "No (Direct)"
+    status_map["hostPort"] = rt["host_port"]
+    status_map["containerPort"] = rt["container_port"]
+    status_map["checkInterval"] = f"{rt['check_interval']}s"
+    if rt["base_url"]:
+        status_map["baseUrl"] = rt["base_url"]
+
+    health_items: list[dict[str, str]] = []
+    if healthz:
+        dl = healthz.get("daddylive") if isinstance(healthz.get("daddylive"), dict) else {}
+        sources = healthz.get("sources") if isinstance(healthz.get("sources"), dict) else {}
+        dl_disabled_reason = str(dl.get("disabled") or "").strip()
+        dl_disabled_gracefully = (not bool(str(rt["env"].get("DL_TURNSTILE_URL") or "").strip())) or (
+            bool(dl_disabled_reason and "DL_TURNSTILE_URL" in dl_disabled_reason)
+        )
+
+        status_map["healthzHttp"] = status_code
+        status_map["onlineChannels"] = healthz.get("alive", 0)
+        status_map["totalChannels"] = healthz.get("channels", 0)
+        status_map["serverUptime"] = _format_duration_short(healthz.get("uptime"))
+        status_map["lastScanDuration"] = f"{healthz.get('last_scan_duration', 0)}s"
+        status_map["daddyliveMode"] = "Disabled (no solver)" if dl_disabled_gracefully else str(dl.get("mode") or "off")
+        if reachable_url:
+            status_map["internalEndpoint"] = reachable_url
+
+        for sname, sdata in sources.items():
+            if not isinstance(sdata, dict):
+                continue
+            if sname == "daddylive" and dl_disabled_gracefully:
+                continue
+            if sdata.get("broken"):
+                err = sdata.get("last_error") or sdata.get("dead_reason") or "Source marked degraded"
+                health_items.append({"type": "warning", "source": sname, "message": str(err)})
+            elif sdata.get("dead_reason"):
+                health_items.append({"type": "warning", "source": sname, "message": str(sdata["dead_reason"])})
+    else:
+        health_items.append(
+            {
+                "type": "error",
+                "source": "live-sports",
+                "message": "Unable to reach /healthz endpoint.",
+            }
+        )
+
+    base_sys["status"] = status_map
+    base_sys["health"] = health_items
+    return base_sys
 
 
 # ---------------- UNIVERSAL DOCKER CONTAINER SUITE (FOR ALL CONTAINERS) ----------------

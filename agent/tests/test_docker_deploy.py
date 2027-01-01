@@ -277,6 +277,248 @@ class TestDockerDeploy(unittest.TestCase):
         self.assertEqual(compose["services"]["slskd"]["network_mode"], "service:gluetun")
         self.assertNotIn("ports", compose["services"]["slskd"])
 
+    def test_parse_port_mappings_ignores_bare_exposed_and_zero_entries_and_preserves_host_ip(self) -> None:
+        pb, ep, compose_ports = docker_mod.parse_port_mappings(
+            [
+                "443/tcp",
+                "80/tcp",
+                "67/udp",
+                "853/tcp",
+                "53/0",
+                "5380/0",
+                "0:53/tcp",
+                "53:0/tcp",
+                {"container_port": "443", "protocol": "tcp"},
+                {"host_port": "0", "container_port": "53", "protocol": "tcp"},
+                {"host_port": "53", "container_port": "53", "protocol": "0"},
+                "100.79.127.92:53:53/tcp",
+                "100.79.127.92:53:53/udp",
+                {"host_ip": "127.0.0.1", "host_port": "5380", "container_port": "5380", "protocol": "tcp"},
+            ]
+        )
+
+        self.assertEqual(
+            pb,
+            {
+                "53/tcp": [{"HostIp": "100.79.127.92", "HostPort": "53"}],
+                "53/udp": [{"HostIp": "100.79.127.92", "HostPort": "53"}],
+                "5380/tcp": [{"HostIp": "127.0.0.1", "HostPort": "5380"}],
+            },
+        )
+        self.assertEqual(ep, ["53/tcp", "53/udp", "5380/tcp"])
+        self.assertEqual(
+            compose_ports,
+            [
+                "100.79.127.92:53:53",
+                "100.79.127.92:53:53/udp",
+                "127.0.0.1:5380:5380",
+            ],
+        )
+
+    def test_update_config_replaces_port_bindings_drops_deleted_ports_and_preserves_host_ip(self) -> None:
+        import asyncio
+
+        (self.server_dir / "docker-compose.yml").write_text(
+            "services:\n"
+            "  technitium:\n"
+            "    image: technitium/dns-server:latest\n"
+            "    ports:\n"
+            "      - 443:443\n"
+            "      - 100.79.127.92:53:53\n"
+            "      - 100.79.127.92:53:53/udp\n",
+            encoding="utf-8",
+        )
+
+        client = MagicMock()
+        client.api.create_container.return_value = {"Id": "tech-new"}
+
+        tech_old = MagicMock()
+        tech_old.id = "tech-old"
+        tech_old.short_id = "tech-old"
+        tech_old.name = "technitium"
+        tech_old.status = "running"
+        tech_old.attrs = {
+            "Config": {
+                "Image": "technitium/dns-server:latest",
+                "Env": ["TZ=America/Edmonton"],
+                "ExposedPorts": {
+                    "443/tcp": {},
+                    "80/tcp": {},
+                    "53/0": {},
+                    "53/tcp": {},
+                    "53/udp": {},
+                    "5380/tcp": {},
+                },
+            },
+            "HostConfig": {
+                "PortBindings": {
+                    "443/tcp": [{"HostIp": "0.0.0.0", "HostPort": "443"}],
+                    "53/tcp": [{"HostIp": "100.79.127.92", "HostPort": "53"}],
+                    "53/udp": [{"HostIp": "100.79.127.92", "HostPort": "53"}],
+                },
+                "NetworkMode": "server_default",
+            },
+            "NetworkSettings": {"Networks": {"server_default": {}}},
+        }
+
+        tech_new = MagicMock()
+        tech_new.id = "tech-new"
+        tech_new.short_id = "tech-new"
+        tech_new.name = "technitium"
+        tech_new.status = "running"
+
+        def get_container(cid: str) -> MagicMock:
+            if cid == "tech-old":
+                return tech_old
+            if cid == "tech-new":
+                return tech_new
+            raise docker_mod.NotFound("not found")
+
+        client.containers.get.side_effect = get_container
+        client.containers.list.return_value = [tech_old]
+
+        with (
+            patch.object(self.mod, "_client", return_value=client),
+            patch.object(docker_mod, "HOST_SERVER_DIR", self.server_dir),
+        ):
+            res = asyncio.run(
+                self.mod.perform_action(
+                    "update_config",
+                    {
+                        "container_id": "tech-old",
+                        "ports": [
+                            "443/tcp",
+                            "80/tcp",
+                            "53/0",
+                            {"host_ip": "100.79.127.92", "host_port": "53", "container_port": "53", "protocol": "tcp"},
+                            {"host_ip": "100.79.127.92", "host_port": "53", "container_port": "53", "protocol": "udp"},
+                            {"host_ip": "127.0.0.1", "host_port": "5380", "container_port": "5380", "protocol": "tcp"},
+                        ],
+                    },
+                )
+            )
+
+        self.assertTrue(res.ok, res.message)
+        create_kwargs = client.api.create_container.call_args.kwargs
+        self.assertEqual(
+            create_kwargs["host_config"]["PortBindings"],
+            {
+                "53/tcp": [{"HostIp": "100.79.127.92", "HostPort": "53"}],
+                "53/udp": [{"HostIp": "100.79.127.92", "HostPort": "53"}],
+                "5380/tcp": [{"HostIp": "127.0.0.1", "HostPort": "5380"}],
+            },
+        )
+        self.assertNotIn("443/tcp", create_kwargs["host_config"]["PortBindings"])
+        self.assertEqual(create_kwargs["ports"], ["53/tcp", "53/udp", "5380/tcp"])
+
+        compose = yaml.safe_load((self.server_dir / "docker-compose.yml").read_text(encoding="utf-8"))
+        self.assertEqual(
+            compose["services"]["technitium"]["ports"],
+            [
+                "100.79.127.92:53:53",
+                "100.79.127.92:53:53/udp",
+                "127.0.0.1:5380:5380",
+            ],
+        )
+
+    def test_update_config_empty_ports_clears_all_port_bindings(self) -> None:
+        import asyncio
+
+        (self.server_dir / "docker-compose.yml").write_text(
+            "services:\n"
+            "  technitium:\n"
+            "    image: technitium/dns-server:latest\n"
+            "    ports:\n"
+            "      - 443:443\n",
+            encoding="utf-8",
+        )
+
+        client = MagicMock()
+        client.api.create_container.return_value = {"Id": "tech-new"}
+
+        tech_old = MagicMock()
+        tech_old.id = "tech-old"
+        tech_old.short_id = "tech-old"
+        tech_old.name = "technitium"
+        tech_old.status = "running"
+        tech_old.attrs = {
+            "Config": {"Image": "technitium/dns-server:latest", "Env": [], "ExposedPorts": {"443/tcp": {}}},
+            "HostConfig": {
+                "PortBindings": {"443/tcp": [{"HostIp": "0.0.0.0", "HostPort": "443"}]},
+                "NetworkMode": "server_default",
+            },
+            "NetworkSettings": {"Networks": {"server_default": {}}},
+        }
+        tech_new = MagicMock()
+        tech_new.id = "tech-new"
+        tech_new.short_id = "tech-new"
+        tech_new.name = "technitium"
+        tech_new.status = "running"
+
+        client.containers.get.side_effect = lambda cid: tech_old if cid == "tech-old" else (
+            tech_new if cid == "tech-new" else (_ for _ in ()).throw(docker_mod.NotFound("not found"))
+        )
+        client.containers.list.return_value = [tech_old]
+
+        with (
+            patch.object(self.mod, "_client", return_value=client),
+            patch.object(docker_mod, "HOST_SERVER_DIR", self.server_dir),
+        ):
+            res = asyncio.run(
+                self.mod.perform_action("update_config", {"container_id": "tech-old", "ports": []})
+            )
+
+        self.assertTrue(res.ok, res.message)
+        create_kwargs = client.api.create_container.call_args.kwargs
+        self.assertEqual(create_kwargs["host_config"]["PortBindings"], {})
+        self.assertIsNone(create_kwargs["ports"])
+
+        compose = yaml.safe_load((self.server_dir / "docker-compose.yml").read_text(encoding="utf-8"))
+        self.assertNotIn("ports", compose["services"]["technitium"])
+
+    def test_fetch_containers_preserves_host_ip_and_drops_invalid_zero_ports(self) -> None:
+        client = MagicMock()
+        c = MagicMock()
+        c.id = "tech-id"
+        c.short_id = "tech-id"
+        c.name = "technitium"
+        c.status = "running"
+        c.attrs = {
+            "State": {"Status": "running"},
+            "Config": {"Image": "technitium/dns-server:latest", "Env": []},
+            "HostConfig": {"NetworkMode": "server_default"},
+            "NetworkSettings": {
+                "Ports": {
+                    "443/tcp": None,
+                    "53/0": None,
+                    "53/tcp": [{"HostIp": "100.79.127.92", "HostPort": "53"}],
+                    "53/udp": [{"HostIp": "100.79.127.92", "HostPort": "53"}],
+                    "5380/tcp": [{"HostIp": "127.0.0.1", "HostPort": "5380"}],
+                    "8096/tcp": [
+                        {"HostIp": "0.0.0.0", "HostPort": "8096"},
+                        {"HostIp": "::", "HostPort": "8096"},
+                    ],
+                }
+            },
+            "Mounts": [],
+        }
+        client.containers.list.return_value = [c]
+
+        with patch.object(self.mod, "_client", return_value=client):
+            containers = self.mod._fetch_containers_uncached(include_stats=False)
+
+        self.assertEqual(len(containers), 1)
+        self.assertEqual(
+            containers[0].ports,
+            [
+                "100.79.127.92:53->53/tcp",
+                "100.79.127.92:53->53/udp",
+                "127.0.0.1:5380->5380/tcp",
+                "8096->8096/tcp",
+                "443/tcp",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

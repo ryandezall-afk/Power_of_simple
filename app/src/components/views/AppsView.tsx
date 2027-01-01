@@ -18,6 +18,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { formatMappedPortsForEditor, parsePortMappingsText } from '../../lib/ports';
 import type { AgentClient } from '../../lib/api';
 import { applyStorageRootsToVolumes, useStoragePaths } from '../../lib/storagePaths';
 import { useBackHandler, useEscapeKey } from '../../lib/useEscapeKey';
@@ -246,9 +247,9 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0, is
   const getContainerPorts = (c?: ContainerInfo): { hostPort?: number; containerPort?: number } => {
     if (!c?.ports?.length) return {};
     for (const p of c.ports) {
-      const arrowMatch = p.match(/^(\d+)->(\d+)/);
+      const arrowMatch = p.match(/^(?:([^:\s]+):)?(\d+)->(\d+)/);
       if (arrowMatch) {
-        return { hostPort: Number(arrowMatch[1]), containerPort: Number(arrowMatch[2]) };
+        return { hostPort: Number(arrowMatch[2]), containerPort: Number(arrowMatch[3]) };
       }
       const singleMatch = p.match(/^(\d+)/);
       if (singleMatch) {
@@ -1297,7 +1298,7 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0, is
   const gluetunHasDeployPort = useMemo(() => {
     const hp = depHostPort.trim();
     if (!detectedGluetun || !hp || !/^\d+$/.test(hp)) return false;
-    return (detectedGluetun.ports ?? []).some((p) => p.startsWith(`${hp}->`) || p === hp);
+    return (detectedGluetun.ports ?? []).some((p) => p.startsWith(`${hp}->`) || p.includes(`:${hp}->`) || p === hp);
   }, [detectedGluetun, depHostPort]);
 
   const availableDeployTemplates = useMemo(
@@ -1546,17 +1547,7 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0, is
         .map((m) => `${m.source}:${m.destination}${m.mode && m.mode !== 'rw' ? `:${m.mode}` : ''}`)
         .join('\n')
     );
-    setPortsText(
-      (c.ports ?? [])
-        .map((p) => {
-          const arrow = p.match(/^(\d+)->(\d+)(?:\/(tcp|udp))?/i);
-          if (arrow) {
-            return `${arrow[1]}:${arrow[2]}${arrow[3] && arrow[3].toLowerCase() === 'udp' ? '/udp' : ''}`;
-          }
-          return p;
-        })
-        .join('\n')
-    );
+    setPortsText(formatMappedPortsForEditor(c.ports));
   };
 
   const handleSaveMountsAndPorts = async (e: React.FormEvent) => {
@@ -1568,21 +1559,7 @@ export function AppsView({ client, serverUrl, onActionResult, refreshKey = 0, is
         .split('\n')
         .map((l) => l.trim())
         .filter((l) => l.includes(':'));
-      const ports: Array<{ host_port: string; container_port: string; protocol: string; host_ip?: string }> = [];
-      for (const line of portsText.split('\n')) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const [portPart, protoPart] = trimmed.split('/');
-        const parts = portPart.split(':').map((s) => s.trim());
-        const proto = (protoPart || 'tcp').trim().toLowerCase() === 'udp' ? 'udp' : 'tcp';
-        if (parts.length === 3 && /^\d+$/.test(parts[1]) && /^\d+$/.test(parts[2])) {
-          ports.push({ host_ip: parts[0], host_port: parts[1], container_port: parts[2], protocol: proto });
-        } else if (parts.length >= 2 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1])) {
-          ports.push({ host_port: parts[0], container_port: parts[1], protocol: proto });
-        } else if (parts.length === 1 && /^\d+$/.test(parts[0])) {
-          ports.push({ host_port: parts[0], container_port: parts[0], protocol: proto });
-        }
-      }
+      const ports = parsePortMappingsText(portsText);
       const res = await client.dispatchAction('docker', 'update_config', {
         container_id: settingsContainer.id,
         volumes,

@@ -27,6 +27,7 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
+import { formatMappedPortsForEditor, parsePortMappingsText } from '../../lib/ports';
 import type { AgentClient } from '../../lib/api';
 import type {
   ActionResult,
@@ -114,17 +115,7 @@ export function ToolDashboardView({
       mode: m.mode === 'ro' ? 'ro' : 'rw',
     }))
   );
-  const [portsText, setPortsText] = useState(() =>
-    (container?.ports ?? [])
-      .map((p) => {
-        const arrow = p.match(/^(\d+)->(\d+)(?:\/(tcp|udp))?/i);
-        if (arrow) {
-          return `${arrow[1]}:${arrow[2]}${arrow[3] && arrow[3].toLowerCase() === 'udp' ? '/udp' : ''}`;
-        }
-        return p;
-      })
-      .join('\n')
-  );
+  const [portsText, setPortsText] = useState(() => formatMappedPortsForEditor(container?.ports));
 
   // Logs state
   const [logs, setLogs] = useState('');
@@ -157,17 +148,7 @@ export function ToolDashboardView({
         mode: m.mode === 'ro' ? 'ro' : 'rw',
       }))
     );
-    setPortsText(
-      (container?.ports ?? [])
-        .map((p) => {
-          const arrow = p.match(/^(\d+)->(\d+)(?:\/(tcp|udp))?/i);
-          if (arrow) {
-            return `${arrow[1]}:${arrow[2]}${arrow[3] && arrow[3].toLowerCase() === 'udp' ? '/udp' : ''}`;
-          }
-          return p;
-        })
-        .join('\n')
-    );
+    setPortsText(formatMappedPortsForEditor(container?.ports));
   }, [container]);
 
   const loadApiDashboard = async () => {
@@ -446,21 +427,7 @@ export function ToolDashboardView({
     if (!container) return;
     setSavingSettings(true);
     try {
-      const ports: Array<{ host_port: string; container_port: string; protocol: string; host_ip?: string }> = [];
-      for (const line of portsText.split('\n')) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const [portPart, protoPart] = trimmed.split('/');
-        const parts = portPart.split(':').map((s) => s.trim());
-        const proto = (protoPart || 'tcp').trim().toLowerCase() === 'udp' ? 'udp' : 'tcp';
-        if (parts.length === 3 && /^\d+$/.test(parts[1]) && /^\d+$/.test(parts[2])) {
-          ports.push({ host_ip: parts[0], host_port: parts[1], container_port: parts[2], protocol: proto });
-        } else if (parts.length >= 2 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1])) {
-          ports.push({ host_port: parts[0], container_port: parts[1], protocol: proto });
-        } else if (parts.length === 1 && /^\d+$/.test(parts[0])) {
-          ports.push({ host_port: parts[0], container_port: parts[0], protocol: proto });
-        }
-      }
+      const ports = parsePortMappingsText(portsText);
       const res = await client.dispatchAction('docker', 'update_config', {
         container_id: container.id,
         ports,
@@ -492,7 +459,13 @@ export function ToolDashboardView({
 
   const running = container?.state === 'running';
   const browserUrl = externalUrl || service.url || '';
-  const internalPort = container?.ports?.[0]?.match(/\d+/)?.[0];
+  const internalPort = (() => {
+    const first = container?.ports?.[0];
+    if (!first) return undefined;
+    const arrow = first.match(/->(\d+)/);
+    if (arrow) return arrow[1];
+    return first.match(/^(\d+)/)?.[1];
+  })();
   const internalLink =
     service.internal_url || (container ? `http://${container.name}${internalPort ? `:${internalPort}` : ''}` : '');
   const copyLink = async (key: string, value: string) => {

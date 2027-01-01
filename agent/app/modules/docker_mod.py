@@ -79,6 +79,116 @@ def get_compose_service_name(container: Any, compose_path: Path | None = None) -
     return cname
 
 
+def _is_valid_port_number(value: str) -> bool:
+    return value.isdigit() and 1 <= int(value) <= 65535
+
+
+def _normalize_port_protocol(raw_proto: Any) -> str | None:
+    if raw_proto is None:
+        return "tcp"
+    proto = str(raw_proto).strip().lower()
+    if not proto:
+        return "tcp"
+    if proto in ("tcp", "udp"):
+        return proto
+    return None
+
+
+def _is_valid_exposed_port_key(key: str) -> bool:
+    port_part, sep, proto_part = str(key or "").strip().partition("/")
+    if not _is_valid_port_number(port_part):
+        return False
+    if sep and _normalize_port_protocol(proto_part) is None:
+        return False
+    return True
+
+
+def parse_port_mappings(
+    raw_ports: list[Any],
+) -> tuple[dict[str, list[dict[str, str]]], list[str], list[str]]:
+    """Parse explicit host-to-container port mappings for Docker PortBindings.
+
+    Only accepts entries with an explicit host mapping:
+    - dict with valid `host_port` and `container_port` (1..65535), optional `host_ip`,
+      and optional `protocol` ('tcp' or 'udp').
+    - string in `[host_ip:]host_port:container_port[/proto]` or
+      `[host_ip:]host_port->container_port[/proto]` form.
+
+    Bare exposed ports (`443/tcp`, `80/tcp`, `5380`) and invalid `*/0` entries
+    (`53/0`, `5380/0`, `0:53`, `53:0`) are ignored.
+    """
+    port_bindings: dict[str, list[dict[str, str]]] = {}
+    exposed_ports: list[str] = []
+    compose_ports: list[str] = []
+
+    for item in raw_ports:
+        bind_ip = ""
+        hp = ""
+        cp = ""
+        proto: str | None = None
+
+        if isinstance(item, dict):
+            hp = str(item.get("host_port") or "").strip()
+            cp = str(item.get("container_port") or "").strip()
+            bind_ip = str(item.get("host_ip") or "").strip()
+            proto = _normalize_port_protocol(item.get("protocol"))
+        elif isinstance(item, str):
+            raw = item.strip()
+            if not raw:
+                continue
+            if "/" in raw:
+                port_part, proto_part = raw.rsplit("/", 1)
+                proto = _normalize_port_protocol(proto_part)
+            else:
+                port_part = raw
+                proto = "tcp"
+            if proto is None:
+                continue
+            if "->" in port_part:
+                left, right = port_part.split("->", 1)
+                cp = right.strip()
+                left = left.strip()
+                if ":" in left:
+                    bind_ip, hp = left.rsplit(":", 1)
+                    bind_ip = bind_ip.strip().strip("[]")
+                    hp = hp.strip()
+                else:
+                    hp = left
+            elif ":" in port_part:
+                parts = port_part.rsplit(":", 2)
+                if len(parts) == 3:
+                    bind_ip = parts[0].strip().strip("[]")
+                    hp = parts[1].strip()
+                    cp = parts[2].strip()
+                elif len(parts) == 2:
+                    hp = parts[0].strip()
+                    cp = parts[1].strip()
+            else:
+                # Bare exposed port (e.g. "443/tcp", "80") without explicit host mapping
+                continue
+        else:
+            continue
+
+        if proto is None or not _is_valid_port_number(hp) or not _is_valid_port_number(cp):
+            continue
+
+        key = f"{cp}/{proto}"
+        binding = {"HostIp": bind_ip, "HostPort": hp}
+        existing_bindings = port_bindings.setdefault(key, [])
+        if binding not in existing_bindings:
+            existing_bindings.append(binding)
+        if key not in exposed_ports:
+            exposed_ports.append(key)
+
+        suffix = "/udp" if proto == "udp" else ""
+        prefix = f"{bind_ip}:" if bind_ip and bind_ip != "0.0.0.0" else ""
+        compose_entry = f"{prefix}{hp}:{cp}{suffix}"
+        if compose_entry not in compose_ports:
+            compose_ports.append(compose_entry)
+
+    return port_bindings, exposed_ports, compose_ports
+
+
 def detect_container_port(container: Any, default_port: int | None = None) -> int | None:
     """Detect a container's listening port from CLI --port, ExposedPorts, or PortBindings."""
     attrs = getattr(container, "attrs", None) or {}
@@ -345,14 +455,31 @@ class DockerModule(AgentModule):
                 state_obj = attrs.get("State", {})
                 started_at = state_obj.get("StartedAt")
                 ports_map = attrs.get("NetworkSettings", {}).get("Ports") or {}
-                ports = []
+                mapped_ports: list[str] = []
+                exposed_only_ports: list[str] = []
+                seen_ports: set[str] = set()
                 for container_port, bindings in ports_map.items():
+                    cp_str = str(container_port or "").strip()
+                    if not _is_valid_exposed_port_key(cp_str):
+                        continue
                     if bindings:
                         for b in bindings:
-                            host_port = b.get("HostPort", "")
-                            ports.append(f"{host_port}->{container_port}")
+                            host_port = str(b.get("HostPort") or "").strip()
+                            if not _is_valid_port_number(host_port):
+                                continue
+                            host_ip = str(b.get("HostIp") or "").strip()
+                            if host_ip and host_ip not in ("0.0.0.0", "::"):
+                                entry = f"{host_ip}:{host_port}->{cp_str}"
+                            else:
+                                entry = f"{host_port}->{cp_str}"
+                            if entry not in seen_ports:
+                                seen_ports.add(entry)
+                                mapped_ports.append(entry)
                     else:
-                        ports.append(container_port)
+                        if cp_str not in seen_ports:
+                            seen_ports.add(cp_str)
+                            exposed_only_ports.append(cp_str)
+                ports = mapped_ports + exposed_only_ports
 
                 mounts = [
                     {
@@ -1145,7 +1272,9 @@ class DockerModule(AgentModule):
         effective_net_mode = new_network_mode if new_network_mode is not None else hc.get("NetworkMode")
         effective_env = new_env if new_env is not None else (cfg.get("Env") or [])
         effective_exposed_ports = (
-            new_exposed_ports if new_exposed_ports is not None else list((cfg.get("ExposedPorts") or {}).keys())
+            new_exposed_ports
+            if new_exposed_ports is not None
+            else [k for k in (cfg.get("ExposedPorts") or {}).keys() if _is_valid_exposed_port_key(k)]
         )
 
         recreate_hc = {
@@ -1338,24 +1467,7 @@ class DockerModule(AgentModule):
                 new_ep: list[str] | None = None
                 compose_ports_sync: list[str] | None = None
                 if isinstance(raw_ports, list):
-                    new_pb = {}
-                    new_ep = []
-                    compose_ports_sync = []
-                    for item in raw_ports:
-                        if isinstance(item, dict):
-                            hp = str(item.get("host_port") or "").strip()
-                            cp = str(item.get("container_port") or hp).strip()
-                            proto = str(item.get("protocol") or "tcp").strip().lower()
-                            bind_ip = str(item.get("host_ip") or "").strip()
-                            if proto not in ("tcp", "udp"):
-                                proto = "tcp"
-                            if hp.isdigit() and cp.isdigit():
-                                key = f"{cp}/{proto}"
-                                new_ep.append(key)
-                                new_pb[key] = [{"HostIp": bind_ip, "HostPort": hp}]
-                                suffix = "/udp" if proto == "udp" else ""
-                                prefix = f"{bind_ip}:" if bind_ip else ""
-                                compose_ports_sync.append(f"{prefix}{hp}:{cp}{suffix}")
+                    new_pb, new_ep, compose_ports_sync = parse_port_mappings(raw_ports)
 
                 new_env_list: list[str] | None = None
                 if isinstance(raw_env, list):

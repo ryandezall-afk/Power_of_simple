@@ -57,7 +57,7 @@ export function TechnitiumPanel({ client, onActionResult, onRefreshParent }: Tec
   const [topBlocked, setTopBlocked] = useState<Array<{ name: string; hits: number }>>([]);
   const [blockingEnabled, setBlockingEnabled] = useState<boolean>(true);
   const [tempDisableUntil, setTempDisableUntil] = useState<string | null>(null);
-  const [statsRange, setStatsRange] = useState<'LastHour' | 'LastDay' | 'LastWeek'>('LastDay');
+  const [statsRange, setStatsRange] = useState<'LastHour' | 'LastDay' | 'LastWeek'>('LastHour');
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [activeNode, setActiveNode] = useState<string>('');

@@ -205,6 +205,19 @@ class TechnitiumService:
                 details={"stackTrace": data.get("stackTrace")} if data.get("stackTrace") else {},
             )
 
+        # Unwrap {"response": {...}} even if a Technitium payload omits the top-level "status" key
+        if not raw_status and isinstance(data.get("response"), dict):
+            return {
+                "ok": True,
+                "status": "ok",
+                "configured": True,
+                "online": True,
+                "error": None,
+                "http_status": http_status,
+                "response": data["response"],
+                "server": data.get("server"),
+            }
+
         # Some endpoints (e.g., Prometheus/JSON metrics) may not wrap in {status, response}
         return {
             "ok": True,

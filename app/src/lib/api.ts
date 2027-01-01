@@ -826,7 +826,7 @@ export class AgentClient {
     return this.request(`/api/technitium/dashboard/top${this.technitiumQuery(params)}`);
   }
 
-  technitiumMetrics(type = 'LastDay', node?: string): Promise<TechnitiumApiEnvelope<Record<string, unknown>>> {
+  technitiumMetrics(type = 'LastHour', node?: string): Promise<TechnitiumApiEnvelope<Record<string, unknown>>> {
     return this.request(`/api/technitium/dashboard/metrics${this.technitiumQuery({ type, node })}`);
   }
 

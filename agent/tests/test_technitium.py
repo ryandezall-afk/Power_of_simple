@@ -162,3 +162,109 @@ def test_config_update_persists_in_kv(tmp_path: Path) -> None:
     assert body["token_preview"] == "••••1234"
     assert body["default_node"] == "node1"
     assert svc.get_token() == "secret1234"
+
+
+def test_dashboard_metrics_unwraps_realistic_payload_and_falls_back_from_empty_last_day(
+    tmp_path: Path, monkeypatch
+) -> None:
+    app, svc = _build_test_app(tmp_path, url="http://technitium:5380", token="test-token")
+    client = TestClient(app)
+
+    realistic_last_hour = {
+        "response": {
+            "stats": {
+                "totalQueries": 1221,
+                "totalNoError": 495,
+                "totalServerFailure": 0,
+                "totalNxDomain": 726,
+                "totalRefused": 0,
+                "totalAuthoritative": 5,
+                "totalRecursive": 390,
+                "totalCached": 100,
+                "totalBlocked": 726,
+                "totalDropped": 0,
+                "totalClients": 2,
+                "zones": 1,
+                "cachedEntries": 1112,
+                "allowedZones": 0,
+                "blockedZones": 0,
+                "allowListZones": 0,
+                "blockListZones": 323813,
+            },
+            "mainChartData": {
+                "labelFormat": "HH:mm",
+                "labels": ["2027-01-01T02:00:00Z", "2027-01-01T02:01:00Z"],
+                "datasets": [{"label": "Total", "data": [600, 621]}],
+            },
+            "queryTypeChartData": {"labels": ["A", "AAAA"], "datasets": [{"data": [900, 321]}]},
+            "protocolTypeChartData": {"labels": ["Udp"], "datasets": [{"data": [1221]}]},
+            "topClients": [{"name": "172.18.0.1", "hits": 1214, "rateLimited": False}],
+            "topDomains": [{"name": "www.google.com", "hits": 26}],
+            "topBlockedDomains": [{"name": "beacons.gvt2.com", "hits": 76}],
+        },
+        "status": "ok",
+    }
+
+    empty_last_day = {
+        "response": {
+            "stats": {
+                "totalQueries": 0,
+                "totalBlocked": 0,
+                "totalCached": 0,
+                "totalRecursive": 0,
+                "totalAuthoritative": 0,
+                "totalClients": 0,
+                "zones": 1,
+                "cachedEntries": 1112,
+                "blockListZones": 323813,
+            },
+            "mainChartData": {"labelFormat": "MM/DD HH:00", "labels": [], "datasets": []},
+            "topClients": [],
+            "topDomains": [],
+            "topBlockedDomains": [],
+        },
+        "status": "ok",
+    }
+
+    calls: list[dict[str, Any]] = []
+
+    async def fake_api_call(endpoint: str, *, params: dict[str, Any] | None = None, node: str | None = None, **kwargs: Any):
+        calls.append({"endpoint": endpoint, "params": params, "node": node})
+        req_type = (params or {}).get("type")
+        payload = realistic_last_hour if req_type == "LastHour" else empty_last_day
+        return svc._parse_json_envelope(payload, http_status=200)
+
+    monkeypatch.setattr(svc, "api_call", fake_api_call)
+
+    # 1. Default request uses LastHour and returns unwrapped live stats
+    resp_default = client.get("/api/technitium/dashboard/metrics")
+    assert resp_default.status_code == 200
+    body_default = resp_default.json()
+    assert body_default["ok"] is True
+    assert body_default["response"]["type"] == "LastHour"
+    assert body_default["response"]["fallback"] is False
+    assert body_default["response"]["stats"]["totalQueries"] == 1221
+    assert body_default["response"]["stats"]["totalBlocked"] == 726
+    assert body_default["response"]["stats"]["totalClients"] == 2
+    assert body_default["response"]["stats"]["blockListZones"] == 323813
+    assert body_default["response"]["top_domains"] == [{"name": "www.google.com", "hits": 26}]
+    assert body_default["response"]["top_blocked_domains"] == [{"name": "beacons.gvt2.com", "hits": 76}]
+    assert calls[-1]["params"]["type"] == "LastHour"
+
+    # 2. Requesting LastDay when hourly rollups are still 0 falls back to LastHour
+    calls.clear()
+    resp_day = client.get("/api/technitium/dashboard/metrics?type=LastDay")
+    assert resp_day.status_code == 200
+    body_day = resp_day.json()
+    assert body_day["ok"] is True
+    assert body_day["response"]["type"] == "LastHour"
+    assert body_day["response"]["requested_type"] == "LastDay"
+    assert body_day["response"]["fallback"] is True
+    assert body_day["response"]["stats"]["totalQueries"] == 1221
+    assert body_day["response"]["stats"]["totalBlocked"] == 726
+    assert [c["params"]["type"] for c in calls] == ["LastDay", "LastHour"]
+
+    # 3. Envelope parser also unwraps {"response": {"stats": ...}} without a top-level "status" key
+    unwrapped = svc._parse_json_envelope({"response": realistic_last_hour["response"]}, http_status=200)
+    assert unwrapped["ok"] is True
+    assert unwrapped["response"]["stats"]["totalQueries"] == 1221

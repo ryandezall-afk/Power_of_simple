@@ -128,7 +128,7 @@ def create_technitium_router(
 
     @router.get("/dashboard/metrics", dependencies=[Depends(require_auth)])
     async def dashboard_metrics(
-        type: str = Query(default="LastDay"),
+        type: str = Query(default="LastHour"),
         node: str | None = Query(default=None),
     ) -> dict[str, Any]:
         stats_res = await service.api_call("/api/dashboard/stats/get", params={"type": type, "utc": True}, node=node)
@@ -136,6 +136,27 @@ def create_technitium_router(
             return stats_res
         raw = stats_res.get("response") or {}
         summary = raw.get("stats") or {}
+        effective_type = type
+        used_fallback = False
+
+        # Technitium's LastDay/LastWeek rollups exclude the current in-progress hour until
+        # an hourly boundary is flushed to disk. If a wider window reports 0 queries, fall
+        # back to LastHour so live traffic is immediately visible on the overview dashboard.
+        if type != "LastHour" and int(summary.get("totalQueries") or 0) == 0:
+            fallback_res = await service.api_call(
+                "/api/dashboard/stats/get",
+                params={"type": "LastHour", "utc": True},
+                node=node,
+            )
+            if fallback_res.get("ok"):
+                fb_raw = fallback_res.get("response") or {}
+                fb_summary = fb_raw.get("stats") or {}
+                if int(fb_summary.get("totalQueries") or 0) > 0:
+                    raw = fb_raw
+                    summary = fb_summary
+                    effective_type = "LastHour"
+                    used_fallback = True
+
         return {
             "ok": True,
             "status": "ok",
@@ -143,7 +164,9 @@ def create_technitium_router(
             "online": True,
             "error": None,
             "response": {
-                "type": type,
+                "type": effective_type,
+                "requested_type": type,
+                "fallback": used_fallback,
                 "stats": summary,
                 "query_types": raw.get("queryTypeChartData"),
                 "protocols": raw.get("protocolTypeChartData"),
